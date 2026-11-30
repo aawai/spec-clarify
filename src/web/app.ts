@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
-import { basename, isAbsolute, relative, resolve } from "node:path";
+import { basename, extname, isAbsolute, relative, resolve } from "node:path";
 import { Hono, type Context } from "hono";
 import { compress } from "hono/compress";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -45,7 +45,7 @@ import {
   type ItemActivity,
 } from "../store/entries.js";
 import { canClarify, ROLE_LABELS, type User, type UserStore } from "../store/users.js";
-import { STYLESHEETS } from "./style.js";
+import { CLIENT_SCRIPT, STYLESHEETS } from "./style.js";
 import {
   alert,
   appliedChip,
@@ -89,6 +89,7 @@ function session(c: Context<Env>): Session {
 
 const SESSION_COOKIE = "spec_clarify_session";
 const NO_SEVERITY = "none";
+const ALL_SEVERITY = "__all__";
 const MAX_LOGIN_FAILURES = 5;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
 const PAGE_SIZE = 50;
@@ -166,10 +167,12 @@ function parsePage(value: string | undefined): number | undefined {
 function parseFilter(c: Context<Env>): ListFilter {
   const parsed = ListQuery.safeParse(c.req.query());
   const filter = parsed.success ? parsed.data : {};
+  const severity =
+    filter.severity && filter.severity !== ALL_SEVERITY ? filter.severity : undefined;
   return {
     group: filter.group,
     status: filter.status ?? defaultStatus(session(c).user),
-    severity: filter.severity,
+    severity,
     q: filter.q,
     page: parsePage(filter.page),
   };
@@ -316,7 +319,7 @@ export function createApp(options: AppOptions) {
 
   /** Referenced source lines, one column per document so conflicting passages sit side by side. */
   function excerptsView(excerpts: Excerpt[], workspace: Workspace): Html {
-    return html`<section class="card card--default card--padded" id="sources">
+    return html`<section class="panel panel--padded" id="sources">
       <h2 class="section-title">原文对照</h2>
       <div class="excerpts">
         ${excerpts.map((excerpt) => {
@@ -412,7 +415,7 @@ export function createApp(options: AppOptions) {
       const images = config.allowExternalImages ? "* data:" : "'self' data:";
       c.header(
         "Content-Security-Policy",
-        `default-src 'self'; img-src ${images}; style-src 'self' 'unsafe-inline'; script-src 'none'; form-action 'self'; frame-ancestors 'none'`,
+        `default-src 'self'; img-src ${images}; style-src 'self' 'unsafe-inline'; script-src 'self'; form-action 'self'; frame-ancestors 'none'`,
       );
     }
     c.header("X-Content-Type-Options", "nosniff");
@@ -471,6 +474,12 @@ export function createApp(options: AppOptions) {
       }),
     );
   }
+  app.get(CLIENT_SCRIPT.href, (c) =>
+    c.body(CLIENT_SCRIPT.js, 200, {
+      "Content-Type": "text/javascript; charset=utf-8",
+      "Cache-Control": "public, max-age=31536000, immutable",
+    }),
+  );
 
   const loginPage = (c: Context<Env>, next: string, error?: string, username = "") =>
     c.html(
@@ -478,39 +487,40 @@ export function createApp(options: AppOptions) {
         c,
         "登录",
         undefined,
-        html`<form
-          method="post"
-          action="/login"
-          class="card card--default card--padded form narrow login-card"
-        >
-          <div class="login-head">
-            <h1>登录</h1>
+        html`<div class="login-shell">
+          <div class="login-brand">
+            <span class="brand__mark" aria-hidden="true">SC</span>
+            <span>${config.title}</span>
           </div>
-          ${error ? alert("danger", error) : ""}
-          <input type="hidden" name="next" value="${next}" />
-          <label class="field">
-            <span class="field__label">用户名</span>
-            <input
-              class="input input--full-width"
-              name="username"
-              value="${username}"
-              required
-              autocomplete="username"
-            />
-          </label>
-          <label class="field">
-            <span class="field__label">密码</span>
-            <input
-              class="input input--full-width"
-              type="password"
-              name="password"
-              required
-              autocomplete="current-password"
-            />
-          </label>
-          <button class="button button--primary button--full-width" type="submit">登录</button>
-          <p class="field__hint">账号由管理员统一分配；如遗忘密码，请联系管理员重置。</p>
-        </form>`,
+          <form method="post" action="/login" class="panel panel--padded form">
+            <div class="login-head">
+              <h1>登录</h1>
+            </div>
+            ${error ? alert("danger", error) : ""}
+            <input type="hidden" name="next" value="${next}" />
+            <ui-field name="username">
+              <ui-field-label>用户名</ui-field-label>
+              <ui-input>
+                <input name="username" value="${username}" required autocomplete="username" />
+              </ui-input>
+              <ui-field-error></ui-field-error>
+            </ui-field>
+            <ui-field name="password">
+              <ui-field-label>密码</ui-field-label>
+              <ui-password-input name="password" required>
+                <input type="password" name="password" required autocomplete="current-password" />
+                <ui-password-input-toggle>
+                  <button type="button" aria-label="显示密码"></button>
+                </ui-password-input-toggle>
+              </ui-password-input>
+              <ui-field-error></ui-field-error>
+            </ui-field>
+            <ui-button>
+              <button type="submit" data-variant="solid" class="btn--full">登录</button>
+            </ui-button>
+            <p class="field-hint">账号由管理员统一分配；如遗忘密码，请联系管理员重置。</p>
+          </form>
+        </div>`,
       ),
       error ? 401 : 200,
     );
@@ -584,7 +594,7 @@ export function createApp(options: AppOptions) {
         c,
         "账户",
         "account",
-        html`<div class="card card--default card--padded form narrow">
+        html`<div class="panel panel--padded form narrow">
           <h1>账户</h1>
           <dl class="profile">
             <dt>用户名</dt>
@@ -596,45 +606,55 @@ export function createApp(options: AppOptions) {
               ${ROLE_LABELS[user.role]}${canClarify(user.role) ? "（权限：提交澄清、发表评论）" : "（权限：仅发表评论与追问）"}
             </dd>
           </dl>
+          <ui-separator></ui-separator>
           <form method="post" action="/account/password" class="form">
             <h2 class="section-title">修改密码</h2>
             ${notice ?? ""}
-            <label class="field">
-              <span class="field__label">当前密码</span>
-              <input
-                class="input input--full-width"
-                type="password"
-                name="current"
-                required
-                autocomplete="current-password"
-              />
-            </label>
-            <label class="field">
-              <span class="field__label">新密码</span>
-              <input
-                class="input input--full-width"
-                type="password"
-                name="password"
-                required
-                minlength="${MIN_PASSWORD_LENGTH}"
-                autocomplete="new-password"
-              />
-              <span class="field__hint"
+            <ui-field name="current">
+              <ui-field-label>当前密码</ui-field-label>
+              <ui-password-input name="current" required>
+                <input type="password" name="current" required autocomplete="current-password" />
+                <ui-password-input-toggle>
+                  <button type="button" aria-label="显示当前密码"></button>
+                </ui-password-input-toggle>
+              </ui-password-input>
+              <ui-field-error></ui-field-error>
+            </ui-field>
+            <ui-field name="password">
+              <ui-field-label>新密码</ui-field-label>
+              <ui-password-input name="password" required>
+                <input
+                  type="password"
+                  name="password"
+                  required
+                  minlength="${MIN_PASSWORD_LENGTH}"
+                  autocomplete="new-password"
+                />
+                <ui-password-input-toggle>
+                  <button type="button" aria-label="显示新密码"></button>
+                </ui-password-input-toggle>
+              </ui-password-input>
+              <ui-field-description
                 >密码长度不少于 ${MIN_PASSWORD_LENGTH}
-                位；修改密码后，其他已登录设备的会话将自动注销。</span
+                位；修改密码后，其他已登录设备的会话将自动注销。</ui-field-description
               >
-            </label>
-            <label class="field">
-              <span class="field__label">确认新密码</span>
-              <input
-                class="input input--full-width"
-                type="password"
-                name="confirm"
-                required
-                autocomplete="new-password"
-              />
-            </label>
-            <button class="button button--primary" type="submit">修改密码</button>
+              <ui-field-error></ui-field-error>
+            </ui-field>
+            <ui-field name="confirm">
+              <ui-field-label>确认新密码</ui-field-label>
+              <ui-password-input name="confirm" required>
+                <input type="password" name="confirm" required autocomplete="new-password" />
+                <ui-password-input-toggle>
+                  <button type="button" aria-label="显示确认新密码"></button>
+                </ui-password-input-toggle>
+              </ui-password-input>
+              <ui-field-error></ui-field-error>
+            </ui-field>
+            <div>
+              <ui-button>
+                <button type="submit" data-variant="solid">修改密码</button>
+              </ui-button>
+            </div>
           </form>
         </div>`,
       ),
@@ -765,7 +785,7 @@ export function createApp(options: AppOptions) {
         matchesFilter(item, state(item), { status: value }),
       ).length;
       return html`<a
-        class="tabs__tab"
+        class="status-tab"
         href="/${filterSearch(filter, { status: value, page: undefined })}"
         title="${STATUS_DESCRIPTIONS[value]}"
         ${value === filter.status ? html`aria-current="true"` : ""}
@@ -773,10 +793,6 @@ export function createApp(options: AppOptions) {
         ${label}<span class="tab-count">${count}</span>
       </a>`;
     };
-    const option = (value: string, label: string, selected: string | undefined) =>
-      html`<option value="${value}" ${value === (selected ?? "") ? "selected" : ""}>
-        ${label}
-      </option>`;
     const presentSeverities = new Set(review.items.map((item) => item.severity));
     const severityOptions = [
       ...config.severities.filter((value) => presentSeverities.has(value)),
@@ -786,12 +802,39 @@ export function createApp(options: AppOptions) {
         )
         .sort(),
     ];
+    const severityValue = filter.severity ?? ALL_SEVERITY;
     const severitySelect = severityOptions.length
-      ? html`<select class="input" name="severity" aria-label="严重度">
-          ${option("", "全部严重度", filter.severity)}
-          ${severityOptions.map((value) => option(value, value, filter.severity))}
-          ${presentSeverities.has(undefined) ? option(NO_SEVERITY, "未标注严重度", filter.severity) : ""}
-        </select>`
+      ? html`<ui-field class="filter-bar__severity">
+          <ui-field-label class="sr-only">严重度</ui-field-label>
+          <ui-select name="severity" default-value="${severityValue}" data-autosubmit-select>
+            <ui-select-trigger>
+              <button type="button">
+                <ui-select-value></ui-select-value>
+              </button>
+            </ui-select-trigger>
+            <ui-select-content>
+              <ui-select-item value="${ALL_SEVERITY}">
+                全部严重度
+                <ui-select-item-indicator></ui-select-item-indicator>
+              </ui-select-item>
+              ${severityOptions.map(
+                (value) =>
+                  html`<ui-select-item value="${value}">
+                    ${value}
+                    <ui-select-item-indicator></ui-select-item-indicator>
+                  </ui-select-item>`,
+              )}
+              ${
+                presentSeverities.has(undefined)
+                  ? html`<ui-select-item value="${NO_SEVERITY}">
+                      未标注严重度
+                      <ui-select-item-indicator></ui-select-item-indicator>
+                    </ui-select-item>`
+                  : ""
+              }
+            </ui-select-content>
+          </ui-select>
+        </ui-field>`
       : "";
 
     const totalItems = items.length;
@@ -805,58 +848,54 @@ export function createApp(options: AppOptions) {
     const itemSearch = filterSearch(pageFilter);
 
     const table = totalItems
-      ? html`<div class="table-root table-root--secondary items">
-          <div class="table__scroll-container">
-            <table class="table__content">
-              <thead class="table__header">
-                <tr>
-                  <th class="table__column col-id">编号</th>
-                  <th class="table__column">条目</th>
-                  <th class="table__column col-chip">严重度</th>
-                  <th class="table__column col-status">状态</th>
-                  <th class="table__column col-num">记录数</th>
-                  <th class="table__column col-time">最近更新</th>
-                </tr>
-              </thead>
-              <tbody class="table__body">
-                ${pagedItems.map((item) => {
-                  const itemActivity = activity.get(item.id);
-                  const { status, awaitingReply, applied } = state(item);
-                  return html`<tr class="table__row">
-                    <td class="table__cell col-id mono">${item.id}</td>
-                    <td class="table__cell col-title">
-                      <a class="item-link" href="/items/${encodeURIComponent(item.id)}${itemSearch}"
-                        >${plain(item.title)}</a
-                      >
-                      ${
-                        !filter.group || item.severity
-                          ? html`<div class="item-meta">
-                              ${item.severity ? html`<span class="item-severity-mobile">${severity(item.severity)}</span>` : ""}
-                              ${filter.group ? "" : html`<span>${groupLabel(workspace, item.group.title, item.group)}</span>`}
-                            </div>`
-                          : ""
-                      }
-                    </td>
-                    <td class="table__cell col-chip">
-                      ${item.severity ? severity(item.severity) : ""}
-                    </td>
-                    <td class="table__cell col-status">
-                      <div class="status-cell">
-                        ${statusChip(status)} ${awaitingReply ? awaitingChip() : ""}
-                        ${applied ? appliedChip() : ""}
-                      </div>
-                    </td>
-                    <td class="table__cell col-num">
-                      ${itemActivity?.entryCount ? itemActivity.entryCount : "—"}
-                    </td>
-                    <td class="table__cell col-time muted">
-                      ${itemActivity ? formatTime(itemActivity.lastActivity) : "—"}
-                    </td>
-                  </tr>`;
-                })}
-              </tbody>
-            </table>
-          </div>
+      ? html`<div class="items">
+          <table class="items-table">
+            <thead>
+              <tr>
+                <th class="col-id">编号</th>
+                <th class="col-title">条目</th>
+                <th class="col-chip">严重度</th>
+                <th class="col-status">状态</th>
+                <th class="col-num">记录数</th>
+                <th class="col-time">最近更新</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${pagedItems.map((item) => {
+                const itemActivity = activity.get(item.id);
+                const { status, awaitingReply, applied } = state(item);
+                return html`<tr>
+                  <td class="col-id mono">${item.id}</td>
+                  <td class="col-title">
+                    <a class="item-link" href="/items/${encodeURIComponent(item.id)}${itemSearch}"
+                      >${plain(item.title)}</a
+                    >
+                    ${
+                      !filter.group || item.severity
+                        ? html`<div class="item-meta">
+                            ${item.severity ? html`<span class="item-severity-mobile">${severity(item.severity)}</span>` : ""}
+                            ${filter.group ? "" : html`<span>${groupLabel(workspace, item.group.title, item.group)}</span>`}
+                          </div>`
+                        : ""
+                    }
+                  </td>
+                  <td class="col-chip">${item.severity ? severity(item.severity) : ""}</td>
+                  <td class="col-status">
+                    <div class="status-cell">
+                      ${statusChip(status)} ${awaitingReply ? awaitingChip() : ""}
+                      ${applied ? appliedChip() : ""}
+                    </div>
+                  </td>
+                  <td class="col-num">
+                    ${itemActivity?.entryCount ? itemActivity.entryCount : "—"}
+                  </td>
+                  <td class="col-time muted">
+                    ${itemActivity ? formatTime(itemActivity.lastActivity) : "—"}
+                  </td>
+                </tr>`;
+              })}
+            </tbody>
+          </table>
         </div>`
       : activeFilter
         ? emptyState("未检索到符合当前筛选条件的条目", { href: "/", label: "清除筛选" })
@@ -873,18 +912,30 @@ export function createApp(options: AppOptions) {
             <div>
               <h1>澄清条目</h1>
               <p class="muted">
-                数据来源：
+                来源：
                 ${reviews.map(
                   (doc, index) =>
                     html`${index ? "、" : ""}<a href="${docHref(doc.path)}"
                         >${documentLabel(workspace, doc.path)}</a
                       >`,
-                )}。选择任意条目即可核对源文档原文、提交澄清结论或发表追问。
+                )}
               </p>
             </div>
             <div class="overall">
-              ${progressBar(clarified(review.items), review.items.length, "已澄清", clarifiedAwaiting(review.items))}
-              ${filter.status === "pending" && items[0] ? html`<a class="button button--primary button--sm" href="/items/${encodeURIComponent(items[0].id)}${itemSearch}">开始连续处理</a>` : ""}
+              <div class="overall__progress">
+                ${progressBar(clarified(review.items), review.items.length, "已澄清", clarifiedAwaiting(review.items))}
+              </div>
+              ${
+                filter.status === "pending" && items[0]
+                  ? html`<ui-button>
+                      <a
+                        data-variant="solid"
+                        href="/items/${encodeURIComponent(items[0].id)}${itemSearch}"
+                        >开始连续处理</a
+                      >
+                    </ui-button>`
+                  : ""
+              }
             </div>
           </div>
           ${(() => {
@@ -927,18 +978,19 @@ export function createApp(options: AppOptions) {
                       ? html`<nav class="pagination" aria-label="分页">
                           ${
                             currentPage > 1
-                              ? html`<a
-                                  class="button button--secondary button--sm"
-                                  href="${pageHref(currentPage - 1)}"
-                                  accesskey="p"
-                                  title="上一页（快捷键 P）"
-                                  >‹ 上一页</a
-                                >`
-                              : html`<span
-                                  class="button button--secondary button--sm"
-                                  aria-disabled="true"
-                                  >‹ 上一页</span
-                                >`
+                              ? html`<ui-button>
+                                  <a
+                                    data-size="sm"
+                                    href="${pageHref(currentPage - 1)}"
+                                    accesskey="p"
+                                    data-shortcut-target="prev"
+                                    title="上一页（快捷键 P）"
+                                    >‹ 上一页</a
+                                  >
+                                </ui-button>`
+                              : html`<ui-button disabled>
+                                  <button type="button" data-size="sm">‹ 上一页</button>
+                                </ui-button>`
                           }
                           <div class="pagination__pages">
                             ${pageNumbers(currentPage, totalPages).map((entry) =>
@@ -956,18 +1008,19 @@ export function createApp(options: AppOptions) {
                           </div>
                           ${
                             currentPage < totalPages
-                              ? html`<a
-                                  class="button button--secondary button--sm"
-                                  href="${pageHref(currentPage + 1)}"
-                                  accesskey="n"
-                                  title="下一页（快捷键 N）"
-                                  >下一页 ›</a
-                                >`
-                              : html`<span
-                                  class="button button--secondary button--sm"
-                                  aria-disabled="true"
-                                  >下一页 ›</span
-                                >`
+                              ? html`<ui-button>
+                                  <a
+                                    data-size="sm"
+                                    href="${pageHref(currentPage + 1)}"
+                                    accesskey="n"
+                                    data-shortcut-target="next"
+                                    title="下一页（快捷键 N）"
+                                    >下一页 ›</a
+                                  >
+                                </ui-button>`
+                              : html`<ui-button disabled>
+                                  <button type="button" data-size="sm">下一页 ›</button>
+                                </ui-button>`
                           }
                         </nav>`
                       : ""
@@ -976,20 +1029,33 @@ export function createApp(options: AppOptions) {
               : "";
             return html`<div class="list-layout">
               <nav
-                class="card card--default group-nav group-nav--desktop"
+                class="group-nav group-nav--desktop"
                 aria-label="${filter.status === "pending" ? "分组（待处理与已澄清进度）" : "分组"}"
               >
                 ${groupNavInner}
               </nav>
-              <details class="card card--default group-nav-mobile">
-                <summary class="group-nav-mobile__summary">
-                  <span>分组：${activeGroup ? activeGroup.label : "全部条目"}</span>
-                  <span class="group-nav-mobile__meta">
-                    ${filter.status === "pending" ? `待办 ${activePending} · ` : ""}${activeDone}/${activeGroupItems.length}
-                  </span>
-                </summary>
-                <nav class="group-nav-mobile__list" aria-label="分组">${groupNavInner}</nav>
-              </details>
+              <div class="mobile-drawer-bar">
+                <ui-drawer side="left">
+                  <ui-drawer-trigger>
+                    <button type="button" class="mobile-drawer-trigger">
+                      <span>分组：${activeGroup ? activeGroup.label : "全部条目"}</span>
+                      <span class="mobile-drawer-meta">
+                        ${filter.status === "pending" ? `待办 ${activePending} · ` : ""}${activeDone}/${activeGroupItems.length}
+                      </span>
+                    </button>
+                  </ui-drawer-trigger>
+                  <ui-drawer-backdrop hidden></ui-drawer-backdrop>
+                  <ui-drawer-content hidden>
+                    <div class="drawer-head">
+                      <ui-drawer-title>文档分组</ui-drawer-title>
+                      <ui-drawer-close>
+                        <button type="button" data-variant="ghost" data-size="sm">关闭</button>
+                      </ui-drawer-close>
+                    </div>
+                    <nav class="drawer-scroll" aria-label="移动端分组">${groupNavInner}</nav>
+                  </ui-drawer-content>
+                </ui-drawer>
+              </div>
               <section>
                 <div class="status-bar">
                   <nav class="status-tabs" aria-label="状态">
@@ -1001,7 +1067,7 @@ export function createApp(options: AppOptions) {
                       ${statusTab("pending", LIST_STATUS_LABELS.pending)}
                       ${statusTab("all", LIST_STATUS_LABELS.all)}
                     </span>
-                    <span class="status-tabs__sep" aria-hidden="true"></span>
+                    <ui-separator orientation="vertical" class="status-tabs__sep"></ui-separator>
                     <span
                       class="status-tabs__group status-tabs__group--states"
                       role="group"
@@ -1016,11 +1082,11 @@ export function createApp(options: AppOptions) {
                   ${
                     filter.status === "pending"
                       ? html`<p class="status-hint muted">
-                          汇总未澄清、需复核及待回复条目，按严重度降序排列；进度条绿色代表已澄清，蓝色代表待回复。
+                          汇总未澄清、需复核及待回复条目，按严重度降序排列。
                         </p>`
                       : filter.status === "awaiting"
                         ? html`<p class="status-hint muted">
-                            当前仅展示存在未回复评论或追问的条目（含尚未澄清但已收到评论的条目）。
+                            当前仅展示存在未回复评论或追问的条目。
                           </p>`
                         : filter.status === "stale"
                           ? html`<p class="status-hint muted">
@@ -1033,22 +1099,65 @@ export function createApp(options: AppOptions) {
                             : ""
                   }
                 </div>
-                <form class="filter-bar" method="get" action="/" role="search">
+                <form
+                  class="filter-bar"
+                  method="get"
+                  action="/"
+                  role="search"
+                  data-active-query="${filter.q ? "1" : "0"}"
+                >
                   ${filter.group ? html`<input type="hidden" name="group" value="${filter.group}" />` : ""}
                   ${filter.status ? html`<input type="hidden" name="status" value="${filter.status}" />` : ""}
                   ${severitySelect}
-                  <input
-                    class="input"
-                    type="search"
-                    name="q"
-                    value="${filter.q ?? ""}"
-                    placeholder="搜索编号或关键词"
-                    aria-label="关键词"
-                    accesskey="q"
-                    title="搜索编号或关键词（快捷键 Q）"
-                  />
-                  <button class="button button--primary" type="submit">筛选</button>
-                  ${activeFilter ? html`<a class="button button--ghost" href="/">清除筛选</a>` : ""}
+                  <ui-field class="filter-bar__search">
+                    <ui-field-label class="sr-only">关键词</ui-field-label>
+                    <ui-input-group data-autosubmit-clear>
+                      <svg
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        aria-hidden="true"
+                      >
+                        <circle cx="11" cy="11" r="7" />
+                        <path d="m20 20-3.5-3.5" />
+                      </svg>
+                      <ui-input>
+                        <input
+                          type="search"
+                          name="q"
+                          value="${filter.q ?? ""}"
+                          placeholder="搜索编号或关键词（/）"
+                          accesskey="q"
+                          data-shortcut-target="search"
+                          title="搜索编号或关键词（快捷键 / 或 Q）"
+                        />
+                      </ui-input>
+                      <ui-input-clear>
+                        <button type="button" aria-label="清空搜索">
+                          <svg
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            aria-hidden="true"
+                          >
+                            <path d="M18 6 6 18M6 6l12 12" />
+                          </svg>
+                        </button>
+                      </ui-input-clear>
+                    </ui-input-group>
+                  </ui-field>
+                  <ui-button>
+                    <button type="submit" data-variant="solid">筛选</button>
+                  </ui-button>
+                  ${
+                    activeFilter
+                      ? html`<ui-button>
+                          <a data-variant="ghost" href="/">清除筛选</a>
+                        </ui-button>`
+                      : ""
+                  }
                   <span class="result-count"
                     >${
                       totalItems === review.items.length
@@ -1136,24 +1245,25 @@ export function createApp(options: AppOptions) {
       label: string,
       shortcut: string,
       shortcutTitle: string,
+      shortcutTarget: "prev" | "next",
     ) =>
       target
-        ? html`<a
-            class="button button--tertiary button--sm"
-            href="${itemHref(target.id)}"
-            accesskey="${shortcut}"
-            title="${shortcutTitle}（快捷键 ${shortcut.toUpperCase()}）"
-            >${label} <kbd class="kbd" aria-hidden="true">${shortcut.toUpperCase()}</kbd></a
-          >`
-        : html`<span class="button button--tertiary button--sm" aria-disabled="true"
-            >${label}</span
-          >`;
+        ? html`<ui-button>
+            <a
+              data-size="sm"
+              href="${itemHref(target.id)}"
+              accesskey="${shortcut}"
+              data-shortcut-target="${shortcutTarget}"
+              title="${shortcutTitle}（快捷键 ${shortcut.toUpperCase()}）"
+              >${label} <kbd class="kbd" aria-hidden="true">${shortcut.toUpperCase()}</kbd></a
+            >
+          </ui-button>`
+        : html`<ui-button disabled>
+            <button type="button" data-size="sm">${label}</button>
+          </ui-button>`;
     const idLinks = (ids: string[]) =>
       ids.map(
-        (relatedId) =>
-          html`<a class="chip chip--accent chip--soft chip--id" href="${itemHref(relatedId)}"
-            >${relatedId}</a
-          >`,
+        (relatedId) => html`<a class="tag tag--id" href="${itemHref(relatedId)}">${relatedId}</a>`,
       );
 
     const isCurrentClarification = (entry: Entry) => entry.id === clarification?.id;
@@ -1163,21 +1273,18 @@ export function createApp(options: AppOptions) {
       status === "stale" ||
       awaitingReply ||
       prefill;
+    const historyOpen =
+      awaitingReply || history.some((entry) => entry.kind === "comment") || history.length > 1;
 
     const entryView = (entry: Entry) =>
       html`<li id="entry-${entry.id}" class="entry entry--${entry.kind}">
-        <span class="avatar avatar--sm avatar--soft" aria-hidden="true">
-          <span
-            class="avatar__fallback ${entry.kind === "clarification" ? "avatar__fallback--accent" : "avatar__fallback--default"}"
-            >${Array.from(entry.author.displayName)[0] ?? ""}</span
-          >
-        </span>
+        <ui-avatar aria-hidden="true">
+          <ui-avatar-fallback>${Array.from(entry.author.displayName)[0] ?? ""}</ui-avatar-fallback>
+        </ui-avatar>
         <div>
           <div class="entry__meta">
             <span class="entry__author">${entry.author.displayName}</span>
-            <span class="chip chip--soft chip--default chip--role"
-              >${ROLE_LABELS[entry.author.role]}</span
-            >
+            <span class="tag tag--role">${ROLE_LABELS[entry.author.role]}</span>
             <span class="muted">${ENTRY_LABELS[entry.kind]}</span>
             <span class="muted">${formatTime(entry.createdAt)}</span>
             ${entry.itemDigest !== item.digest ? staleChip("基于历史版本") : ""}
@@ -1230,91 +1337,107 @@ export function createApp(options: AppOptions) {
       ${errorFor("clarification")}
       <input type="hidden" name="digest" value="${item.digest}" />
       <input type="hidden" name="base" value="${clarification?.id ?? 0}" />
-      <div class="field">
+      <ui-field name="body">
         <div class="field__label-row">
-          <label class="field__label" for="clarify-body">澄清内容</label>
+          <ui-field-label>澄清内容</ui-field-label>
           ${
             clarification
               ? prefill && form?.kind !== "clarification"
-                ? html`<span class="field__hint"
+                ? html`<span class="field-hint"
                     >已引用上一版正文 · <a href="${itemHref(item.id)}#clarify">重置</a></span
                   >`
-                : html`<a
-                    class="button button--tertiary button--sm"
-                    href="${prefillHref}"
-                    title="此操作将重新加载页面并填充上一版正文，当前未提交的草稿将被覆盖"
-                    >载入上一版正文</a
-                  >`
+                : html`<ui-button>
+                    <a
+                      data-size="sm"
+                      href="${prefillHref}"
+                      title="此操作将重新加载页面并填充上一版正文，当前未提交的草稿将被覆盖"
+                      >载入上一版正文</a
+                    >
+                  </ui-button>`
               : ""
           }
         </div>
-        <textarea
-          id="clarify-body"
-          class="textarea textarea--full-width clarify-textarea"
-          name="body"
-          rows="7"
-          required
-          maxlength="5000"
-          accesskey="c"
-          placeholder="请填写澄清结论、决策依据及待修订的文档位置"
+        <ui-textarea
+          auto-resize
+          submit-shortcut="mod+enter"
+          ${next ? html`data-submit-button="clarify-next"` : ""}
         >
+          <textarea
+            id="clarify-body"
+            class="clarify-textarea"
+            name="body"
+            rows="6"
+            required
+            maxlength="5000"
+            accesskey="c"
+            placeholder="请填写澄清结论、决策依据及待修订的文档位置"
+          >
 ${valueFor("clarification")}</textarea>
-        <span class="field__hint">
+        </ui-textarea>
+        <ui-field-description>
           ${
             status === "stale"
               ? "条目内容已更新，请对照上方「当前澄清」核对后重新提交。"
-              : `当前操作人：${user.displayName}（历史记录永久留存，如需更正请再次提交）。`
+              : `操作人：${user.displayName}（记录永久留存）。`
           }支持
-          Markdown 语法及
-          <code>文件:行号</code> 自动链接（示例：<code>:7</code>、<code>:7–8</code>）；快捷键：<code
-            >C</code
-          >
-          聚焦输入框，<code>S</code> 提交并进入下一条，<code>P</code> /
-          <code>N</code> 切换上、下一条。
-        </span>
-      </div>
+          Markdown 与 <code>文件:行号</code> 自动链接，按 <code>⌘/Ctrl+Enter</code> 提交。
+        </ui-field-description>
+        <ui-field-error></ui-field-error>
+      </ui-field>
       ${
         next
           ? html`<div class="clarify-actions">
-              <button
-                class="button button--primary button--full-width"
-                type="submit"
-                name="after"
-                value="next"
-                accesskey="s"
-                title="${clarification ? "更新澄清并进入下一条" : "提交澄清并进入下一条"}（快捷键 S）"
-              >
-                ${clarification ? "更新并下一条" : "提交并下一条"}
-                <kbd class="kbd" aria-hidden="true">S</kbd>
-              </button>
-              <button
-                class="button button--secondary button--sm clarify-actions__stay"
-                type="submit"
-              >
+              <ui-button class="clarify-actions__primary">
+                <button
+                  id="clarify-next"
+                  type="submit"
+                  name="after"
+                  value="next"
+                  data-variant="solid"
+                  accesskey="s"
+                  title="${clarification ? "更新澄清并进入下一条" : "提交澄清并进入下一条"}（快捷键 ⌘/Ctrl+Enter）"
+                >
+                  ${clarification ? "更新并下一条" : "提交并下一条"}
+                  <kbd class="kbd" aria-hidden="true">S</kbd>
+                </button>
+              </ui-button>
+              <ui-button>
+                <button type="submit">${clarification ? "更新澄清" : "提交澄清"}</button>
+              </ui-button>
+            </div>`
+          : html`<ui-button>
+              <button type="submit" data-variant="solid" class="btn--full">
                 ${clarification ? "更新澄清" : "提交澄清"}
               </button>
-            </div>`
-          : html`<button class="button button--primary button--full-width" type="submit">
-              ${clarification ? "更新澄清" : "提交澄清"}
-            </button>`
+            </ui-button>`
       }
     </form>`;
 
     const clarifyForm = canClarify(user.role)
       ? clarification
-        ? html`<details
+        ? html`<ui-collapsible
             id="clarify"
-            class="card card--default card--padded"
-            ${clarifyOpen ? "open" : ""}
+            class="panel panel--collapsible"
+            ${clarifyOpen ? "default-open" : ""}
           >
-            <summary class="section-title">更新澄清</summary>
-            ${clarifyFormInner}
-          </details>`
-        : html`<section id="clarify" class="card card--default card--padded">
+            <ui-collapsible-trigger>
+              <button
+                type="button"
+                class="section-collapsible__trigger"
+                aria-expanded="${clarifyOpen ? "true" : "false"}"
+              >
+                更新澄清
+              </button>
+            </ui-collapsible-trigger>
+            <ui-collapsible-panel keep-mounted ${clarifyOpen ? "" : "hidden"}>
+              <div class="section-collapsible__body">${clarifyFormInner}</div>
+            </ui-collapsible-panel>
+          </ui-collapsible>`
+        : html`<section id="clarify" class="panel panel--padded">
             <h2 class="section-title">提交澄清</h2>
             ${clarifyFormInner}
           </section>`
-      : html`<section class="card card--default card--padded">
+      : html`<section class="panel panel--padded">
           <p class="readonly-note">
             当前账号仅具备评论与追问权限，澄清结论须由产品或管理员提交。如需确认细节，请在「评论 /
             追问」区发起讨论。
@@ -1345,17 +1468,17 @@ ${valueFor("clarification")}</textarea>
           >
         </nav>
         <nav class="pager" aria-label="翻页">
-          ${pagerButton(previous, "‹ 上一条", "p", "上一条")}
+          ${pagerButton(previous, "‹ 上一条", "p", "上一条", "prev")}
           <span class="pager__position">
             ${position >= 0 ? `${position + 1} / ${matching.length}` : `不在当前筛选范围内（共 ${matching.length} 条）`}
           </span>
-          ${pagerButton(next, "下一条 ›", "n", "下一条")}
+          ${pagerButton(next, "下一条 ›", "n", "下一条", "next")}
         </nav>
       </div>
       <header class="item-head">
         <h1>${plain(item.title)}</h1>
         <div class="item-head__meta">
-          <span class="chip chip--default chip--id">${item.id}</span>
+          <span class="tag tag--id">${item.id}</span>
           ${statusChip(status)} ${awaitingReply ? awaitingChip() : ""}
           ${applied ? appliedChip() : ""} ${item.severity ? severity(item.severity) : ""}
           <a href="${docHref(item.group.source, item.line, item.endLine)}"
@@ -1367,16 +1490,26 @@ ${valueFor("clarification")}</textarea>
         ${
           canClarify(user.role)
             ? clarifyOpen
-              ? html`<a class="button button--primary button--sm" href="#clarify"
-                  >${clarification ? "更新澄清 ↓" : "提交澄清 ↓"}</a
-                >`
-              : html`<a class="button button--secondary button--sm" href="#current-clarification"
-                  >当前澄清 ↓</a
-                >`
+              ? html`<ui-button>
+                  <a data-variant="solid" data-size="sm" href="#clarify"
+                    >${clarification ? "更新澄清 ↓" : "提交澄清 ↓"}</a
+                  >
+                </ui-button>`
+              : html`<ui-button>
+                  <a data-size="sm" href="#current-clarification">当前澄清 ↓</a>
+                </ui-button>`
             : ""
         }
-        <a class="button button--secondary button--sm" href="#comment">评论 / 追问 ↓</a>
-        ${excerpts.length ? html`<a class="button button--tertiary button--sm" href="#sources">原文对照 ↓</a>` : ""}
+        <ui-button>
+          <a data-size="sm" href="#comment">评论 / 追问 ↓</a>
+        </ui-button>
+        ${
+          excerpts.length
+            ? html`<ui-button>
+                <a data-size="sm" href="#sources">原文对照 ↓</a>
+              </ui-button>`
+            : ""
+        }
       </div>
       ${
         status === "stale"
@@ -1397,7 +1530,7 @@ ${valueFor("clarification")}</textarea>
       ${showReceipt ? html`<div class="alert alert--success" role="status">${receipt.previous === id ? html`澄清结论已保存，当前筛选范围内已无后续条目（<a href="/items/${encodeURIComponent(receipt.previous)}${search}#entry-${receipt.entryId}">查看本次提交记录</a>）。` : html`澄清结论已保存，已跳转至下一条。<a href="/items/${encodeURIComponent(receipt.previous)}${search}#entry-${receipt.entryId}">返回上一条查看提交记录</a>`}</div>` : ""}
       <div class="detail-layout">
         <div class="detail-main">
-          <section class="card card--default card--padded">
+          <section class="panel panel--padded">
             <h2 class="section-title">审核意见</h2>
             ${
               fields.length
@@ -1415,42 +1548,60 @@ ${valueFor("clarification")}</textarea>
             ${backlinks.length ? html`<div class="links-row"><span class="muted">被以下条目引用</span>${idLinks(backlinks)}</div>` : ""}
           </section>
           ${excerpts.length ? excerptsView(excerpts, workspace) : ""}
-          <details
-            class="card card--default card--padded"
-            ${awaitingReply || history.some((entry) => entry.kind === "comment") || history.length > 1 ? "open" : ""}
-          >
-            <summary class="section-title">处理记录（${history.length}）</summary>
-            ${
-              history.length
-                ? html`<ol class="timeline">
-                    ${history.map(entryView)}
-                  </ol>`
-                : html`<p class="muted">暂无处理记录</p>`
-            }
-          </details>
-          <section id="comment" class="card card--default card--padded">
+          <ui-collapsible class="panel panel--collapsible" ${historyOpen ? "default-open" : ""}>
+            <ui-collapsible-trigger>
+              <button
+                type="button"
+                class="section-collapsible__trigger"
+                aria-expanded="${historyOpen ? "true" : "false"}"
+              >
+                处理记录（${history.length}）
+              </button>
+            </ui-collapsible-trigger>
+            <ui-collapsible-panel
+              keep-mounted
+              hidden-until-found
+              ${historyOpen ? "" : html`hidden="until-found"`}
+            >
+              <div class="section-collapsible__body">
+                ${
+                  history.length
+                    ? html`<ol class="timeline">
+                        ${history.map(entryView)}
+                      </ol>`
+                    : html`<p class="muted">暂无处理记录</p>`
+                }
+              </div>
+            </ui-collapsible-panel>
+          </ui-collapsible>
+          <section id="comment" class="panel panel--padded">
             <h2 class="section-title">评论 / 追问</h2>
             <form method="post" action="${action("comments")}" class="form">
               ${errorFor("comment")}
               <input type="hidden" name="digest" value="${item.digest}" />
-              <textarea
-                id="comment-body"
-                class="textarea textarea--full-width"
-                name="body"
-                ${!canClarify(user.role) ? html`accesskey="c"` : ""}
-                rows="3"
-                required
-                maxlength="5000"
-                aria-label="评论内容"
-                placeholder="发表评论或追问（仅记录讨论，不改变澄清状态；产品或管理员回复前条目将标记为「待回复」）"
-              >
+              <ui-field name="body">
+                <ui-field-label class="sr-only">评论内容</ui-field-label>
+                <ui-textarea auto-resize submit-shortcut="mod+enter">
+                  <textarea
+                    id="comment-body"
+                    name="body"
+                    ${!canClarify(user.role) ? html`accesskey="c"` : ""}
+                    rows="3"
+                    required
+                    maxlength="5000"
+                    placeholder="发表评论或追问（仅记录讨论，不改变澄清状态；产品或管理员回复前条目将标记为「待回复」）"
+                  >
 ${valueFor("comment")}</textarea>
+                </ui-textarea>
+                <ui-field-error></ui-field-error>
+              </ui-field>
               <div class="form-actions">
-                <span class="field__hint">
-                  当前发言人：${user.displayName} · 支持 Markdown 语法与 <code>文件:行号</code>
-                  ${!canClarify(user.role) ? html`· 快捷键：<code>C</code> 聚焦输入框` : ""}
+                <span class="field-hint">
+                  当前发言人：${user.displayName} · 支持 Markdown 与 <code>文件:行号</code>
                 </span>
-                <button class="button button--secondary" type="submit">发表评论</button>
+                <ui-button>
+                  <button type="submit">发表评论</button>
+                </ui-button>
               </div>
             </form>
           </section>
@@ -1460,7 +1611,7 @@ ${valueFor("comment")}</textarea>
             clarification
               ? html`<section
                   id="current-clarification"
-                  class="card card--default card--padded conclusion ${status === "stale" ? "is-stale" : ""}"
+                  class="panel panel--padded conclusion ${status === "stale" ? "is-stale" : ""}"
                 >
                   <h2 class="section-title">
                     当前澄清 ${statusChip(status)} ${applied ? appliedChip() : ""}
@@ -1470,9 +1621,7 @@ ${valueFor("comment")}</textarea>
                   </div>
                   <div class="conclusion__meta">
                     <span>${clarification.author.displayName}</span>
-                    <span class="chip chip--soft chip--default chip--role"
-                      >${ROLE_LABELS[clarification.author.role]}</span
-                    >
+                    <span class="tag tag--role">${ROLE_LABELS[clarification.author.role]}</span>
                     <span>· ${formatTime(clarification.createdAt)}</span>
                   </div>
                   ${
@@ -1498,18 +1647,25 @@ ${valueFor("comment")}</textarea>
                             name="action"
                             value="${applied ? "reopened" : "applied"}"
                           />
-                          <input
-                            class="input"
-                            type="text"
-                            name="note"
-                            maxlength="1000"
-                            value="${valueFor("resolution")}"
-                            aria-label="${applied ? "取消原因（可选）" : "落地说明（可选）"}"
-                            placeholder="${applied ? "取消原因（可选）" : "落地说明（可选，如文档或提交号）"}"
-                          />
-                          <button class="button button--secondary button--sm" type="submit">
-                            ${applied ? "取消已落地" : "标记已落地"}
-                          </button>
+                          <ui-field name="note">
+                            <ui-field-label class="sr-only"
+                              >${applied ? "取消原因" : "落地说明"}</ui-field-label
+                            >
+                            <ui-input>
+                              <input
+                                type="text"
+                                name="note"
+                                maxlength="1000"
+                                value="${valueFor("resolution")}"
+                                placeholder="${applied ? "取消原因（可选）" : "落地说明（可选，如文档或提交号）"}"
+                              />
+                            </ui-input>
+                          </ui-field>
+                          <ui-button>
+                            <button type="submit" data-size="sm">
+                              ${applied ? "取消已落地" : "标记已落地"}
+                            </button>
+                          </ui-button>
                         </form>`
                       : ""
                   }
@@ -1643,6 +1799,35 @@ ${valueFor("comment")}</textarea>
 
   app.get("/docs", async (c) => {
     const { documents, assets } = await loadWorkspace(config);
+    const reviewPaths = new Set(config.reviews.map((review) => review.path));
+    const sourceDocs = documents.filter((doc) => !reviewPaths.has(doc.path));
+    const reviewDocs = documents.filter((doc) => reviewPaths.has(doc.path));
+    const renderDocTile = (doc: (typeof documents)[number]) => {
+      const href = doc.addedInRevision
+        ? docHref(doc.path, undefined, undefined, doc.addedInRevision)
+        : docHref(doc.path);
+      return html`<a class="panel doc-tile" href="${href}">
+        <span class="doc-tile__title">${doc.title}</span>
+        <span class="doc-tile__path mono">${doc.path}</span>
+        ${
+          doc.revisions?.length
+            ? html`<span class="doc-tile__revs">
+                ${doc.revisions.map((rev) =>
+                  doc.addedInRevision === rev.id
+                    ? html`<span class="tag tag--awaiting"
+                        >${rev.label} 新增 · +${rev.stats.added}</span
+                      >`
+                    : rev.changed
+                      ? html`<span class="tag tag--awaiting"
+                          >${rev.label} · +${rev.stats.added} / -${rev.stats.removed}</span
+                        >`
+                      : html`<span class="tag tag--applied">${rev.label} · 无变更</span>`,
+                )}
+              </span>`
+            : ""
+        }
+      </a>`;
+    };
     return c.html(
       page(
         c,
@@ -1654,50 +1839,33 @@ ${valueFor("comment")}</textarea>
               <p class="muted">汇集本项目全部源文档与审核文档，支持原文行号定位与版本变更对比。</p>
             </div>
           </div>
-          <div class="doc-grid">
-            ${documents.map((doc) => {
-              const href = doc.addedInRevision
-                ? docHref(doc.path, undefined, undefined, doc.addedInRevision)
-                : docHref(doc.path);
-              return html`<a class="card card--default doc-tile" href="${href}">
-                <span class="card__title">${doc.title}</span>
-                <span class="card__description mono">${doc.path}</span>
-                ${
-                  doc.revisions?.length
-                    ? html`<span class="doc-tile__revs">
-                        ${doc.revisions.map((rev) =>
-                          doc.addedInRevision === rev.id
-                            ? html`<span class="chip chip--soft chip--accent"
-                                >${rev.label} 新增 · +${rev.stats.added}</span
-                              >`
-                            : rev.changed
-                              ? html`<span class="chip chip--soft chip--accent"
-                                  >${rev.label} · +${rev.stats.added} / -${rev.stats.removed}</span
-                                >`
-                              : html`<span class="chip chip--soft chip--default"
-                                  >${rev.label} · 无变更</span
-                                >`,
-                        )}
-                      </span>`
-                    : ""
-                }
-              </a>`;
-            })}
-          </div>
+          ${
+            sourceDocs.length > 0 && reviewDocs.length > 0
+              ? html`<section class="docs-section">
+                    <h2 class="section-title">源文档（${sourceDocs.length}）</h2>
+                    <div class="doc-grid">${sourceDocs.map(renderDocTile)}</div>
+                  </section>
+                  <section class="docs-section">
+                    <h2 class="section-title">审核文档（${reviewDocs.length}）</h2>
+                    <div class="doc-grid">${reviewDocs.map(renderDocTile)}</div>
+                  </section>`
+              : html`<div class="doc-grid">${documents.map(renderDocTile)}</div>`
+          }
           ${
             assets.length > 0
-              ? html`<section class="assets-section">
+              ? html`<section class="docs-section">
                   <h2 class="section-title">文件资源（${assets.length}）</h2>
                   <div class="doc-grid">
                     ${assets.map((asset) => {
                       const name = basename(asset.path);
+                      const ext = extname(asset.path).replace(/^\./, "").toUpperCase() || "FILE";
                       const openHref = assetHref(asset.path);
                       const downloadHref = assetHref(asset.path, { download: true });
-                      return html`<div class="card card--default asset-tile">
+                      return html`<div class="panel asset-tile">
                         ${
                           asset.kind === "image"
                             ? html`<a
-                                class="asset-tile__thumb-link"
+                                class="asset-tile__preview"
                                 href="${openHref}"
                                 target="_blank"
                                 rel="noopener noreferrer"
@@ -1710,12 +1878,14 @@ ${valueFor("comment")}</textarea>
                                   loading="lazy"
                                 />
                               </a>`
-                            : ""
+                            : html`<div class="asset-tile__preview" aria-hidden="true">
+                                <span class="asset-tile__file-badge">${ext}</span>
+                              </div>`
                         }
-                        <span class="card__title">${name}</span>
-                        <span class="card__description mono">${asset.path}</span>
+                        <span class="doc-tile__title">${name}</span>
+                        <span class="doc-tile__path mono">${asset.path}</span>
                         <div class="asset-tile__meta">
-                          <span class="chip chip--soft chip--default"
+                          <span class="tag tag--applied"
                             >${assetTypeLabel(asset.path, asset.kind)}</span
                           >
                           <span class="muted">${formatFileSize(asset.size)}</span>
@@ -1723,23 +1893,23 @@ ${valueFor("comment")}</textarea>
                         <div class="asset-tile__actions">
                           ${
                             asset.inline
-                              ? html`<a
-                                    class="button button--secondary button--sm"
-                                    href="${openHref}"
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    >打开</a
-                                  >
-                                  <a
-                                    class="button button--tertiary button--sm"
-                                    href="${downloadHref}"
-                                    >下载</a
-                                  >`
-                              : html`<a
-                                  class="button button--secondary button--sm"
-                                  href="${downloadHref}"
-                                  >下载</a
-                                >`
+                              ? html`<ui-button>
+                                    <a
+                                      data-size="sm"
+                                      href="${openHref}"
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      >打开</a
+                                    >
+                                  </ui-button>
+                                  <ui-button>
+                                    <a data-variant="ghost" data-size="sm" href="${downloadHref}"
+                                      >下载</a
+                                    >
+                                  </ui-button>`
+                              : html`<ui-button>
+                                  <a data-size="sm" href="${downloadHref}">下载</a>
+                                </ui-button>`
                           }
                         </div>
                       </div>`;
@@ -1912,16 +2082,28 @@ ${valueFor("comment")}</textarea>
         activeRevConfig ? `${doc.title}（${activeRevConfig.label}）` : doc.title,
         "docs",
         html`<div class="docs-layout">
-          <nav class="card card--default group-nav group-nav--desktop" aria-label="项目文档列表">
-            ${docNavLinks}
-          </nav>
-          <details class="card card--default group-nav-mobile">
-            <summary class="group-nav-mobile__summary">
-              <span>当前文档：${documentLabel(workspace, doc.path)}</span>
-            </summary>
-            <nav class="group-nav-mobile__list" aria-label="项目文档列表">${docNavLinks}</nav>
-          </details>
-          <div class="card card--default doc-card">
+          <nav class="group-nav group-nav--desktop" aria-label="项目文档列表">${docNavLinks}</nav>
+          <div class="mobile-drawer-bar">
+            <ui-drawer side="left">
+              <ui-drawer-trigger>
+                <button type="button" class="mobile-drawer-trigger">
+                  <span>当前文档：${documentLabel(workspace, doc.path)}</span>
+                  <span class="mobile-drawer-meta">切换</span>
+                </button>
+              </ui-drawer-trigger>
+              <ui-drawer-backdrop hidden></ui-drawer-backdrop>
+              <ui-drawer-content hidden>
+                <div class="drawer-head">
+                  <ui-drawer-title>项目文档列表</ui-drawer-title>
+                  <ui-drawer-close>
+                    <button type="button" data-variant="ghost" data-size="sm">关闭</button>
+                  </ui-drawer-close>
+                </div>
+                <nav class="drawer-scroll" aria-label="移动端文档列表">${docNavLinks}</nav>
+              </ui-drawer-content>
+            </ui-drawer>
+          </div>
+          <div class="panel doc-card">
             <nav class="breadcrumbs" aria-label="面包屑导航">
               <span class="breadcrumbs__item"
                 ><a class="breadcrumbs__link" href="/docs">项目文档</a></span
@@ -1931,12 +2113,12 @@ ${valueFor("comment")}</textarea>
             </nav>
             ${
               showRevSwitcher
-                ? html`<nav class="rev-tabs" aria-label="文档版本与视图">
+                ? html`<nav class="rev-switcher" aria-label="文档版本与视图">
                     ${
                       doc.addedInRevision
                         ? ""
                         : html`<a
-                            class="rev-tabs__link"
+                            class="rev-switcher__link"
                             href="${revTabHref(undefined)}"
                             ${!activeRevConfig ? html`aria-current="true"` : ""}
                             >基线原文</a
@@ -1947,7 +2129,7 @@ ${valueFor("comment")}</textarea>
                       const hasRev = revs.some((rev) => rev.id === revCfg.id);
                       const isThisRev = activeRevConfig?.id === revCfg.id;
                       return html`<a
-                          class="rev-tabs__link"
+                          class="rev-switcher__link"
                           href="${revTabHref(revCfg.id, "rendered")}"
                           ${isThisRev && mode === "rendered" ? html`aria-current="true"` : ""}
                           >${revCfg.label}（完整正文）</a
@@ -1955,7 +2137,7 @@ ${valueFor("comment")}</textarea>
                         ${
                           hasRev
                             ? html`<a
-                                class="rev-tabs__link"
+                                class="rev-switcher__link"
                                 href="${revTabHref(revCfg.id, "diff")}"
                                 ${isThisRev && mode === "diff" ? html`aria-current="true"` : ""}
                                 >${revCfg.label}（变更对比）</a
@@ -1990,21 +2172,23 @@ ${valueFor("comment")}</textarea>
                       / -${activeRev.stats.removed}）。左侧两栏分别为原版行号与新版行号。
                     </p>
                     ${raw(diffHtml)}`
-                : html`${
-                      highlight
-                        ? alert(
-                            "accent",
-                            `已定位至第 ${highlight.start}${highlight.end > highlight.start ? `–${highlight.end}` : ""} 行`,
-                            displaySource.split("\n").length > 30 || highlight.start > 20
-                              ? html`高亮区域为引用所在行，<a href="#hl">跳转至高亮位置</a
-                                  >；左侧数字为源文档行号。`
-                              : "高亮区域为引用所在行；左侧数字为源文档行号。",
-                          )
-                        : html`<p class="muted">
-                            左侧数字为源文档行号，与审核文档中的
-                            <code>文件:行号</code> 引用一一对应。
-                          </p>`
-                    }
+                : html`<div class="doc-callout">
+                      ${
+                        highlight
+                          ? alert(
+                              "accent",
+                              `已定位至第 ${highlight.start}${highlight.end > highlight.start ? `–${highlight.end}` : ""} 行`,
+                              displaySource.split("\n").length > 30 || highlight.start > 20
+                                ? html`高亮区域为引用所在行，<a href="#hl">跳转至高亮位置</a
+                                    >；左侧数字为源文档行号。`
+                                : "高亮区域为引用所在行；左侧数字为源文档行号。",
+                            )
+                          : html`<p class="muted">
+                              左侧数字为源文档行号，与审核文档中的
+                              <code>文件:行号</code> 引用一一对应。
+                            </p>`
+                      }
+                    </div>
                     <article class="prose doc">
                       ${raw(
                         documentMd.render(displaySource, {
