@@ -21,7 +21,7 @@ web
 
 ## Operating Context
 
-- 自托管：单个 Node.js 进程加 SQLite，在局域网内访问（如 `http://192.168.x.x`），页面由服务端渲染，**不运行客户端脚本**（CSP `script-src 'none'`）。
+- 自托管：单个 Node.js 进程加 SQLite，在局域网内访问（如 `http://192.168.x.x`），页面由服务端渲染并加载本地打包的 `@ui-sdk/web` 客户端模块（CSP `script-src 'self'`，零外链依赖）。
 - 审核条目常引用两份或多份源文档中互相矛盾的行（如 `account.md:245 vs role.md:15、209–210`）；判断时需要对照这些原文。
 - 界面只有简体中文。
 
@@ -29,7 +29,7 @@ web
 
 - 角色：`product` / `admin` 可提交澄清；`engineer` 只能评论。
 - 提交澄清必须带上 digest 和 base，冲突时返回 409 并保留草稿；源文件不可用时返回 503。
-- 样式基于 `@heroui/styles` 预编译 CSS，再叠加站点 CSS（`src/web/style.ts`）；不引入 React、Tailwind 构建或客户端脚本。
+- 样式与交互基于 `@ui-sdk/core` + `@ui-sdk/web`（`web.css` + 站点 CSS `src/web/style.ts` + 自托管浏览器包 `src/web/client.ts`），不引入 React 或 Tailwind 构建。
 - 已确认需求（2026-11）：条目页内嵌被引用的原文片段，多文件并排对照，不再要求跳页。
 
 ## Evidence on Hand

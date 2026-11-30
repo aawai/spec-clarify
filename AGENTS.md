@@ -23,9 +23,10 @@
 ## 项目概述
 
 - spec-clarify 是自托管的审核意见澄清站点：把一个项目的一份或多份 Markdown 审核文档拆成条目，产品方逐条澄清，工程方评论追问，记录只追加、可导出为 Markdown。界面为中文。
-- 运行形态：单个 Node.js 进程加一个 SQLite 文件，一个配置文件 / 数据库对应一个项目；页面服务端渲染，不运行客户端脚本。
+- 运行形态：单个 Node.js 进程加一个 SQLite 文件，一个配置文件 / 数据库对应一个项目；页面服务端渲染，并加载本地打包的自托管 `@ui-sdk/web` 客户端模块做渐进增强（零外部 CDN 依赖）。
 - 分发方式：Apache-2.0 公开仓库，使用方以 git 依赖安装并固定到发布 tag 或具体提交（安装时由 `prepare` 构建 `dist/`）；未发布到 npm，版本以 GitHub Release（tag `v<package.json 版本>`）发布，当前为 `v0.1.9`。
-- 技术栈：TypeScript、Hono（`@hono/node-server`）、Zod、markdown-it、`@libsql/client`（SQLite）、`@heroui/styles` 预编译 CSS、`@modelcontextprotocol/sdk`；Oxc 工具链使用 Oxlint、Oxfmt 和基于 Rolldown 的 tsdown，类型检查用 TypeScript `tsc`。
+- 技术栈：TypeScript、Hono（`@hono/node-server`）、Zod、markdown-it、`@libsql/client`（SQLite）、`@ui-sdk/core` + `@ui-sdk/web`（Web Components 与 `web.css`）、`@modelcontextprotocol/sdk`；Oxc 工具链使用 Oxlint、Oxfmt 和基于 Rolldown 的 tsdown，类型检查用 TypeScript `tsc`。
+- 使用 `ui-sdk` 前先遵循已安装的 `ui-sdk` skill 并查阅 `node_modules/@ui-sdk/web/docs/llms.txt`（及对应组件文档）。
 
 ## 契约来源
 
@@ -42,7 +43,7 @@
 - 提交澄清必须携带页面上的 digest 与最近一次澄清的 ID（`base`）：任一不符返回 409 并保留草稿，不覆盖他人结论；评论不做此检查。
 - 任意源文档或审核文档无法读取或解析时抛出 `SourceError`，所有页面、提交与导出返回 503，不展示旧数据、不写入。
 - 权限在服务端强制：只有 `product`、`admin` 能提交澄清；未登录请求只能访问登录页与静态样式（仅当配置 `--mcp-token` / `SPEC_CLARIFY_MCP_TOKEN` 时开放 Bearer 鉴权的 `/mcp` 端点，默认只读，仅在显式配置 `--mcp-write` / `SPEC_CLARIFY_MCP_WRITE=1` 时开放 `resolve_items`）。会话令牌只存 SHA-256 摘要，密码使用 scrypt；停用账号或改密会结束相应会话。
-- 页面不执行脚本（CSP `script-src 'none'`、`form-action 'self'`），表单经 CSRF Origin 校验；源文档原始 HTML 仅在 `trustDocumentHtml` 时渲染，审核文本永远不渲染原始 HTML。
+- 页面严格限制脚本来源（CSP `script-src 'self'`、`form-action 'self'`，禁止内联脚本、`eval` 与外链脚本，仅加载内容哈希化的本地 `/assets/ui.<hash>.js`），表单经 CSRF Origin 校验；源文档原始 HTML 仅在 `trustDocumentHtml` 时渲染，审核文本永远不渲染原始 HTML。
 
 ## 架构与数据流
 
@@ -54,7 +55,7 @@
 - `src/render/markdown.ts`：审核与澄清/评论文本渲染，以及 `文件:行号`、无行号路径和 `@/` 前缀引用链接（可收集已链接的引用）；源文档带行号标注与高亮的渲染；标准 Markdown 本地资源图片/链接改写，以及文档与审核意见中反引号/纯文本资源路径的自动识别与图片预览。`src/render/excerpt.ts`：按引用截取源文档行及上下文，供条目页“原文对照”。`src/render/diff.ts`：纯服务端渲染的 Unified Diff（双栏行号、行内修改高亮与 `<details>` 折叠）以及纯文本 `formatUnifiedDiff`。
 - `src/clarification.ts`：由最近一次澄清、评论与落地回执推导条目状态（未澄清 / 已澄清 / 需复核）、“待回复”与“已落地”。
 - `src/store/`：`database.ts` 建库与 PRAGMA（WAL、外键、锁等待）；`users.ts` 账号与会话；`entries.ts` 记录、落地回执、并发检查与活动汇总。
-- `src/web/`：`app.ts` 路由、登录守卫、表单处理与错误页；`view.ts` 布局与共享组件；`style.ts` HeroUI 样式与站点 CSS（按内容哈希提供、长期缓存）。
+- `src/web/`：`app.ts` 路由、登录守卫、表单处理与错误页；`view.ts` 布局与共享组件；`style.ts` `@ui-sdk/core/web.css`、站点设计系统 CSS 与 `dist/web-client.js` 加载（按内容哈希提供、长期缓存）；`client.ts` 浏览器端 `@ui-sdk/web` 组件注册、快捷键、渐进增强与 WebMCP Agent 桥接。
 - `src/mcp/`：`query.ts` 查询与可选回执写入层（条目筛选、落地状态、原文对照、修订继承与文本 Diff）；`server.ts` 注册 MCP 工具并提供 `stdio` 与无状态 Streamable HTTP（`/mcp`）接入。
 - `src/export.ts`：导出 Markdown；`src/auth.ts`：密码哈希、会话令牌。
 - 每个请求都重新加载工作区（文档改动刷新即生效，不缓存）；登录失败计数保存在 `createApp` 实例内存中，重启清零。
@@ -71,7 +72,7 @@
 
 - 环境：Node.js `>=24`，使用 npm；`npm install` 会通过 `prepare` 执行一次构建。
 - `npm run dev`：用 `examples/basic` 启动站点（监听 `0.0.0.0:3100`）；首次需先用 `npx tsx src/cli.ts user add … -c examples/basic/spec-clarify.config.json` 建账号。
-- `npm run build`：tsdown 构建 `dist/cli.mjs`、`dist/index.mjs`、`dist/index.d.mts`。
+- `npm run build`：tsdown 构建 `dist/cli.mjs`、`dist/index.mjs`、`dist/index.d.mts` 与浏览器端 `dist/web-client.js`（`npm run build:client` 可单独构建客户端包）。
 - `npm run typecheck`：`tsc --noEmit`；`npm run lint`：Oxlint；`npm run format`、`npm run format:check`：Oxfmt（覆盖整个仓库，包括 Markdown 与 JSON）。
 - `npm test`：Node.js 测试运行器通过 tsx 执行 `src/**/*.test.ts`。
 - CI 依次执行 typecheck、lint、format:check、test、build，并用构建产物对示例项目执行 `check`。
@@ -80,7 +81,7 @@
 
 - 使用 ESM 和 TypeScript strict 模式；相对模块导入使用 `.js` 扩展名。
 - 站点是表单提交的服务端渲染 HTML，不是公开 HTTP API：使用普通 Hono 路由，表单与查询参数在边界用 Zod 校验；成功提交返回 303 重定向。状态码约定：输入无效 422，与较新状态冲突 409，无权限 403，条目或文档不存在 404，源文件不可用 503。
-- 页面用 `hono/html` 模板，不引入 React、Tailwind 或客户端脚本；样式使用 `@heroui/styles` 预编译 CSS 的 BEM 类（如 `button button--primary`），站点专属布局写在 `src/web/style.ts`。
+- 页面用 `hono/html` 模板输出 `@ui-sdk/web` 自定义元素（如 `<ui-button>`、`<ui-field>`、`<ui-select>`、`<ui-collapsible>`、`<ui-drawer>`、`<ui-dialog>`、`<ui-password-input>`），不引入 React 或 Tailwind 构建；站点样式基于 `@layer ui-sdk;` 叠加在 `@ui-sdk/core/web.css` 之上，写在 `src/web/style.ts`。
 - 新增审核文档格式：在 `src/review/adapters/` 实现并在 `index.ts` 注册（含 Zod 选项 schema）；分组键以审核文档路径为前缀并设置 `source`，编号必须来自文档中的显式内容。同步更新 README，影响默认格式时同步 SKILL。
 - 配置 schema 为 `strict`；新增字段需同时更新 README 配置表与 SKILL 中的配置说明。
 - 界面文案、命令行输出使用简体中文；代码注释与错误消息使用英文。

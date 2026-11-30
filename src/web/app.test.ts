@@ -399,15 +399,18 @@ test("detail forms follow roles and conflicts reopen the update with its draft",
       base: "0",
     });
     const product = await (await app.request("/items/A1", { headers: { Cookie: pm } })).text();
-    assert.match(product, /<details[^>]*>\s*<summary class="section-title">更新澄清/);
     assert.match(
       product,
-      /<section id="comment" class="card card--default card--padded">\s*<h2 class="section-title">评论 \/ 追问<\/h2>/,
+      /<ui-collapsible[^>]*id="clarify"[^>]*>[\s\S]*?<button[^>]*aria-expanded="false"[^>]*>\s*更新澄清/,
+    );
+    assert.match(
+      product,
+      /<section id="comment" class="panel panel--padded">\s*<h2 class="section-title">评论 \/ 追问<\/h2>/,
     );
     const engineer = await (await app.request("/items/A1", { headers: { Cookie: dev } })).text();
     assert.match(
       engineer,
-      /<section id="comment" class="card card--default card--padded">\s*<h2 class="section-title">评论 \/ 追问<\/h2>/,
+      /<section id="comment" class="panel panel--padded">\s*<h2 class="section-title">评论 \/ 追问<\/h2>/,
     );
     assert.match(engineer, /href="#comment-body"[^>]*>跳至评论输入框/);
     const conflict = await post(app, pm, "/items/A1/clarifications", {
@@ -417,7 +420,10 @@ test("detail forms follow roles and conflicts reopen the update with its draft",
     });
     assert.equal(conflict.status, 409);
     const page = await conflict.text();
-    assert.match(page, /<details[^>]*\sopen\s*>\s*<summary class="section-title">更新澄清/);
+    assert.match(
+      page,
+      /<ui-collapsible[^>]*id="clarify"[^>]*default-open[^>]*>[\s\S]*?<button[^>]*aria-expanded="true"[^>]*>\s*更新澄清/,
+    );
     assert.match(page, /我的草稿<\/textarea>/);
     assert.match(page, /第一版/);
   });
@@ -473,7 +479,7 @@ test("docs list, diff viewer, excerpt diff shortcuts, and entry body ref links w
       headers: { Cookie: pm },
     });
     assert.equal(v1DiffRes.status, 200);
-    assert.match(v1DiffRes.headers.get("Content-Security-Policy") ?? "", /script-src 'none'/);
+    assert.match(v1DiffRes.headers.get("Content-Security-Policy") ?? "", /script-src 'self'/);
     const v1DiffHtml = await v1DiffRes.text();
     assert.match(v1DiffHtml, /<del>5<\/del>/);
     assert.match(v1DiffHtml, /<ins>3<\/ins>/);
@@ -565,18 +571,15 @@ test("default view omits filter-reset chrome, empty pending queue links to all, 
     const clarified = await (await app.request("/items/A1", { headers: { Cookie: pm } })).text();
     assert.match(
       clarified,
-      /<details[^>]*class="card card--default card--padded"[^>]*>\s*<summary class="section-title">处理记录（1）/,
+      /<ui-collapsible[^>]*class="panel panel--collapsible"[^>]*>[\s\S]*?<button[^>]*aria-expanded="false"[^>]*>\s*处理记录（1）/,
     );
-    assert.doesNotMatch(
-      clarified,
-      /<details[^>]*\sopen\s*>\s*<summary class="section-title">处理记录（1）/,
-    );
+    assert.doesNotMatch(clarified, /<ui-collapsible[^>]*default-open[^>]*>[\s\S]*?处理记录（1）/);
 
     await post(app, dev, "/items/A1/comments", { body: "需记日志吗？", digest: a1.digest });
     const commented = await (await app.request("/items/A1", { headers: { Cookie: pm } })).text();
     assert.match(
       commented,
-      /<details[^>]*\sopen\s*>\s*<summary class="section-title">处理记录（2）/,
+      /<ui-collapsible[^>]*default-open[^>]*>[\s\S]*?<button[^>]*aria-expanded="true"[^>]*>\s*处理记录（2）/,
     );
 
     // Reply to A1 and clarify A2/A3 so product's pending queue becomes empty.
@@ -628,9 +631,9 @@ test("list keeps stable columns across status tabs, shows pending context, and p
 
     // Stable table headers even when zero entries exist, and group-nav retains progress bar in pending view
     const page1 = await (await app.request("/", { headers: { Cookie: pm } })).text();
-    assert.match(page1, /<th class="table__column col-num">记录数<\/th>/);
-    assert.match(page1, /<th class="table__column col-time">最近更新<\/th>/);
-    assert.match(page1, /<td class="table__cell col-num">\s*—\s*<\/td>/);
+    assert.match(page1, /<th class="col-num">记录数<\/th>/);
+    assert.match(page1, /<th class="col-time">最近更新<\/th>/);
+    assert.match(page1, /<td class="col-num">\s*—\s*<\/td>/);
     assert.match(page1, /group-nav__badge[^>]*>待办 125<\/span\s*>/);
     assert.match(page1, /class="group-nav__count"[^>]*>0\/125<\/span\s*>/);
     assert.match(page1, /第 1–50 条，共 125 条/);
@@ -685,13 +688,13 @@ test("detail scaffolding supports permanent initial panel, prefill=1, 409 latest
     const pm = await signIn(app, "pm");
     const dev = await signIn(app, "dev");
 
-    // Initial clarification panel is a permanent <section> (no <details>), with Markdown hint & mobile jump links
+    // Initial clarification panel is a permanent <section> (no collapsible), with Markdown hint & mobile jump links
     const initialPage = await (await app.request("/items/A1", { headers: { Cookie: pm } })).text();
     assert.match(
       initialPage,
-      /<section id="clarify" class="card card--default card--padded">\s*<h2 class="section-title">提交澄清<\/h2>/,
+      /<section id="clarify" class="panel panel--padded">\s*<h2 class="section-title">提交澄清<\/h2>/,
     );
-    assert.match(initialPage, /支持\s+Markdown\s+语法及\s+<code>文件:行号<\/code>/);
+    assert.match(initialPage, /支持\s+Markdown\s+与\s+<code>文件:行号<\/code>/);
     assert.match(initialPage, /class="mobile-jump"[\s\S]*href="#clarify"[\s\S]*href="#comment"/);
     assert.match(initialPage, /class="skip-link" href="#clarify-body"/);
     assert.match(initialPage, /id="clarify-body"[\s\S]*accesskey="c"/);
@@ -703,13 +706,13 @@ test("detail scaffolding supports permanent initial panel, prefill=1, 409 latest
       base: "0",
     });
 
-    // After 1 clarification: conclusion & history carry role chip; default textarea stays empty; single history avoids repeating full prose
+    // After 1 clarification: conclusion & history carry role tag; default textarea stays empty; single history avoids repeating full prose
     const clarified = await (await app.request("/items/A1", { headers: { Cookie: pm } })).text();
     assert.match(
       clarified,
-      /class="conclusion__meta"[\s\S]*?chip--role"[^>]*>\s*产品\s*<\/span\s*>/,
+      /class="conclusion__meta"[\s\S]*?tag--role"[^>]*>\s*产品\s*<\/span\s*>/,
     );
-    assert.match(clarified, /class="entry__meta"[\s\S]*?chip--role"[^>]*>\s*产品\s*<\/span\s*>/);
+    assert.match(clarified, /class="entry__meta"[\s\S]*?tag--role"[^>]*>\s*产品\s*<\/span\s*>/);
     assert.match(
       clarified,
       /此为当前唯一澄清记录，完整内容见「<a\s+href="#current-clarification"\s*>当前澄清<\/a\s*>」/,
@@ -724,11 +727,11 @@ test("detail scaffolding supports permanent initial panel, prefill=1, 409 latest
       /href="\/items\/A1\?status=pending&amp;prefill=1#clarify"[^>]*>载入上一版正文/,
     );
 
-    // ?prefill=1 opens update <details> and loads previous clarification body
+    // ?prefill=1 opens update collapsible and loads previous clarification body
     const prefilled = await (
       await app.request("/items/A1?status=pending&prefill=1", { headers: { Cookie: pm } })
     ).text();
-    assert.match(prefilled, /<details[^>]*id="clarify"[^>]*\sopen\s*>/);
+    assert.match(prefilled, /<ui-collapsible[^>]*id="clarify"[^>]*default-open[^>]*>/);
     assert.match(prefilled, />\s*已定稿：输错 5 次锁定 15 分钟。<\/textarea>/);
 
     // 409 conflict includes latest clarification excerpt inside the danger alert and preserves draft
@@ -746,11 +749,11 @@ test("detail scaffolding supports permanent initial panel, prefill=1, 409 latest
     );
     assert.match(conflictHtml, /我的并发草稿<\/textarea>/);
 
-    // Engineer comment adds role chip, opens #clarify for awaitingReply, preserves deduplication, and marks group progress
+    // Engineer comment adds role tag, opens #clarify for awaitingReply, preserves deduplication, and marks group progress
     await post(app, dev, "/items/A1/comments", { body: "需发短信通知吗？", digest: a1.digest });
     const withComment = await (await app.request("/items/A1", { headers: { Cookie: pm } })).text();
-    assert.match(withComment, /class="entry__meta"[\s\S]*?chip--role"[^>]*>\s*工程\s*<\/span\s*>/);
-    assert.match(withComment, /<details[^>]*id="clarify"[^>]*\sopen\s*>/);
+    assert.match(withComment, /class="entry__meta"[\s\S]*?tag--role"[^>]*>\s*工程\s*<\/span\s*>/);
+    assert.match(withComment, /<ui-collapsible[^>]*id="clarify"[^>]*default-open[^>]*>/);
     assert.match(withComment, /class="mobile-jump"[\s\S]*href="#clarify"[^>]*>更新澄清/);
     assert.match(
       withComment,
@@ -966,4 +969,37 @@ test("serves configured assets with auth, safe CSP/disposition headers, docs lis
     client.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("serves hashed ui-sdk stylesheets and client bundle with immutable caching and normalizes severity=__all__", async () => {
+  await withSite(async ({ app }) => {
+    const loginHtml = await (await app.request("/login")).text();
+    const cssHrefs = [...loginHtml.matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map(
+      (m) => m[1]!,
+    );
+    const jsHref = /<script type="module" src="([^"]+)"/.exec(loginHtml)?.[1];
+    assert.equal(cssHrefs.length, 2);
+    assert.match(cssHrefs[0]!, /^\/assets\/ui-sdk\.[a-f0-9]+\.css$/);
+    assert.match(cssHrefs[1]!, /^\/assets\/site\.[a-f0-9]+\.css$/);
+    assert.match(jsHref ?? "", /^\/assets\/ui\.[a-f0-9]+\.js$/);
+
+    for (const href of cssHrefs) {
+      const res = await app.request(href);
+      assert.equal(res.status, 200);
+      assert.match(res.headers.get("Content-Type") ?? "", /^text\/css/);
+      assert.match(res.headers.get("Cache-Control") ?? "", /immutable/);
+    }
+    const jsRes = await app.request(jsHref!);
+    assert.equal(jsRes.status, 200);
+    assert.match(jsRes.headers.get("Content-Type") ?? "", /^text\/javascript/);
+    assert.match(jsRes.headers.get("Cache-Control") ?? "", /immutable/);
+    assert.ok((await jsRes.text()).length > 1000);
+
+    const pm = await signIn(app, "pm");
+    const allSeverity = await (
+      await app.request("/?status=pending&severity=__all__", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(allSeverity, /href="\/items\/A1\?status=pending"/);
+    assert.doesNotMatch(allSeverity, /severity=__all__/);
+  });
 });
