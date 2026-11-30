@@ -312,7 +312,7 @@ TZ=Asia/Shanghai npx spec-clarify serve --config /srv/project/spec-clarify.confi
 
 ```sh
 npm install
-npm run dev          # 启动示例项目，http://127.0.0.1:3100
+npm run dev          # 启动示例项目并开启热重载，http://127.0.0.1:3100
 npm test             # 运行测试
 npm run typecheck    # TypeScript 类型检查
 npm run lint         # Oxlint 检查

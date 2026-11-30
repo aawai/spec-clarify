@@ -71,7 +71,7 @@
 ## 开发命令
 
 - 环境：Node.js `>=24`，使用 npm；`npm install` 会通过 `prepare` 执行一次构建。
-- `npm run dev`：用 `examples/basic` 启动站点（监听 `0.0.0.0:3100`）；首次需先用 `npx tsx src/cli.ts user add … -c examples/basic/spec-clarify.config.json` 建账号。
+- `npm run dev`：通过 `scripts/dev.mjs` 以热重载模式启动 `examples/basic`（监听 `0.0.0.0:3100`，自动监听服务端源码、客户端 `src/web/client.ts` 打包与配置文件并在重启后通过开发态 SSE 自动刷新浏览器）；首次需先用 `npx tsx src/cli.ts user add … -c examples/basic/spec-clarify.config.json` 建账号。
 - `npm run build`：tsdown 构建 `dist/cli.mjs`、`dist/index.mjs`、`dist/index.d.mts` 与浏览器端 `dist/web-client.js`（`npm run build:client` 可单独构建客户端包）。
 - `npm run typecheck`：`tsc --noEmit`；`npm run lint`：Oxlint；`npm run format`、`npm run format:check`：Oxfmt（覆盖整个仓库，包括 Markdown 与 JSON）。
 - `npm test`：Node.js 测试运行器通过 tsx 执行 `src/**/*.test.ts`。

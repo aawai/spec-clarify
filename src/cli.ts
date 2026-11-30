@@ -255,6 +255,7 @@ async function main(argv: string[]) {
       const mcpToken =
         (values["mcp-token"] ?? process.env.SPEC_CLARIFY_MCP_TOKEN)?.trim() || undefined;
       const mcpWrite = values["mcp-write"] ?? process.env.SPEC_CLARIFY_MCP_WRITE === "1";
+      const devReload = process.env.SPEC_CLARIFY_DEV_RELOAD === "1";
       // Fail at startup, not on the first request, when the sources cannot be read.
       const { review } = await loadWorkspace(config);
       const client = await openDatabase(config.databasePath);
@@ -266,6 +267,7 @@ async function main(argv: string[]) {
         secureCookies,
         mcpToken,
         mcpWrite,
+        devReload,
       });
       if ((await users.count()) === 0) {
         console.warn(
@@ -284,6 +286,19 @@ async function main(argv: string[]) {
             client.close();
             process.exit(0);
           });
+          if (devReload) {
+            if (
+              "closeAllConnections" in server &&
+              typeof server.closeAllConnections === "function"
+            ) {
+              server.closeAllConnections();
+            }
+          } else if (
+            "closeIdleConnections" in server &&
+            typeof server.closeIdleConnections === "function"
+          ) {
+            server.closeIdleConnections();
+          }
         });
       }
       return;

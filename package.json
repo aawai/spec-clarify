@@ -26,7 +26,7 @@
     "build": "tsdown",
     "build:client": "tsdown --config tsdown.client.config.ts",
     "prepare": "tsdown",
-    "dev": "npm run build:client && tsx src/cli.ts serve --config examples/basic/spec-clarify.config.json",
+    "dev": "node scripts/dev.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint .",
     "format": "oxfmt .",

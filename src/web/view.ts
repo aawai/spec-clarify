@@ -49,13 +49,16 @@ export function progressBar(done: number, total: number, label?: string, awaitin
   const readyDone = done - awaitingCount;
   const readyPercent = total ? Math.round((readyDone / total) * 100) : 0;
   const outputText =
+    awaitingCount > 0 ? `${done}/${total}（含 ${awaitingCount} 待回复）` : `${done}/${total}`;
+  const legendTitle =
     awaitingCount > 0
-      ? `${done} / ${total}（${totalPercent}%，含 ${awaitingCount} 条待回复）`
-      : `${done} / ${total}（${totalPercent}%）`;
+      ? `已完成 ${done} / ${total}（${totalPercent}%）：其中 ${readyDone} 条无待回复，${awaitingCount} 条存在待回复追问`
+      : `已完成 ${done} / ${total}（${totalPercent}%）`;
   return html`<ui-progress
     class="${label ? "progress-bar--md" : "progress-bar--sm"}"
     value="${readyDone}"
     max="${safeTotal}"
+    title="${legendTitle}"
     ${label ? "" : html`aria-hidden="true"`}
   >
     ${
@@ -87,7 +90,7 @@ export function alert(
 }
 
 export function emptyState(message: string, action?: { href: string; label: string }): Html {
-  return html`<div class="panel empty-state">
+  return html`<div class="empty-state">
     <p>${message}</p>
     ${action ? html`<ui-button><a href="${action.href}">${action.label}</a></ui-button>` : ""}
   </div>`;
@@ -98,17 +101,34 @@ export interface LayoutOptions {
   pageTitle: string;
   active?: NavSection;
   user?: User;
+  hideHeader?: boolean;
+  /** Page kind for responsive Master-Detail visibility (`list` | `item` | `docs` | `doc` | `account`). */
+  pageKind?: string;
+  /** Optional compact inline progress widget shown in the top rail on triage pages. */
+  headerProgress?: Html;
+  /** Internal dev-only boot ID for SSE live reload. */
+  devReloadId?: string;
 }
 
 export function layout(options: LayoutOptions, body: Html): Html {
-  const { siteTitle, pageTitle, active, user } = options;
+  const {
+    siteTitle,
+    pageTitle,
+    active,
+    user,
+    hideHeader = false,
+    pageKind = "",
+    headerProgress,
+    devReloadId,
+  } = options;
   const navLink = (section: NavSection, href: string, label: string) =>
     html`<a
-      class="app-nav__link"
+      class="top-nav__link"
       href="${href}"
       ${active === section ? html`aria-current="page"` : ""}
       >${label}</a
     >`;
+
   return html`<!doctype html>
     <html lang="zh-CN">
       <head>
@@ -119,95 +139,136 @@ export function layout(options: LayoutOptions, body: Html): Html {
         ${STYLESHEETS.map((sheet) => html`<link rel="stylesheet" href="${sheet.href}" />`)}
         <script type="module" src="${CLIENT_SCRIPT.href}" data-spec-clarify-client></script>
       </head>
-      <body>
-        <header class="app-header">
-          <div class="app-header__inner">
-            <a class="brand" href="/"
-              ><span class="brand__mark" aria-hidden="true">SC</span><span>${siteTitle}</span></a
-            >
-            ${
-              user
-                ? html`<ui-separator orientation="vertical" class="header-sep"></ui-separator>
-                    <nav class="app-nav" aria-label="主导航">
-                      ${navLink("items", "/", "澄清条目")} ${navLink("docs", "/docs", "项目文档")}
-                    </nav>
-                    <div class="user-menu">
-                      <ui-dialog id="shortcuts-dialog" class="header-shortcuts">
-                        <ui-dialog-trigger>
-                          <button
-                            type="button"
-                            class="icon-btn"
-                            data-variant="ghost"
-                            aria-label="快捷键说明"
-                          >
-                            ?
-                          </button>
-                        </ui-dialog-trigger>
-                        <ui-dialog-backdrop hidden></ui-dialog-backdrop>
-                        <ui-dialog-content hidden>
-                          <ui-dialog-title>键盘快捷键</ui-dialog-title>
-                          <ui-dialog-description
-                            >在非输入状态下可直接按键触发，加速批量审校与连续澄清。</ui-dialog-description
-                          >
-                          <dl class="shortcut-list">
-                            <dt><kbd class="kbd">/</kbd></dt>
-                            <dd>聚焦列表搜索框</dd>
-                            <dt><kbd class="kbd">J</kbd><kbd class="kbd">K</kbd></dt>
-                            <dd>在条目列表中上下移动焦点</dd>
-                            <dt><kbd class="kbd">P</kbd><kbd class="kbd">N</kbd></dt>
-                            <dd>切换上一条 / 下一条（或上一页 / 下一页）</dd>
-                            <dt><kbd class="kbd">C</kbd></dt>
-                            <dd>展开并聚焦澄清或评论输入框</dd>
-                            <dt><kbd class="kbd">⌘</kbd><kbd class="kbd">Enter</kbd></dt>
-                            <dd>提交澄清并进入下一条（Windows / Linux 为 Ctrl+Enter）</dd>
-                            <dt><kbd class="kbd">?</kbd></dt>
-                            <dd>打开此快捷键说明</dd>
-                          </dl>
-                          <div class="dialog-foot">
-                            <ui-dialog-close>
-                              <button type="button" data-variant="solid">关闭</button>
-                            </ui-dialog-close>
-                          </div>
-                        </ui-dialog-content>
-                      </ui-dialog>
-                      <ui-tooltip class="user-menu__export">
-                        <ui-tooltip-trigger>
-                          <a
-                            data-size="sm"
-                            href="/export.md"
-                            title="导出全项目所有条目的当前状态与完整历史（Markdown 格式，不受筛选条件影响）"
-                            >导出记录</a
-                          >
-                        </ui-tooltip-trigger>
-                        <ui-tooltip-content side="bottom"
-                          >导出全项目所有条目的当前状态与完整历史（不受筛选条件影响）</ui-tooltip-content
-                        >
-                      </ui-tooltip>
-                      <ui-button>
-                        <a
-                          class="user-menu__account"
-                          data-variant="ghost"
-                          data-size="sm"
-                          href="/account"
-                          ${active === "account" ? html`aria-current="page"` : ""}
-                          >${user.displayName}<span class="user-menu__role"
-                            >（${ROLE_LABELS[user.role]}）</span
-                          ></a
-                        >
-                      </ui-button>
-                      <form method="post" action="/logout">
-                        <ui-button>
-                          <button type="submit" data-variant="ghost" data-size="sm">
-                            退出登录
-                          </button>
-                        </ui-button>
-                      </form>
-                    </div>`
-                : ""
-            }
-          </div>
-        </header>
-        <main class="app-main">${body}</main>
+      <body data-page="${pageKind}" ${devReloadId ? html` data-dev-reload="${devReloadId}"` : ""}>
+        ${
+          hideHeader
+            ? html`<main class="app-main app-main--bare">${body}</main>`
+            : html`<header class="top-rail">
+                  <div class="top-rail__left">
+                    <a class="brand" href="/">
+                      <span class="brand__mark" aria-hidden="true">SC</span>
+                      <span class="brand__title">${siteTitle}</span>
+                    </a>
+                    ${
+                      user
+                        ? html`<span class="top-rail__slash" aria-hidden="true">/</span>
+                            <nav class="top-nav" aria-label="主导航">
+                              ${navLink("items", "/", "审校队列")}
+                              ${navLink("docs", "/docs", "项目文档")}
+                            </nav>`
+                        : ""
+                    }
+                  </div>
+                  ${
+                    user
+                      ? html`<div class="top-rail__right">
+                          ${headerProgress ?? ""}
+                          <ui-tooltip class="rail-export">
+                            <ui-tooltip-trigger>
+                              <a
+                                class="rail-action"
+                                data-variant="ghost"
+                                data-size="sm"
+                                href="/export.md"
+                                title="导出全项目所有条目的当前状态与完整历史（Markdown 格式，不受筛选条件影响）"
+                                >导出</a
+                              >
+                            </ui-tooltip-trigger>
+                            <ui-tooltip-content side="bottom"
+                              >导出全项目所有条目的当前状态与完整历史（不受筛选条件影响）</ui-tooltip-content
+                            >
+                          </ui-tooltip>
+                          <ui-dialog id="shortcuts-dialog" class="rail-shortcuts">
+                            <ui-dialog-trigger>
+                              <button
+                                type="button"
+                                class="icon-btn"
+                                data-variant="ghost"
+                                aria-label="快捷键说明"
+                                title="键盘快捷键（?）"
+                              >
+                                ?
+                              </button>
+                            </ui-dialog-trigger>
+                            <ui-dialog-backdrop hidden></ui-dialog-backdrop>
+                            <ui-dialog-content hidden>
+                              <div class="dialog-head">
+                                <div>
+                                  <ui-dialog-title>键盘快捷键</ui-dialog-title>
+                                  <ui-dialog-description
+                                    >非输入状态下可直接按键触发，加速批量审校与连续澄清。</ui-dialog-description
+                                  >
+                                </div>
+                                <ui-dialog-close>
+                                  <button
+                                    type="button"
+                                    class="icon-btn"
+                                    data-variant="ghost"
+                                    aria-label="关闭快捷键说明"
+                                  >
+                                    ×
+                                  </button>
+                                </ui-dialog-close>
+                              </div>
+                              <div class="shortcut-sections">
+                                <div class="shortcut-group">
+                                  <h3 class="shortcut-group__title">队列导航</h3>
+                                  <dl class="shortcut-list">
+                                    <dt><kbd class="kbd">/</kbd></dt>
+                                    <dd>聚焦搜索框</dd>
+                                    <dt><kbd class="kbd">J</kbd><kbd class="kbd">K</kbd></dt>
+                                    <dd>在队列中上下移动，按 <kbd class="kbd">Enter</kbd> 切换</dd>
+                                    <dt><kbd class="kbd">P</kbd><kbd class="kbd">N</kbd></dt>
+                                    <dd>直接切换上一条 / 下一条</dd>
+                                  </dl>
+                                </div>
+                                <div class="shortcut-group">
+                                  <h3 class="shortcut-group__title">签审定稿</h3>
+                                  <dl class="shortcut-list">
+                                    <dt><kbd class="kbd">C</kbd></dt>
+                                    <dd>展开并聚焦澄清或评论框</dd>
+                                    <dt><kbd class="kbd" data-mod-enter>⌘↵</kbd></dt>
+                                    <dd>提交澄清并进入下一条（Win/Linux 为 Ctrl+Enter）</dd>
+                                    <dt><kbd class="kbd">?</kbd></dt>
+                                    <dd>打开此快捷键说明</dd>
+                                  </dl>
+                                </div>
+                              </div>
+                              <div class="dialog-foot">
+                                <ui-dialog-close>
+                                  <button type="button" data-variant="solid" data-size="sm">
+                                    关闭
+                                  </button>
+                                </ui-dialog-close>
+                              </div>
+                            </ui-dialog-content>
+                          </ui-dialog>
+                          <span class="top-rail__sep" aria-hidden="true"></span>
+                          <ui-button>
+                            <a
+                              class="rail-account user-menu__account"
+                              data-variant="ghost"
+                              data-size="sm"
+                              href="/account"
+                              ${active === "account" ? html`aria-current="page"` : ""}
+                              >${user.displayName}<span class="user-menu__role"
+                                >· ${ROLE_LABELS[user.role]}</span
+                              ></a
+                            >
+                          </ui-button>
+                          <form method="post" action="/logout" class="rail-logout-form">
+                            <ui-button>
+                              <button type="submit" data-variant="ghost" data-size="sm">
+                                退出登录
+                              </button>
+                            </ui-button>
+                          </form>
+                        </div>`
+                      : ""
+                  }
+                </header>
+                <main class="app-stage">${body}</main>`
+        }
       </body>
     </html>`;
 }
