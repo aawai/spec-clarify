@@ -899,7 +899,7 @@ export async function diffDocument(
       changed: false,
       stats: { changed: false, added: 0, removed: 0 },
       unifiedDiff: "",
-      note: `该文档在修订版「${targetCfg.label}」中未修改（当前沿用 ${resolved.inheritedFrom ?? "基线"} 内容）。如需与其他版本对比，请传入 baseRev。`,
+      note: `文档在修订版「${targetCfg.label}」中未修改（沿用 ${resolved.inheritedFrom ?? "基线"} 内容），如需跨版本对比请指定 baseRev。`,
     };
   }
 

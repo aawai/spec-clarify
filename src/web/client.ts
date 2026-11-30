@@ -174,6 +174,13 @@ export function initPage(doc: Document = document): () => void {
       if (currentProgress && nextProgress) {
         currentProgress.innerHTML = nextProgress.innerHTML;
       }
+      const currentGroupRail = doc.getElementById("group-rail");
+      const nextGroupRail = nextDoc.getElementById("group-rail");
+      if (currentGroupRail && nextGroupRail) {
+        const prevScrollLeft = currentGroupRail.scrollLeft;
+        currentGroupRail.innerHTML = nextGroupRail.innerHTML;
+        currentGroupRail.scrollLeft = prevScrollLeft;
+      }
     }
 
     currentStage.innerHTML = nextStage.innerHTML;
@@ -260,7 +267,7 @@ export function initPage(doc: Document = document): () => void {
     const stage = doc.getElementById("detail-stage");
     stage?.classList.add("is-loading");
 
-    const formData = new FormData(form);
+    const formData = new win.FormData(form);
     if (submitter instanceof HTMLButtonElement && submitter.name && !formData.has(submitter.name)) {
       formData.append(submitter.name, submitter.value);
     }
@@ -613,6 +620,15 @@ export function initPage(doc: Document = document): () => void {
   rebindMaster();
   rebindDetail();
 
+  // Keep the active group chip visible when the horizontal group strip overflows (e.g. mobile).
+  const groupRail = doc.getElementById("group-rail");
+  if (groupRail && groupRail.scrollWidth > groupRail.clientWidth) {
+    const activeGroup = groupRail.querySelector<HTMLElement>(
+      '.group-nav__link[aria-current="true"]',
+    );
+    activeGroup?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+  }
+
   // Master-Detail instant item navigation on click (queue rows & detail pager).
   doc.addEventListener(
     "click",
@@ -679,7 +695,7 @@ export function initPage(doc: Document = document): () => void {
           if (collapsible && !collapsible.open) collapsible.api?.open();
           clarifyInput.focus();
         },
-        { description: "聚焦澄清或评论输入框" },
+        { description: "聚焦澄清或评论框" },
       ),
     );
   }
@@ -691,7 +707,7 @@ export function initPage(doc: Document = document): () => void {
         () => {
           doc.querySelector<HTMLAnchorElement>('a[data-shortcut-target="prev"]')?.click();
         },
-        { description: "上一条 / 上一页" },
+        { description: "上一条" },
       ),
     );
   }
@@ -703,7 +719,7 @@ export function initPage(doc: Document = document): () => void {
         () => {
           doc.querySelector<HTMLAnchorElement>('a[data-shortcut-target="next"]')?.click();
         },
-        { description: "下一条 / 下一页" },
+        { description: "下一条" },
       ),
     );
   }
@@ -755,7 +771,7 @@ export function initPage(doc: Document = document): () => void {
         () => {
           shortcutsDialog.api?.open();
         },
-        { description: "打开快捷键说明" },
+        { description: "显示快捷键" },
       ),
     );
   }

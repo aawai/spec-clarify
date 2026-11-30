@@ -34,6 +34,8 @@ export interface RefTarget {
 export interface RefEnv extends AssetEnv {
   /** Document that bare `:行号` references resolve to until an explicit `file.md:` appears. */
   defaultDocument?: string;
+  /** Document path whose baseline line references render compactly as `:行号` (full target in `title`). */
+  compactDocument?: string;
   /** Resolves a document name from the review text; unresolved references stay plain text. */
   resolve(name: string): RefTarget | undefined;
   /** When set, every reference that became a link is appended here, in text order. */
@@ -94,6 +96,7 @@ function splitFile(token: string, env: RefEnv): { lead: string; file: string } {
 function linkRefs(state: StateCore) {
   // markdown-it types `env` as `any`; this renderer is always called with a RefEnv.
   const env: RefEnv = state.env;
+  const compactPath = env.compactDocument ? env.resolve(env.compactDocument)?.path : undefined;
   for (const block of state.tokens) {
     if (block.type !== "inline" || !block.children) continue;
     // `；`/`;` closes a clause; within a clause a bare `:行号` follows the last explicit file.
@@ -143,6 +146,9 @@ function linkRefs(state: StateCore) {
               : docHref(target.path),
           );
           open.attrSet("class", "ref");
+          if (target.title && target.title !== target.path) {
+            open.attrSet("title", target.path);
+          }
           children.push(open);
           pushText(state, children, target.title ?? target.path);
           children.push(new state.Token("link_close", "a", -1));
@@ -181,10 +187,23 @@ function linkRefs(state: StateCore) {
               : docHref(target.path, start, end),
           );
           open.attrSet("class", "ref");
+          const titleLabel =
+            target.title && target.title !== target.path && !target.title.includes(target.path)
+              ? `${target.title}（${target.path}）`
+              : (target.title ?? target.path);
+          open.attrSet("title", `${titleLabel} 第 ${range} 行`);
           children.push(open);
-          let display =
-            position === 0 && file ? text : `${position === 0 ? label : ""}${target.path}:${range}`;
-          if (target.title) display = `${position === 0 ? label : ""}${target.title}:${range}`;
+          const isCompact = Boolean(compactPath && target.path === compactPath && !target.revision);
+          let display: string;
+          if (isCompact) {
+            display = `${position === 0 ? label : ""}:${range}`;
+          } else {
+            display =
+              position === 0 && file
+                ? text
+                : `${position === 0 ? label : ""}${target.path}:${range}`;
+            if (target.title) display = `${position === 0 ? label : ""}${target.title}:${range}`;
+          }
           pushText(state, children, display);
           children.push(new state.Token("link_close", "a", -1));
         });

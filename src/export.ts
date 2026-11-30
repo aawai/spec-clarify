@@ -54,7 +54,7 @@ export function renderExport(input: ExportInput): string {
   const out: string[] = [
     `# ${input.title} 澄清记录`,
     "",
-    `> 本文件依据审核文档（${input.sources.map((source) => `\`${source}\``).join("、")}）与系统记录生成，导出时间：${formatTime(input.generatedAt.toISOString())}。条目描述以审核文档为准，以下汇总各方澄清结论与讨论历史。`,
+    `> 依据审核文档（${input.sources.map((source) => `\`${source}\``).join("、")}）与系统记录生成，导出时间：${formatTime(input.generatedAt.toISOString())}。条目描述以审核文档为准。`,
     "",
     "## 汇总",
     "",

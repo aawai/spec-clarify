@@ -64,7 +64,7 @@ const SITE_CSS = `@layer ui-sdk;
 
   /* Layout metrics */
   --rail-height: 48px;
-  --master-width: 344px;
+  --master-width: 360px;
   --doc-sidebar-width: 248px;
 }
 
@@ -746,11 +746,19 @@ a.tag--id:hover {
 /* ---------- Master-Detail Triage Workbench ---------- */
 
 .triage-shell {
-  display: grid;
-  grid-template-columns: var(--master-width) minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   height: calc(100dvh - var(--rail-height));
   overflow: hidden;
   background: var(--surface-0);
+}
+
+.triage-panes {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--master-width) minmax(0, 1fr);
+  overflow: hidden;
 }
 
 .triage-master {
@@ -771,59 +779,80 @@ a.tag--id:hover {
   background: var(--surface-1);
 }
 
-/* Group filter strip inside Master Queue */
-.master-groups {
+/* Full-width horizontal group strip below top rail */
+.group-rail {
+  flex-shrink: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
-  max-height: 76px;
+  gap: 6px;
+  padding: 7px 16px;
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--rule);
+  max-height: 112px;
   overflow-y: auto;
 }
 
-.master-groups .group-nav__section {
-  display: none;
+.group-rail__sep {
+  width: 1px;
+  height: 14px;
+  background: var(--rule-strong);
+  margin: 0 2px;
+  flex-shrink: 0;
 }
 
-.master-groups .group-nav__link {
+.group-rail .group-nav__section {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 0 2px;
+}
+
+.group-rail .group-nav__link {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 8px;
+  padding: 3px 9px;
   border: 1px solid var(--rule);
   border-radius: 4px;
   background: var(--surface-0);
   font-size: 12px;
+  line-height: 1.45;
   color: var(--ink-2);
   text-decoration: none;
   white-space: nowrap;
   flex-shrink: 0;
+  max-width: 100%;
   transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
 }
 
-.master-groups .group-nav__link:hover {
+.group-rail .group-nav__link:hover {
   background: var(--surface-2);
   border-color: var(--rule-strong);
   color: var(--ink);
 }
 
-.master-groups .group-nav__link[aria-current="true"] {
+.group-rail .group-nav__link[aria-current="true"] {
   background: var(--ink);
   border-color: var(--ink);
   color: var(--surface-0);
 }
 
-.master-groups .group-nav__link[aria-current="true"] .group-nav__count,
-.master-groups .group-nav__link[aria-current="true"] .group-nav__badge {
+.group-rail .group-nav__link[aria-current="true"] .group-nav__count,
+.group-rail .group-nav__link[aria-current="true"] .group-nav__badge {
   color: oklch(86% 0 0);
 }
 
-.master-groups .group-nav__link[aria-current="true"] .group-nav__dot {
+.group-rail .group-nav__link[aria-current="true"] .group-nav__dot {
   background: var(--surface-0);
 }
 
 .group-nav__name {
-  max-width: 128px;
+  min-width: 0;
+  max-width: 280px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -862,13 +891,15 @@ a.tag--id:hover {
   align-items: center;
   border-bottom: 1px solid var(--rule);
   margin: 0 -14px;
-  padding: 0 14px;
+  padding: 0 12px;
 }
 
 .status-tabs__group--states {
   display: flex;
   align-items: center;
-  gap: 9px;
+  justify-content: space-between;
+  width: 100%;
+  gap: 6px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -880,15 +911,16 @@ a.tag--id:hover {
 .status-tab {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   padding: 8px 0 9px;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   color: var(--ink-3);
   text-decoration: none;
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: color 100ms ease, border-color 100ms ease;
 }
 
@@ -911,7 +943,7 @@ a.tag--id:hover {
 
 .tab-count {
   font-family: var(--ui-font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -1397,6 +1429,33 @@ a.tag--id:hover {
   gap: 8px;
 }
 
+.detail-block--review .fields {
+  background: var(--surface-1);
+  border: 1px solid var(--rule);
+  border-radius: var(--ui-radius);
+  padding: 2px 14px;
+  margin-bottom: 6px;
+}
+
+.detail-block--review .fields dt:last-of-type,
+.detail-block--review .fields dd:last-of-type {
+  border-bottom: 0;
+}
+
+.section-head__doc {
+  font-size: 12px;
+  color: var(--ink-3);
+  text-decoration: none;
+  border-bottom: 1px solid var(--rule);
+  padding-bottom: 1px;
+  transition: color 100ms ease, border-color 100ms ease;
+}
+
+.section-head__doc:hover {
+  color: var(--ink);
+  border-bottom-color: var(--ink);
+}
+
 .links-row {
   display: flex;
   flex-wrap: wrap;
@@ -1408,10 +1467,16 @@ a.tag--id:hover {
 
 /* Editorial Prose */
 .prose {
-  font-size: 15px;
-  line-height: 1.75;
-  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.85;
+  letter-spacing: 0.015em;
+  color: oklch(22% 0 0);
   overflow-wrap: anywhere;
+}
+
+.prose strong {
+  color: var(--ink);
+  font-weight: 600;
 }
 
 .prose > :first-child {
@@ -1428,7 +1493,25 @@ a.tag--id:hover {
 .prose blockquote,
 .prose pre,
 .prose table {
-  margin: 0 0 14px;
+  margin: 0 0 16px;
+}
+
+.detail-block--review .prose > p,
+.detail-block--review .prose > ul,
+.detail-block--review .prose > ol,
+.detail-block--review .prose > blockquote,
+.detail-block--review .prose > h1,
+.detail-block--review .prose > h2,
+.detail-block--review .prose > h3,
+.detail-block--review .prose > h4 {
+  max-width: 660px;
+}
+
+.conclusion__body,
+.entry__body,
+.inline-thread__body {
+  font-size: 13.5px;
+  line-height: 1.75;
 }
 
 .prose ul,
@@ -1437,7 +1520,7 @@ a.tag--id:hover {
 }
 
 .prose li + li {
-  margin-top: 4px;
+  margin-top: 8px;
 }
 
 .prose a {
@@ -1451,6 +1534,31 @@ a.tag--id:hover {
 
 .prose a:hover {
   text-decoration-color: var(--ink);
+}
+
+.prose a.ref,
+.fields a.ref {
+  display: inline-block;
+  margin: 0 1px;
+  padding: 0 5px;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--surface-1);
+  font-family: var(--ui-font-mono);
+  font-size: 0.85em;
+  line-height: 1.5;
+  letter-spacing: 0;
+  color: var(--ink-2);
+  text-decoration: none;
+  vertical-align: baseline;
+  transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
+}
+
+.prose a.ref:hover,
+.fields a.ref:hover {
+  background: var(--surface-2);
+  border-color: var(--rule-strong);
+  color: var(--ink);
 }
 
 .prose code {
@@ -2894,6 +3002,41 @@ a.doc-row:hover {
     overflow: visible;
   }
 
+  .triage-panes {
+    display: block;
+    overflow: visible;
+  }
+
+  .group-rail {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    max-height: none;
+    padding: 8px 14px;
+    gap: 6px;
+    scroll-padding-inline: 14px;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .group-rail::-webkit-scrollbar {
+    display: none;
+  }
+
+  .group-rail .group-nav__link {
+    min-height: 30px;
+    padding: 4px 10px;
+  }
+
+  .group-rail .group-nav__name {
+    max-width: 68vw;
+  }
+
+  .status-tabs__group--states {
+    justify-content: flex-start;
+    gap: 10px;
+  }
+
   .triage-master {
     border-right: 0;
     min-height: calc(100dvh - var(--rail-height));
@@ -2903,6 +3046,7 @@ a.doc-row:hover {
     display: none;
   }
 
+  body[data-page="item"] .group-rail,
   body[data-page="item"] .triage-master {
     display: none;
   }
