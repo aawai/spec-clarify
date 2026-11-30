@@ -47,10 +47,11 @@
 ## 架构与数据流
 
 - `src/cli.ts`：命令行入口（`serve`、`check`、`export`、`ack`、`reopen`、`mcp`、`skill`、`user`），解析参数与 `SPEC_CLARIFY_*` 环境变量，打开数据库并启动 Hono 服务或 stdio MCP 服务；收到退出信号时关闭服务和数据库。
-- `src/project.ts`：用 Zod 校验 `spec-clarify.config.json`（路径相对配置文件）；`loadWorkspace` 每次调用都重新读取 `documents` glob、`revisions` 稀疏修订目录与全部 `reviews`，按配置的适配器解析，多份审核文档时把分组归到各自文档标题下，再交给 `buildReview` 合并；提供按精确路径或基线唯一文件名解析文档的 `resolve`。
+- `src/project.ts`：用 Zod 校验 `spec-clarify.config.json`（路径相对配置文件）；`loadWorkspace` 每次调用都重新读取 `documents` glob、`assets` 资源白名单、`revisions` 稀疏修订目录与全部 `reviews`，按配置的适配器解析，多份审核文档时把分组归到各自文档标题下，再交给 `buildReview` 合并；提供按精确路径或基线唯一文件名解析文档的 `resolve` 与解析本地资源的 `resolveAsset`。
+- `src/assets.ts`：资源 MIME 与打开策略分类（图片、浏览器可内联打开类型、强制下载类型及 SVG `sandbox` 标记）、RFC 5987 `Content-Disposition` 编码、资源 URL 与文件大小格式化。
 - `src/review/model.ts`：`ReviewGroup` / `ReviewItem` 模型；`buildReview` 校验跨文档编号与分组键唯一、解析相关条目、计算 digest。
 - `src/review/adapters/`：`markdown.ts`（默认格式）、`prd-review.ts`（中文 PRD 审核报告版式），在 `index.ts` 中以 Zod 选项 schema 注册；适配器只产出 `ParsedReview`，不做跨文档逻辑。
-- `src/render/markdown.ts`：审核与澄清/评论文本渲染，以及 `文件:行号`、无行号路径和 `@/` 前缀引用链接（可收集已链接的引用）；源文档带行号标注与高亮的渲染。`src/render/excerpt.ts`：按引用截取源文档行及上下文，供条目页“原文对照”。`src/render/diff.ts`：纯服务端渲染的 Unified Diff（双栏行号、行内修改高亮与 `<details>` 折叠）以及纯文本 `formatUnifiedDiff`。
+- `src/render/markdown.ts`：审核与澄清/评论文本渲染，以及 `文件:行号`、无行号路径和 `@/` 前缀引用链接（可收集已链接的引用）；源文档带行号标注与高亮的渲染；标准 Markdown 本地资源图片/链接改写，以及文档与审核意见中反引号/纯文本资源路径的自动识别与图片预览。`src/render/excerpt.ts`：按引用截取源文档行及上下文，供条目页“原文对照”。`src/render/diff.ts`：纯服务端渲染的 Unified Diff（双栏行号、行内修改高亮与 `<details>` 折叠）以及纯文本 `formatUnifiedDiff`。
 - `src/clarification.ts`：由最近一次澄清、评论与落地回执推导条目状态（未澄清 / 已澄清 / 需复核）、“待回复”与“已落地”。
 - `src/store/`：`database.ts` 建库与 PRAGMA（WAL、外键、锁等待）；`users.ts` 账号与会话；`entries.ts` 记录、落地回执、并发检查与活动汇总。
 - `src/web/`：`app.ts` 路由、登录守卫、表单处理与错误页；`view.ts` 布局与共享组件；`style.ts` HeroUI 样式与站点 CSS（按内容哈希提供、长期缓存）。

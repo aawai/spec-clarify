@@ -104,7 +104,7 @@ async function main(argv: string[]) {
   switch (command) {
     case "check": {
       const config = await getConfig();
-      const { review, reviews, documents } = await loadWorkspace(config);
+      const { review, reviews, documents, assets } = await loadWorkspace(config);
       for (const group of review.groups) {
         const count = review.items.filter((item) => item.group === group).length;
         console.log(`${String(count).padStart(5)}  ${group.title}`);
@@ -113,8 +113,9 @@ async function main(argv: string[]) {
       const revisionNote = config.revisions.length
         ? `、${config.revisions.length} 个修订集（${revisionFiles} 份修订文件）`
         : "";
+      const assetNote = assets.length ? `、${assets.length} 份文件资源` : "";
       console.log(
-        `共 ${review.items.length} 个条目、${review.groups.length} 个分组；${reviews.length} 份审核文档、${documents.length - reviews.length} 份源文档${revisionNote}`,
+        `共 ${review.items.length} 个条目、${review.groups.length} 个分组；${reviews.length} 份审核文档、${documents.length - reviews.length} 份源文档${revisionNote}${assetNote}`,
       );
       return;
     }

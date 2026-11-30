@@ -1,6 +1,7 @@
-import { glob, readFile, stat } from "node:fs/promises";
+import { glob, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, posix, relative, resolve, sep } from "node:path";
 import { z } from "zod";
+import { classifyAsset, type AssetKind } from "./assets.js";
 import { diffStats } from "./render/diff.js";
 import { ADAPTERS, ADAPTER_NAMES, type ReviewParser } from "./review/adapters/index.js";
 import { buildReview, type ParsedReview, type Review } from "./review/model.js";
@@ -12,6 +13,8 @@ const ConfigFile = z
     title: z.string().trim().min(1).default("规格澄清"),
     /** Glob patterns, relative to the config file, of the documents the reviews refer to. */
     documents: z.array(z.string().min(1)).default([]),
+    /** Glob patterns, relative to the config file, of project assets (images, PDFs, attachments). */
+    assets: z.array(z.string().min(1)).default([]),
     /** Ordered sparse revision overlays layered on top of baseline documents. */
     revisions: z
       .array(
@@ -67,8 +70,11 @@ export interface RevisionConfig {
 export interface ProjectConfig {
   /** Directory containing the config file; every configured path is relative to it. */
   root: string;
+  /** Resolved path to the configuration file itself. */
+  configPath?: string;
   title: string;
   documentPatterns: string[];
+  assetPatterns: string[];
   revisions: RevisionConfig[];
   reviews: ReviewSource[];
   severities: string[];
@@ -152,8 +158,10 @@ export async function loadProjectConfig(configPath: string): Promise<ProjectConf
   }
   return {
     root,
+    configPath: file,
     title: config.title,
     documentPatterns: config.documents,
+    assetPatterns: config.assets,
     revisions,
     reviews,
     severities: config.severities,
@@ -194,6 +202,19 @@ export interface SourceDocument {
   revision?: { id: string; label: string; basePath: string };
 }
 
+export interface AssetFile {
+  /** Path relative to the project root, with `/` separators; used in URLs. */
+  path: string;
+  /** File size in bytes. */
+  size: number;
+  mime: string;
+  kind: AssetKind;
+  /** Whether the browser can open this resource inline. */
+  inline: boolean;
+  /** Whether inline rendering requires a sandbox CSP (e.g. SVG). */
+  sandbox?: boolean;
+}
+
 export interface Workspace {
   /** Items of every review document, in configuration order. */
   review: Review;
@@ -201,11 +222,18 @@ export interface Workspace {
   reviews: SourceDocument[];
   /** Configured documents in path order, then the review documents. */
   documents: SourceDocument[];
+  /** Configured project assets in path order. */
+  assets: AssetFile[];
   /**
    * Resolves a reference such as `login.md` or `specs/login.md`: an exact relative path first,
    * then a file name that is unique among the documents.
    */
   resolve(name: string): SourceDocument | undefined;
+  /**
+   * Resolves an asset reference (project-relative path, path relative to `fromDocumentPath`,
+   * or a basename unique among configured assets).
+   */
+  resolveAsset(name: string, fromDocumentPath?: string): AssetFile | undefined;
 }
 
 function toPosix(path: string): string {
@@ -379,16 +407,106 @@ export async function loadWorkspace(config: ProjectConfig): Promise<Workspace> {
       const name = basename(doc.path);
       byName.set(name, [...(byName.get(name) ?? []), doc]);
     }
+
+    const loadedDocPaths = new Set<string>(documents.map((doc) => doc.path));
+    for (const doc of documents) {
+      for (const rev of doc.revisions ?? []) loadedDocPaths.add(rev.path);
+    }
+    const excludedAbs = new Set<string>([
+      resolve(config.configPath ?? resolve(config.root, DEFAULT_CONFIG_FILE)),
+      resolve(config.databasePath),
+      `${resolve(config.databasePath)}-wal`,
+      `${resolve(config.databasePath)}-shm`,
+      `${resolve(config.databasePath)}-journal`,
+    ]);
+    const assetMap = new Map<string, AssetFile>();
+    const assetPatterns = config.assetPatterns ?? [];
+    if (assetPatterns.length > 0) {
+      const realRoot = await realpath(config.root);
+      for (const pattern of assetPatterns) {
+        for await (const match of glob(pattern, { cwd: config.root })) {
+          const abs = resolve(config.root, match);
+          const rel = toPosix(relative(config.root, abs));
+          if (!rel || rel.startsWith("../") || isAbsolute(rel)) {
+            throw new Error(`Asset ${match} lies outside the project`);
+          }
+          const info = await stat(abs);
+          if (!info.isFile()) continue;
+          const realAbs = await realpath(abs);
+          const realRel = toPosix(relative(realRoot, realAbs));
+          if (!realRel || realRel.startsWith("../") || isAbsolute(realRel)) {
+            throw new Error(`Asset ${match} lies outside the project`);
+          }
+          if (excludedAbs.has(abs) || excludedAbs.has(realAbs) || loadedDocPaths.has(rel)) {
+            continue;
+          }
+          if (!assetMap.has(rel)) {
+            assetMap.set(rel, { path: rel, size: info.size, ...classifyAsset(rel) });
+          }
+        }
+      }
+    }
+    const assets = [...assetMap.values()].sort((a, b) => a.path.localeCompare(b.path));
+    const assetByPath = new Map(assets.map((asset) => [asset.path, asset]));
+    const assetByName = new Map<string, AssetFile[]>();
+    for (const asset of assets) {
+      const name = basename(asset.path);
+      assetByName.set(name, [...(assetByName.get(name) ?? []), asset]);
+    }
+
+    const lookupAsset = (
+      candidate: string,
+      fromDocumentPath: string | undefined,
+      rooted: boolean,
+    ) => {
+      if (fromDocumentPath && !rooted) {
+        const docDir = posix.dirname(fromDocumentPath);
+        const joined = posix.normalize(docDir === "." ? candidate : `${docDir}/${candidate}`);
+        if (!joined.startsWith("../")) {
+          const relativeHit = assetByPath.get(joined);
+          if (relativeHit) return relativeHit;
+        }
+      }
+      const normalized = posix.normalize(candidate);
+      const exact = assetByPath.get(normalized);
+      if (exact) return exact;
+      if (!normalized.includes("/")) {
+        const candidates = assetByName.get(normalized);
+        return candidates?.length === 1 ? candidates[0] : undefined;
+      }
+      return undefined;
+    };
+
+    const resolveAsset = (name: string, fromDocumentPath?: string): AssetFile | undefined => {
+      const trimmed = name.trim();
+      if (!trimmed) return undefined;
+      const rooted = trimmed.startsWith("@/");
+      const stripped = rooted ? trimmed.slice(2) : trimmed;
+      const direct = lookupAsset(stripped, fromDocumentPath, rooted);
+      if (direct) return direct;
+      if (stripped.includes("%")) {
+        try {
+          const decoded = decodeURIComponent(stripped);
+          if (decoded !== stripped) return lookupAsset(decoded, fromDocumentPath, rooted);
+        } catch {
+          // Malformed percent-encoding stays unresolved.
+        }
+      }
+      return undefined;
+    };
+
     return {
       review,
       reviews: reviews.map(({ doc }) => doc),
       documents,
+      assets,
       resolve: (name) => {
         const exact = byPath.get(name);
         if (exact) return exact;
         const candidates = byName.get(name);
         return candidates?.length === 1 ? candidates[0] : undefined;
       },
+      resolveAsset,
     };
   } catch (error) {
     if (error instanceof SourceError) throw error;

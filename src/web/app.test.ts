@@ -823,3 +823,147 @@ test("clarified items can be marked applied and reopened in Web UI with optimist
     assert.match(conflictPage, /改为锁定 30 分钟/);
   });
 });
+
+test("serves configured assets with auth, safe CSP/disposition headers, docs listing and inline rendering", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-assets-"));
+  await mkdir(join(dir, "specs/reports"), { recursive: true });
+  await writeFile(
+    join(dir, "specs/reports/report.md"),
+    [
+      "# 月度汇总报表",
+      "",
+      "转写自 `specs/reports/月度汇总报表.pdf`。",
+      "",
+      "附图 1（原图见 `specs/reports/image 1.png`）",
+    ].join("\n"),
+  );
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const pdfBytes = Buffer.from("%PDF-1.4\n%fake\n");
+  await writeFile(join(dir, "specs/reports/image 1.png"), pngBytes);
+  await writeFile(join(dir, "specs/reports/月度汇总报表.pdf"), pdfBytes);
+  await writeFile(
+    join(dir, "specs/reports/diagram.svg"),
+    '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+  );
+  await writeFile(join(dir, "specs/reports/data.xlsx"), Buffer.from("PK\x03\x04"));
+  await writeFile(
+    join(dir, "review.md"),
+    [
+      "# 审核",
+      "",
+      "## 报表",
+      "",
+      "### C1 流程图核对",
+      "- 文档：specs/reports/report.md",
+      "",
+      "请核对 `specs/reports/image 1.png` 与 `specs/reports/月度汇总报表.pdf`。",
+    ].join("\n"),
+  );
+  await writeFile(
+    join(dir, "spec-clarify.config.json"),
+    JSON.stringify({
+      documents: ["specs/**/*.md"],
+      assets: ["specs/**/*"],
+      reviews: [{ path: "review.md" }],
+      database: "db.sqlite",
+    }),
+  );
+  const config = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
+  const client = await openDatabase(config.databasePath);
+  try {
+    const users = new UserStore(client);
+    const passwordHash = await hashPassword("password-1");
+    await users.create({ username: "pm", displayName: "产品", role: "product", passwordHash });
+    const app = createApp({ config, entries: new EntryStore(client), users });
+
+    // Unauthenticated asset request redirects to login
+    const unauth = await app.request("/docs/asset?path=specs%2Freports%2Fimage%201.png");
+    assert.equal(unauth.status, 303);
+    assert.match(unauth.headers.get("Location") ?? "", /^\/login\?next=/);
+
+    const cookie = await signIn(app, "pm");
+
+    // Unlisted or traversal paths return 404
+    const missing = await app.request("/docs/asset?path=spec-clarify.config.json", {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(missing.status, 404);
+    const traversal = await app.request("/docs/asset?path=../secret.txt", {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(traversal.status, 404);
+
+    // Inline PNG
+    const pngRes = await app.request("/docs/asset?path=specs%2Freports%2Fimage%201.png", {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(pngRes.status, 200);
+    assert.equal(pngRes.headers.get("Content-Type"), "image/png");
+    assert.match(pngRes.headers.get("Content-Disposition") ?? "", /^inline;/);
+    assert.equal(pngRes.headers.get("Cache-Control"), "private, no-cache");
+    assert.deepEqual(Buffer.from(await pngRes.arrayBuffer()), pngBytes);
+
+    // Inline PDF with Chinese filename
+    const pdfRes = await app.request(
+      `/docs/asset?path=${encodeURIComponent("specs/reports/月度汇总报表.pdf")}`,
+      { headers: { Cookie: cookie } },
+    );
+    assert.equal(pdfRes.status, 200);
+    assert.equal(pdfRes.headers.get("Content-Type"), "application/pdf");
+    assert.match(pdfRes.headers.get("Content-Disposition") ?? "", /^inline;.*filename\*=UTF-8''/);
+    assert.match(pdfRes.headers.get("Content-Security-Policy") ?? "", /script-src 'none'/);
+    assert.deepEqual(Buffer.from(await pdfRes.arrayBuffer()), pdfBytes);
+
+    // Forced download override for PDF
+    const pdfDownload = await app.request(
+      `/docs/asset?path=${encodeURIComponent("specs/reports/月度汇总报表.pdf")}&download=1`,
+      { headers: { Cookie: cookie } },
+    );
+    assert.equal(pdfDownload.status, 200);
+    assert.match(pdfDownload.headers.get("Content-Disposition") ?? "", /^attachment;/);
+    assert.equal(pdfDownload.headers.get("Content-Security-Policy"), "sandbox");
+
+    // SVG must be sandboxed
+    const svgRes = await app.request("/docs/asset?path=specs%2Freports%2Fdiagram.svg", {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(svgRes.status, 200);
+    assert.equal(svgRes.headers.get("Content-Type"), "image/svg+xml");
+    assert.equal(svgRes.headers.get("Content-Security-Policy"), "sandbox");
+
+    // Non-browser-inline XLSX forces attachment
+    const xlsxRes = await app.request("/docs/asset?path=specs%2Freports%2Fdata.xlsx", {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(xlsxRes.status, 200);
+    assert.match(xlsxRes.headers.get("Content-Disposition") ?? "", /^attachment;/);
+    assert.equal(xlsxRes.headers.get("Content-Security-Policy"), "sandbox");
+
+    // /docs lists assets with open/download actions
+    const docsPage = await (await app.request("/docs", { headers: { Cookie: cookie } })).text();
+    assert.match(docsPage, /文件资源（4）/);
+    assert.match(docsPage, /asset-tile__thumb/);
+    assert.match(docsPage, /月度汇总报表\.pdf/);
+    assert.match(docsPage, />打开<\/a\s*>/);
+    assert.match(docsPage, />下载<\/a\s*>/);
+
+    // /docs/view renders inline image preview and PDF open link
+    const docView = await (
+      await app.request("/docs/view?path=specs%2Freports%2Freport.md", {
+        headers: { Cookie: cookie },
+      })
+    ).text();
+    assert.match(docView, /class="asset-preview"/);
+    assert.match(docView, /src="\/docs\/asset\?path=specs%2Freports%2Fimage\+1\.png"/);
+    assert.match(docView, /月度汇总报表\.pdf<\/code><span class="asset-ref__badge">打开/);
+
+    // /items/C1 also renders inline image preview and PDF open link in review body
+    const itemView = await (await app.request("/items/C1", { headers: { Cookie: cookie } })).text();
+    assert.match(itemView, /class="asset-preview"/);
+    assert.match(itemView, /src="\/docs\/asset\?path=specs%2Freports%2Fimage\+1\.png"/);
+    assert.match(itemView, /月度汇总报表\.pdf<\/code><span class="asset-ref__badge">打开/);
+  } finally {
+    client.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
