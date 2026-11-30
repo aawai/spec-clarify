@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-30
+
 ### Changed
 
 - 以 **Architectural Monochrome（极简黑白瑞士网格）+ Master-Detail 分屏审校台** 全面重构站点视觉、布局与交互体验：
