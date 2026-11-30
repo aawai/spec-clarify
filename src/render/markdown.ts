@@ -1,7 +1,26 @@
+import { posix } from "node:path";
 import MarkdownIt from "markdown-it";
 import type StateCore from "markdown-it/lib/rules_core/state_core.mjs";
 import type Token from "markdown-it/lib/token.mjs";
+import { assetHref, type AssetKind } from "../assets.js";
 import type { DocRef } from "./excerpt.js";
+
+export interface AssetTarget {
+  path: string;
+  kind: AssetKind;
+  inline: boolean;
+}
+
+export interface AssetEnv {
+  /** Document currently being rendered, used to resolve relative asset paths. */
+  currentDocument?: string;
+  /** Secondary document context (e.g. review source file) for relative asset resolution. */
+  fallbackDocument?: string;
+  /** All configured project assets, used to auto-recognize plain-text asset paths. */
+  assets?: readonly AssetTarget[];
+  /** Resolves a local asset reference; unresolved paths stay untouched. */
+  resolveAsset?: (name: string, fromDocumentPath?: string) => AssetTarget | undefined;
+}
 
 export interface RefTarget {
   path: string;
@@ -12,13 +31,17 @@ export interface RefTarget {
   revision?: { id: string; basePath: string };
 }
 
-export interface RefEnv {
+export interface RefEnv extends AssetEnv {
   /** Document that bare `:行号` references resolve to until an explicit `file.md:` appears. */
   defaultDocument?: string;
   /** Resolves a document name from the review text; unresolved references stay plain text. */
   resolve(name: string): RefTarget | undefined;
   /** When set, every reference that became a link is appended here, in text order. */
   refs?: DocRef[];
+}
+
+export interface DocumentEnv extends AssetEnv {
+  highlight?: Highlight;
 }
 
 /**
@@ -164,10 +187,226 @@ function linkRefs(state: StateCore) {
   }
 }
 
-/** Review text: no raw HTML; line and document references become links into the document viewer. */
+const EXTERNAL_OR_ABSOLUTE_URL = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|\/\/|#|\/)/;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function splitAssetFragment(raw: string): { path: string; fragment?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed || EXTERNAL_OR_ABSOLUTE_URL.test(trimmed)) return { path: "" };
+  const hashIndex = trimmed.indexOf("#");
+  if (hashIndex < 0) return { path: trimmed };
+  const path = trimmed.slice(0, hashIndex);
+  const fragment = trimmed.slice(hashIndex + 1) || undefined;
+  return { path, fragment };
+}
+
+function resolveAssetRef(
+  raw: string,
+  env: AssetEnv,
+): { asset: AssetTarget; fragment?: string } | undefined {
+  if (!env.resolveAsset) return undefined;
+  const { path, fragment } = splitAssetFragment(raw);
+  if (!path) return undefined;
+  const direct = env.resolveAsset(path, env.currentDocument);
+  if (direct) return { asset: direct, fragment };
+  if (env.fallbackDocument && env.fallbackDocument !== env.currentDocument) {
+    const fallback = env.resolveAsset(path, env.fallbackDocument);
+    if (fallback) return { asset: fallback, fragment };
+  }
+  return undefined;
+}
+
+function buildAssetTextRegex(env: AssetEnv): RegExp | undefined {
+  const assets = env.assets;
+  if (!assets || assets.length === 0) return undefined;
+  const aliases = new Set<string>();
+  const docContexts = new Set(
+    [env.currentDocument, env.fallbackDocument].filter((doc): doc is string => Boolean(doc)),
+  );
+  const basenameCounts = new Map<string, number>();
+  for (const asset of assets) {
+    aliases.add(asset.path);
+    const name = posix.basename(asset.path);
+    basenameCounts.set(name, (basenameCounts.get(name) ?? 0) + 1);
+    for (const doc of docContexts) {
+      const rel = posix.relative(posix.dirname(doc), asset.path);
+      if (rel && !rel.startsWith("../")) aliases.add(rel);
+    }
+  }
+  for (const [name, count] of basenameCounts) {
+    if (count === 1) aliases.add(name);
+  }
+  const sorted = [...aliases].filter(Boolean).sort((a, b) => b.length - a.length);
+  if (sorted.length === 0) return undefined;
+  return new RegExp(
+    `(?<![A-Za-z0-9_/:.@-])(?:@\\/|\\.\\/)?(?:${sorted.map(escapeRegExp).join("|")})(?:#[A-Za-z0-9._=&%-]+)?(?![A-Za-z0-9_./-])`,
+    "g",
+  );
+}
+
+function pushAssetRefTokens(
+  state: StateCore,
+  out: Token[],
+  asset: AssetTarget,
+  fragment: string | undefined,
+  inner: Token[],
+) {
+  const open = new state.Token("link_open", "a", 1);
+  open.attrSet("href", assetHref(asset.path, { fragment }));
+  open.attrSet("class", "asset-ref");
+  if (asset.inline) {
+    open.attrSet("target", "_blank");
+    open.attrSet("rel", "noopener noreferrer");
+  }
+  out.push(open, ...inner);
+  const badgeOpen = new state.Token("asset_badge_open", "span", 1);
+  badgeOpen.attrSet("class", "asset-ref__badge");
+  out.push(badgeOpen);
+  pushText(state, out, asset.inline ? "打开" : "下载");
+  out.push(new state.Token("asset_badge_close", "span", -1));
+  out.push(new state.Token("link_close", "a", -1));
+}
+
+function pushAssetImagePreview(state: StateCore, out: Token[], asset: AssetTarget) {
+  const href = assetHref(asset.path);
+  const alt = posix.basename(asset.path);
+  const wrapOpen = new state.Token("asset_preview_open", "span", 1);
+  wrapOpen.attrSet("class", "asset-preview");
+  const linkOpen = new state.Token("link_open", "a", 1);
+  linkOpen.attrSet("class", "asset-image-link");
+  linkOpen.attrSet("href", href);
+  linkOpen.attrSet("target", "_blank");
+  linkOpen.attrSet("rel", "noopener noreferrer");
+  linkOpen.attrSet("title", "在新标签页查看原图");
+  const img = new state.Token("image", "img", 0);
+  img.attrSet("src", href);
+  img.attrSet("alt", "");
+  img.attrSet("loading", "lazy");
+  const altToken = new state.Token("text", "", 0);
+  altToken.content = alt;
+  img.children = [altToken];
+  out.push(
+    wrapOpen,
+    linkOpen,
+    img,
+    new state.Token("link_close", "a", -1),
+    new state.Token("asset_preview_close", "span", -1),
+  );
+}
+
+/**
+ * Rewrites local Markdown images/links that target configured assets and auto-links asset paths
+ * appearing in inline code or plain text; auto-recognized images also render an inline preview
+ * block at the end of the containing inline element.
+ */
+function linkAssets(state: StateCore) {
+  const env: AssetEnv | undefined = state.env;
+  if (!env?.resolveAsset) return;
+  const textRegex = buildAssetTextRegex(env);
+  for (let blockIndex = 0; blockIndex < state.tokens.length; blockIndex++) {
+    const block = state.tokens[blockIndex];
+    if (!block || block.type !== "inline" || !block.children) continue;
+    const isHeading = state.tokens[blockIndex - 1]?.type === "heading_open";
+    let linkDepth = 0;
+    const children: Token[] = [];
+    const renderedImages = new Set<string>();
+    const autoImages: AssetTarget[] = [];
+
+    for (const child of block.children) {
+      if (child.type === "link_open") {
+        const href = child.attrGet("href") ?? "";
+        const resolved = resolveAssetRef(href, env);
+        if (resolved) {
+          child.attrSet("href", assetHref(resolved.asset.path, { fragment: resolved.fragment }));
+          if (resolved.asset.inline) {
+            child.attrSet("target", "_blank");
+            child.attrSet("rel", "noopener noreferrer");
+          }
+        }
+        linkDepth++;
+        children.push(child);
+        continue;
+      }
+      if (child.type === "link_close") {
+        linkDepth = Math.max(0, linkDepth - 1);
+        children.push(child);
+        continue;
+      }
+      if (child.type === "image") {
+        const src = child.attrGet("src") ?? "";
+        const resolved = resolveAssetRef(src, env);
+        if (resolved && resolved.asset.kind === "image") {
+          const href = assetHref(resolved.asset.path);
+          child.attrSet("src", href);
+          child.attrSet("loading", "lazy");
+          renderedImages.add(resolved.asset.path);
+          if (linkDepth === 0) {
+            const linkOpen = new state.Token("link_open", "a", 1);
+            linkOpen.attrSet("class", "asset-image-link");
+            linkOpen.attrSet("href", href);
+            linkOpen.attrSet("target", "_blank");
+            linkOpen.attrSet("rel", "noopener noreferrer");
+            linkOpen.attrSet("title", "在新标签页查看原图");
+            children.push(linkOpen, child, new state.Token("link_close", "a", -1));
+            continue;
+          }
+        }
+        children.push(child);
+        continue;
+      }
+      if (child.type === "code_inline" && linkDepth === 0) {
+        const resolved = resolveAssetRef(child.content, env);
+        if (resolved) {
+          pushAssetRefTokens(state, children, resolved.asset, resolved.fragment, [child]);
+          if (resolved.asset.kind === "image") autoImages.push(resolved.asset);
+          continue;
+        }
+        children.push(child);
+        continue;
+      }
+      if (child.type === "text" && linkDepth === 0 && textRegex) {
+        textRegex.lastIndex = 0;
+        let cursor = 0;
+        let matchedAny = false;
+        for (const match of child.content.matchAll(textRegex)) {
+          const raw = match[0];
+          const resolved = resolveAssetRef(raw, env);
+          if (!resolved) continue;
+          matchedAny = true;
+          pushText(state, children, child.content.slice(cursor, match.index));
+          cursor = match.index + raw.length;
+          const labelToken = new state.Token("text", "", 0);
+          labelToken.content = raw;
+          pushAssetRefTokens(state, children, resolved.asset, resolved.fragment, [labelToken]);
+          if (resolved.asset.kind === "image") autoImages.push(resolved.asset);
+        }
+        if (matchedAny) {
+          pushText(state, children, child.content.slice(cursor));
+          continue;
+        }
+      }
+      children.push(child);
+    }
+
+    if (!isHeading && autoImages.length > 0) {
+      for (const asset of autoImages) {
+        if (renderedImages.has(asset.path)) continue;
+        renderedImages.add(asset.path);
+        pushAssetImagePreview(state, children, asset);
+      }
+    }
+    block.children = children;
+  }
+}
+
+/** Review text: no raw HTML; line, document and asset references become links/previews. */
 export function createReviewRenderer(options?: { breaks?: boolean }) {
   const md = new MarkdownIt({ html: false, linkify: false, breaks: options?.breaks ?? false });
   md.core.ruler.push("doc_refs", linkRefs);
+  md.core.ruler.push("asset_refs", linkAssets);
   return md;
 }
 
@@ -223,6 +462,7 @@ function annotateLines(state: StateCore) {
  */
 export function createDocumentRenderer(options: { trustHtml: boolean }) {
   const md = new MarkdownIt({ html: options.trustHtml, linkify: false });
+  md.core.ruler.push("asset_refs", linkAssets);
   md.core.ruler.push("line_annotations", annotateLines);
   md.renderer.rules.html_block = (tokens, index, _options, _env, self) => {
     const token = tokens[index];

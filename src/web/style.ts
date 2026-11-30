@@ -292,6 +292,12 @@ a.ref { white-space: nowrap; }
 .doc-tile { color: var(--foreground); }
 .doc-tile:hover { text-decoration: none; border-color: var(--accent); }
 .doc-tile__revs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.assets-section { margin-top: 28px; }
+.asset-tile { display: flex; flex-direction: column; gap: 6px; padding: 16px; color: var(--foreground); }
+.asset-tile__thumb-link { display: block; margin-bottom: 4px; border-radius: 4px; overflow: hidden; border: 1px solid var(--separator); background: var(--surface-secondary); }
+.asset-tile__thumb { display: block; width: 100%; height: 120px; object-fit: contain; }
+.asset-tile__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+.asset-tile__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 8px; }
 
 /* Document revisions and diff viewer */
 .rev-tabs { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 12px 0 16px; padding-bottom: 12px; border-bottom: 1px solid var(--separator); }
@@ -336,7 +342,15 @@ a.ref { white-space: nowrap; }
 .prose table { border-collapse: collapse; display: block; max-width: 100%; overflow-x: auto; font-size: 13px; }
 .prose :is(th, td) { border: 1px solid var(--separator); padding: 6px 10px; text-align: left; vertical-align: top; }
 .prose th { background: var(--surface-secondary); font-weight: 600; }
-.prose img { max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--separator); }
+.prose img, .fields img { max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--separator); }
+a.asset-ref { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px; text-decoration: none; }
+a.asset-ref:hover code { background: var(--accent-soft); color: var(--accent-soft-foreground); }
+a.asset-ref:hover .asset-ref__badge { background: var(--accent); color: var(--accent-foreground); }
+.asset-ref__badge { display: inline-flex; align-items: center; padding: 0 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-soft-foreground); font-size: 11px; font-weight: 600; line-height: 1.6; white-space: nowrap; }
+.asset-preview { display: block; margin: 10px 0 4px; }
+a.asset-image-link { display: inline-block; max-width: 100%; text-decoration: none; }
+a.asset-image-link:hover img { border-color: var(--accent); }
+.prose td .asset-preview img { max-height: 240px; }
 
 .doc { max-width: 76ch; padding-left: 56px; }
 .doc > [data-line] { position: relative; }

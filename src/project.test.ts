@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -169,4 +169,99 @@ test("rejects invalid revision configs and missing revision directories", async 
       );
     },
   );
+});
+
+test("loads configured assets while skipping directories, loaded docs, config and database, and resolves paths", async () => {
+  await withProject(
+    {
+      "reviews/login.md": LOGIN_REVIEW,
+      "specs/reports/report.md": "# 报表\n",
+      "specs/reports/月度汇总报表.pdf": "%PDF-1.4",
+      "specs/reports/image 1.png": "png-bytes",
+      "specs/reports/v1/report.md": "# 报表 V1\n",
+      "specs/reports/v1/image 1.png": "png-v1-bytes",
+      "specs/other/dup.png": "dup-1",
+      "specs/extra/dup.png": "dup-2",
+      "data/spec-clarify.db": "sqlite",
+    },
+    {
+      documents: ["specs/reports/*.md"],
+      assets: ["specs/**/*", "spec-clarify.config.json", "data/**"],
+      revisions: [{ id: "v1", label: "V1", dir: "specs/reports/v1" }],
+      reviews: [{ path: "reviews/login.md" }],
+    },
+    async (configPath) => {
+      const workspace = await loadWorkspace(await loadProjectConfig(configPath));
+      assert.deepEqual(
+        workspace.assets.map((asset) => asset.path),
+        [
+          "specs/extra/dup.png",
+          "specs/other/dup.png",
+          "specs/reports/image 1.png",
+          "specs/reports/v1/image 1.png",
+          "specs/reports/月度汇总报表.pdf",
+        ],
+      );
+      // Project-relative, @/ prefix, URL-encoded spaces, and document-relative resolution
+      assert.equal(
+        workspace.resolveAsset("specs/reports/image 1.png")?.path,
+        "specs/reports/image 1.png",
+      );
+      assert.equal(
+        workspace.resolveAsset("@/specs/reports/image%201.png")?.path,
+        "specs/reports/image 1.png",
+      );
+      assert.equal(
+        workspace.resolveAsset("image 1.png", "specs/reports/report.md")?.path,
+        "specs/reports/image 1.png",
+      );
+      assert.equal(
+        workspace.resolveAsset("image 1.png", "specs/reports/v1/report.md")?.path,
+        "specs/reports/v1/image 1.png",
+      );
+      // Unique basename resolves from anywhere; ambiguous basename does not
+      assert.equal(
+        workspace.resolveAsset("月度汇总报表.pdf")?.path,
+        "specs/reports/月度汇总报表.pdf",
+      );
+      assert.equal(workspace.resolveAsset("dup.png"), undefined);
+      assert.equal(
+        workspace.resolveAsset("dup.png", "specs/other/doc.md")?.path,
+        "specs/other/dup.png",
+      );
+    },
+  );
+});
+
+test("rejects assets outside the project root including symlink escapes", async () => {
+  const outer = await mkdtemp(join(tmpdir(), "spec-clarify-outside-"));
+  try {
+    const outsideFile = join(outer, "secret.png");
+    await writeFile(outsideFile, "secret");
+    const projectDir = join(outer, "project");
+    await mkdir(join(projectDir, "assets"), { recursive: true });
+    await writeFile(join(projectDir, "a.md"), LOGIN_REVIEW);
+    await writeFile(
+      join(projectDir, "spec-clarify.config.json"),
+      JSON.stringify({ assets: ["../secret.png"], reviews: [{ path: "a.md" }] }),
+    );
+    const parentConfig = await loadProjectConfig(join(projectDir, "spec-clarify.config.json"));
+    await assert.rejects(
+      loadWorkspace(parentConfig),
+      (err) => err instanceof SourceError && /lies outside the project/.test(err.message),
+    );
+
+    await symlink(outsideFile, join(projectDir, "assets", "escape.png"));
+    await writeFile(
+      join(projectDir, "spec-clarify.config.json"),
+      JSON.stringify({ assets: ["assets/**"], reviews: [{ path: "a.md" }] }),
+    );
+    const symlinkConfig = await loadProjectConfig(join(projectDir, "spec-clarify.config.json"));
+    await assert.rejects(
+      loadWorkspace(symlinkConfig),
+      (err) => err instanceof SourceError && /lies outside the project/.test(err.message),
+    );
+  } finally {
+    await rm(outer, { recursive: true, force: true });
+  }
 });

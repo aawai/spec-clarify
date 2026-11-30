@@ -1,4 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { readFile, realpath } from "node:fs/promises";
+import { basename, isAbsolute, relative, resolve } from "node:path";
 import { Hono, type Context } from "hono";
 import { compress } from "hono/compress";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -6,6 +8,7 @@ import { csrf } from "hono/csrf";
 import { html, raw } from "hono/html";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
+import { assetHref, assetTypeLabel, contentDisposition, formatFileSize } from "../assets.js";
 import {
   generatePassword,
   hashPassword,
@@ -405,11 +408,13 @@ export function createApp(options: AppOptions) {
   app.use(compress());
   app.use(async (c, next) => {
     await next();
-    const images = config.allowExternalImages ? "* data:" : "'self' data:";
-    c.header(
-      "Content-Security-Policy",
-      `default-src 'self'; img-src ${images}; style-src 'self' 'unsafe-inline'; script-src 'none'; form-action 'self'; frame-ancestors 'none'`,
-    );
+    if (!c.res.headers.has("Content-Security-Policy")) {
+      const images = config.allowExternalImages ? "* data:" : "'self' data:";
+      c.header(
+        "Content-Security-Policy",
+        `default-src 'self'; img-src ${images}; style-src 'self' 'unsafe-inline'; script-src 'none'; form-action 'self'; frame-ancestors 'none'`,
+      );
+    }
     c.header("X-Content-Type-Options", "nosniff");
   });
   const mcpToken = options.mcpToken?.trim() || undefined;
@@ -660,21 +665,28 @@ export function createApp(options: AppOptions) {
 
   const inline = (value: string, env: RefEnv) => raw(reviewMd.renderInline(value, env));
   const plain = (value: string) => inline(value, { resolve: () => undefined });
-  const refEnv = (workspace: Workspace, item: ReviewItem): RefEnv => ({
-    defaultDocument: item.defaultDocument ?? item.group.defaultDocument,
-    resolve: (name) => {
-      const doc = workspace.resolve(name);
-      if (!doc) return undefined;
-      return {
-        path: doc.path,
-        lineCount: doc.lineCount,
-        title: documentLabel(workspace, name),
-        revision: doc.revision
-          ? { id: doc.revision.id, basePath: doc.revision.basePath }
-          : undefined,
-      };
-    },
-  });
+  const refEnv = (workspace: Workspace, item: ReviewItem): RefEnv => {
+    const defaultDocument = item.defaultDocument ?? item.group.defaultDocument;
+    return {
+      defaultDocument,
+      currentDocument: defaultDocument,
+      fallbackDocument: item.group.source,
+      assets: workspace.assets,
+      resolveAsset: workspace.resolveAsset,
+      resolve: (name) => {
+        const doc = workspace.resolve(name);
+        if (!doc) return undefined;
+        return {
+          path: doc.path,
+          lineCount: doc.lineCount,
+          title: documentLabel(workspace, name),
+          revision: doc.revision
+            ? { id: doc.revision.id, basePath: doc.revision.basePath }
+            : undefined,
+        };
+      },
+    };
+  };
   const severity = (value: string) => severityChip(value, config.severities);
 
   app.get("/", async (c) => {
@@ -1630,7 +1642,7 @@ ${valueFor("comment")}</textarea>
   });
 
   app.get("/docs", async (c) => {
-    const { documents } = await loadWorkspace(config);
+    const { documents, assets } = await loadWorkspace(config);
     return c.html(
       page(
         c,
@@ -1671,9 +1683,119 @@ ${valueFor("comment")}</textarea>
                 }
               </a>`;
             })}
-          </div>`,
+          </div>
+          ${
+            assets.length > 0
+              ? html`<section class="assets-section">
+                  <h2 class="section-title">文件资源（${assets.length}）</h2>
+                  <div class="doc-grid">
+                    ${assets.map((asset) => {
+                      const name = basename(asset.path);
+                      const openHref = assetHref(asset.path);
+                      const downloadHref = assetHref(asset.path, { download: true });
+                      return html`<div class="card card--default asset-tile">
+                        ${
+                          asset.kind === "image"
+                            ? html`<a
+                                class="asset-tile__thumb-link"
+                                href="${openHref}"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title="在新标签页查看原图"
+                              >
+                                <img
+                                  class="asset-tile__thumb"
+                                  src="${openHref}"
+                                  alt="${name}"
+                                  loading="lazy"
+                                />
+                              </a>`
+                            : ""
+                        }
+                        <span class="card__title">${name}</span>
+                        <span class="card__description mono">${asset.path}</span>
+                        <div class="asset-tile__meta">
+                          <span class="chip chip--soft chip--default"
+                            >${assetTypeLabel(asset.path, asset.kind)}</span
+                          >
+                          <span class="muted">${formatFileSize(asset.size)}</span>
+                        </div>
+                        <div class="asset-tile__actions">
+                          ${
+                            asset.inline
+                              ? html`<a
+                                    class="button button--secondary button--sm"
+                                    href="${openHref}"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    >打开</a
+                                  >
+                                  <a
+                                    class="button button--tertiary button--sm"
+                                    href="${downloadHref}"
+                                    >下载</a
+                                  >`
+                              : html`<a
+                                  class="button button--secondary button--sm"
+                                  href="${downloadHref}"
+                                  >下载</a
+                                >`
+                          }
+                        </div>
+                      </div>`;
+                    })}
+                  </div>
+                </section>`
+              : ""
+          }`,
       ),
     );
+  });
+
+  app.get("/docs/asset", async (c) => {
+    const workspace = await loadWorkspace(config);
+    const reqPath = c.req.query("path") ?? "";
+    const asset = workspace.assets.find((candidate) => candidate.path === reqPath);
+    if (!asset) {
+      return message(c, 404, "未找到指定资源", "项目配置中未包含该资源文件路径。", {
+        href: "/docs",
+        label: "返回文档列表",
+      });
+    }
+    const abs = resolve(config.root, asset.path);
+    let realRoot: string;
+    let realAbs: string;
+    try {
+      [realRoot, realAbs] = await Promise.all([realpath(config.root), realpath(abs)]);
+    } catch {
+      return message(c, 404, "未找到指定资源", "该资源文件当前不可读取。", {
+        href: "/docs",
+        label: "返回文档列表",
+      });
+    }
+    const rel = relative(realRoot, realAbs);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
+      return message(c, 404, "未找到指定资源", "项目配置中未包含该资源文件路径。", {
+        href: "/docs",
+        label: "返回文档列表",
+      });
+    }
+    const bytes = await readFile(realAbs);
+    const forceDownload = c.req.query("download") === "1";
+    const inline = asset.inline && !forceDownload;
+    const csp =
+      !inline || asset.sandbox
+        ? "sandbox"
+        : "default-src 'self'; script-src 'none'; form-action 'none'; frame-ancestors 'none'";
+    return c.body(new Uint8Array(bytes), 200, {
+      "Content-Type": asset.mime,
+      "Content-Disposition": contentDisposition(
+        inline ? "inline" : "attachment",
+        basename(asset.path),
+      ),
+      "Cache-Control": "private, no-cache",
+      "Content-Security-Policy": csp,
+    });
   });
 
   app.get("/docs/view", async (c) => {
@@ -1737,6 +1859,7 @@ ${valueFor("comment")}</textarea>
             })
             .at(-1)
         : undefined;
+    const activeDocPath = activeRev?.path ?? inheritedRev?.path ?? doc.path;
     const displaySource = activeRev
       ? activeRev.source
       : inheritedRev
@@ -1883,7 +2006,14 @@ ${valueFor("comment")}</textarea>
                           </p>`
                     }
                     <article class="prose doc">
-                      ${raw(documentMd.render(displaySource, { highlight }))}
+                      ${raw(
+                        documentMd.render(displaySource, {
+                          highlight,
+                          currentDocument: activeDocPath,
+                          assets: workspace.assets,
+                          resolveAsset: workspace.resolveAsset,
+                        }),
+                      )}
                     </article>`
             }
           </div>

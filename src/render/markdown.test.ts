@@ -123,3 +123,94 @@ test("links revision paths with line numbers and bare document paths including @
     "prd/v1/account.md -> /docs/view?path=prd%2Faccount.md&rev=v1",
   ]);
 });
+
+test("rewrites standard Markdown asset images/links and auto-recognizes backtick and plain-text asset paths", () => {
+  const assets = [
+    {
+      path: "specs/reports/月度汇总报表.pdf",
+      kind: "browser" as const,
+      inline: true,
+    },
+    { path: "specs/reports/image 1.png", kind: "image" as const, inline: true },
+    { path: "specs/reports/明细模板.xlsx", kind: "download" as const, inline: false },
+  ];
+  const resolveAsset = (raw: string) => {
+    const cleaned = raw.replace(/^@\/|^\.\//, "");
+    const decoded = cleaned.includes("%") ? decodeURIComponent(cleaned) : cleaned;
+    return assets.find((a) => a.path === decoded || a.path.endsWith(`/${decoded}`));
+  };
+  const docRenderer = createDocumentRenderer({ trustHtml: false });
+  const source = [
+    "本文档转写自 `specs/reports/月度汇总报表.pdf`（共 19 页）。",
+    "",
+    "附图 1：总体流程图（原图见 `specs/reports/image 1.png`）",
+    "",
+    "另见模板 `specs/reports/明细模板.xlsx` 与纯文本 specs/reports/月度汇总报表.pdf#page=3。",
+    "",
+    "标准图片：![流程图](<specs/reports/image 1.png>) 与 [原件 PDF](specs/reports/月度汇总报表.pdf#page=2)",
+    "",
+    "```",
+    "specs/reports/image 1.png",
+    "```",
+    "",
+    "外链不误匹配：https://example.com/specs/reports/image 1.png",
+  ].join("\n");
+
+  const html = docRenderer.render(source, {
+    currentDocument: "specs/reports/report.md",
+    assets,
+    resolveAsset,
+  });
+
+  // Backtick PDF -> open link with badge
+  assert.match(
+    html,
+    /<a href="\/docs\/asset\?path=specs%2Freports%2F%E6%9C%88%E5%BA%A6%E6%B1%87%E6%80%BB%E6%8A%A5%E8%A1%A8\.pdf" class="asset-ref" target="_blank" rel="noopener noreferrer"><code>specs\/reports\/月度汇总报表\.pdf<\/code><span class="asset-ref__badge">打开<\/span><\/a>/,
+  );
+  // Backtick PNG -> open link + inline image preview at end of paragraph (after closing paren)
+  assert.match(
+    html,
+    /<code>specs\/reports\/image 1\.png<\/code><span class="asset-ref__badge">打开<\/span><\/a>）<span class="asset-preview"><a class="asset-image-link" href="\/docs\/asset\?path=specs%2Freports%2Fimage\+1\.png" target="_blank" rel="noopener noreferrer" title="在新标签页查看原图"><img src="\/docs\/asset\?path=specs%2Freports%2Fimage\+1\.png" alt="image 1\.png" loading="lazy"><\/a><\/span>/,
+  );
+  // Backtick XLSX -> download link without target=_blank
+  assert.match(
+    html,
+    /<a href="\/docs\/asset\?path=specs%2Freports%2F%E6%98%8E%E7%BB%86%E6%A8%A1%E6%9D%BF\.xlsx" class="asset-ref"><code>specs\/reports\/明细模板\.xlsx<\/code><span class="asset-ref__badge">下载<\/span><\/a>/,
+  );
+  // Plain text PDF with fragment
+  assert.match(
+    html,
+    /href="\/docs\/asset\?path=specs%2Freports%2F%E6%9C%88%E5%BA%A6%E6%B1%87%E6%80%BB%E6%8A%A5%E8%A1%A8\.pdf#page=3" class="asset-ref" target="_blank" rel="noopener noreferrer">specs\/reports\/月度汇总报表\.pdf#page=3<span class="asset-ref__badge">打开<\/span><\/a>/,
+  );
+  // Standard Markdown image & link rewritten
+  assert.match(
+    html,
+    /<a class="asset-image-link" href="\/docs\/asset\?path=specs%2Freports%2Fimage\+1\.png" target="_blank" rel="noopener noreferrer" title="在新标签页查看原图"><img src="\/docs\/asset\?path=specs%2Freports%2Fimage\+1\.png" alt="流程图" loading="lazy"><\/a>/,
+  );
+  assert.match(
+    html,
+    /<a href="\/docs\/asset\?path=specs%2Freports%2F%E6%9C%88%E5%BA%A6%E6%B1%87%E6%80%BB%E6%8A%A5%E8%A1%A8\.pdf#page=2" target="_blank" rel="noopener noreferrer">原件 PDF<\/a>/,
+  );
+  // Fenced code block stays literal (no asset-ref inside <pre><code>)
+  assert.match(html, /<pre><code[^>]*>specs\/reports\/image 1\.png\n<\/code><\/pre>/);
+  // External URL is not mis-linked
+  assert.match(html, /外链不误匹配：https:\/\/example\.com\/specs\/reports\/image 1\.png/);
+
+  // Deduplicates repeated image references within one paragraph
+  const dedup = docRenderer.render("见 `specs/reports/image 1.png` 与 specs/reports/image 1.png", {
+    currentDocument: "specs/reports/report.md",
+    assets,
+    resolveAsset,
+  });
+  assert.equal(dedup.match(/class="asset-preview"/g)?.length, 1);
+
+  // Also works in review renderer alongside .md line refs
+  const reviewHtml = md.renderInline("详见 login.md:3 及 `specs/reports/image 1.png`", {
+    defaultDocument: "prd/login.md",
+    resolve,
+    assets,
+    resolveAsset,
+  });
+  assert.match(reviewHtml, /class="ref">login\.md:3<\/a>/);
+  assert.match(reviewHtml, /class="asset-preview"/);
+});
