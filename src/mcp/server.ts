@@ -1,4 +1,7 @@
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
@@ -15,9 +18,33 @@ import {
   type McpContext,
 } from "./query.js";
 
+function resolvePackageVersion(): string {
+  const currentDir = dirname(fileURLToPath(import.meta.url));
+  const candidates = [join(currentDir, "../package.json"), join(currentDir, "../../package.json")];
+  for (const path of candidates) {
+    if (!existsSync(path)) continue;
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        "name" in parsed &&
+        parsed.name === "spec-clarify" &&
+        "version" in parsed &&
+        typeof parsed.version === "string"
+      ) {
+        return parsed.version;
+      }
+    } catch {
+      // Ignore unreadable or malformed package.json candidates.
+    }
+  }
+  return "0.0.0";
+}
+
 const SERVER_INFO = {
   name: "spec-clarify",
-  version: "0.1.8",
+  version: resolvePackageVersion(),
 };
 
 const READ_ONLY_ANNOTATIONS = {

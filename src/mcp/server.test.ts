@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -118,6 +119,13 @@ test("MCP tools expose filtered clarifications, item excerpts, revision status, 
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
     try {
+      const pkg = JSON.parse(
+        await readFile(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8"),
+      ) as { version: string };
+      assert.deepEqual(client.getServerVersion(), {
+        name: "spec-clarify",
+        version: pkg.version,
+      });
       // Seed L1 clarification with exact digest read from get_item
       const initialL1 = parseToolJson<{ digest: string }>(
         (await client.callTool({ name: "get_item", arguments: { id: "L1" } })) as {
