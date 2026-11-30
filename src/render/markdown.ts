@@ -40,8 +40,16 @@ export interface RefEnv extends AssetEnv {
   refs?: DocRef[];
 }
 
+export interface DocHeading {
+  level: number;
+  text: string;
+  id: string;
+  line: number;
+}
+
 export interface DocumentEnv extends AssetEnv {
   highlight?: Highlight;
+  headings?: DocHeading[];
 }
 
 /**
@@ -420,8 +428,8 @@ export interface Highlight {
  * the requested range; the first highlighted block receives `id="hl"` for fragment navigation.
  */
 function annotateLines(state: StateCore) {
-  // markdown-it types `env` as `any`; this renderer is called with `{ highlight? }`.
-  const { highlight }: { highlight?: Highlight } = state.env;
+  // markdown-it types `env` as `any`; this renderer is called with a DocumentEnv.
+  const { highlight, headings }: DocumentEnv = state.env ?? {};
   const stack: { token: Token; marked: boolean }[] = [];
   let anchored = false;
   for (const token of state.tokens) {
@@ -453,6 +461,34 @@ function annotateLines(state: StateCore) {
     if (anchored || token.attrGet("class") !== "hl") continue;
     token.attrSet("id", "hl");
     anchored = true;
+  }
+  if (headings) {
+    for (let i = 0; i < state.tokens.length; i++) {
+      const token = state.tokens[i];
+      if (
+        !token ||
+        token.type !== "heading_open" ||
+        !token.map ||
+        (token.tag !== "h1" && token.tag !== "h2" && token.tag !== "h3")
+      ) {
+        continue;
+      }
+      const inline = state.tokens[i + 1];
+      const text =
+        inline?.type === "inline" && inline.children
+          ? inline.children
+              .filter((child) => child.type === "text" || child.type === "code_inline")
+              .map((child) => child.content)
+              .join("")
+              .trim()
+          : "";
+      if (!text) continue;
+      const line = token.map[0] + 1;
+      const existingId = token.attrGet("id");
+      const id = existingId || `sec-${line}`;
+      if (!existingId) token.attrSet("id", id);
+      headings.push({ level: Number(token.tag.slice(1)), text, id, line });
+    }
   }
 }
 

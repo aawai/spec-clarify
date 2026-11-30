@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildExcerpts, type Excerpt } from "./excerpt.js";
+import {
+  buildExcerpts,
+  formatAnchoredComment,
+  parseAnchoredComment,
+  type Excerpt,
+} from "./excerpt.js";
 
 const lines = (count: number) =>
   Array.from({ length: count }, (_, index) => `第 ${index + 1} 行`).join("\n");
@@ -99,4 +104,16 @@ test("keeps Markdown-looking code and its blank lines intact", () => {
       [6, "```"],
     ],
   );
+});
+
+test("formats and parses line-anchored comments while leaving plain comments unanchored", () => {
+  const formatted = formatAnchoredComment("specs/登录.md", 7, "是否按 IP 联合限流？\n\n请确认。");
+  assert.equal(formatted, "> 定位：specs/登录.md:7\n\n是否按 IP 联合限流？\n\n请确认。");
+  assert.deepEqual(parseAnchoredComment(formatted), {
+    path: "specs/登录.md",
+    line: 7,
+    body: "是否按 IP 联合限流？\n\n请确认。",
+  });
+  assert.equal(parseAnchoredComment("普通评论，没有行号锚点"), undefined);
+  assert.equal(parseAnchoredComment("> 定位：specs/login.md:0\n\n无效行号"), undefined);
 });

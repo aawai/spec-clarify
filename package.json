@@ -1,6 +1,6 @@
 {
   "name": "spec-clarify",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "把审核意见逐条交给产品方澄清并保留完整记录的自托管站点",
   "license": "Apache-2.0",
   "repository": {
@@ -26,7 +26,7 @@
     "build": "tsdown",
     "build:client": "tsdown --config tsdown.client.config.ts",
     "prepare": "tsdown",
-    "dev": "npm run build:client && tsx src/cli.ts serve --config examples/basic/spec-clarify.config.json",
+    "dev": "node scripts/dev.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint .",
     "format": "oxfmt .",

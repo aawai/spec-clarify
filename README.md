@@ -20,7 +20,7 @@ A self-hosted site that turns one or more Markdown reviews of your specs into it
 npm install --save-dev github:aawai/spec-clarify
 ```
 
-npm 12 默认禁止 git 依赖，需要先在项目的 `.npmrc` 中加入 `allow-git=root`。安装时 npm 会自动构建 `dist/`。建议在 `package.json` 中将依赖固定到发布 tag 或某个提交，例如 `github:aawai/spec-clarify#v0.2.0`。
+npm 12 默认禁止 git 依赖，需要先在项目的 `.npmrc` 中加入 `allow-git=root`。安装时 npm 会自动构建 `dist/`。建议在 `package.json` 中将依赖固定到发布 tag 或某个提交，例如 `github:aawai/spec-clarify#v0.2.1`。
 
 在项目根目录编写 `spec-clarify.config.json`，按[审核文档格式](#审核文档格式)准备审核文档后运行：
 
@@ -312,7 +312,7 @@ TZ=Asia/Shanghai npx spec-clarify serve --config /srv/project/spec-clarify.confi
 
 ```sh
 npm install
-npm run dev          # 启动示例项目，http://127.0.0.1:3100
+npm run dev          # 启动示例项目并开启热重载，http://127.0.0.1:3100
 npm test             # 运行测试
 npm run typecheck    # TypeScript 类型检查
 npm run lint         # Oxlint 检查

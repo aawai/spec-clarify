@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createDocumentRenderer, createReviewRenderer, type RefEnv } from "./markdown.js";
+import {
+  createDocumentRenderer,
+  createReviewRenderer,
+  type DocHeading,
+  type RefEnv,
+} from "./markdown.js";
 
 const documents = new Map([
   ["prd/login.md", 200],
@@ -213,4 +218,19 @@ test("rewrites standard Markdown asset images/links and auto-recognizes backtick
   });
   assert.match(reviewHtml, /class="ref">login\.md:3<\/a>/);
   assert.match(reviewHtml, /class="asset-preview"/);
+});
+
+test("extracts h1-h3 headings for document TOC while preserving id=hl on highlighted headings", () => {
+  const renderer = createDocumentRenderer({ trustHtml: false });
+  const source = "# 概览\n\n## `Auth` 流程\n\n正文\n\n### 锁定策略\n\n#### 四级不收录\n";
+  const headings: DocHeading[] = [];
+  const html = renderer.render(source, { highlight: { start: 3, end: 3 }, headings });
+  assert.deepEqual(headings, [
+    { level: 1, text: "概览", id: "sec-1", line: 1 },
+    { level: 2, text: "Auth 流程", id: "hl", line: 3 },
+    { level: 3, text: "锁定策略", id: "sec-7", line: 7 },
+  ]);
+  assert.match(html, /<h1 data-line="1" id="sec-1">概览<\/h1>/);
+  assert.match(html, /<h2 data-line="3" class="hl" id="hl"><code>Auth<\/code> 流程<\/h2>/);
+  assert.match(html, /<h3 data-line="7" id="sec-7">锁定策略<\/h3>/);
 });

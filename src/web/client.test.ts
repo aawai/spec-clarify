@@ -49,6 +49,7 @@ for (const key of [
   "HTMLFieldSetElement",
   "HTMLSelectElement",
   "HTMLLabelElement",
+  "HTMLTemplateElement",
   "SVGElement",
   "Element",
   "Node",
@@ -173,7 +174,7 @@ async function mountRoute(path: string, authed = true): Promise<() => void> {
   const res = await app.request(path, authed ? { headers: { Cookie: pmCookie } } : undefined);
   assert.equal(res.status, 200);
   const html = await res.text();
-  const bodyMatch = /<body>([\s\S]*)<\/body>/.exec(html);
+  const bodyMatch = /<body[^>]*>([\s\S]*)<\/body>/.exec(html);
   assert.ok(bodyMatch?.[1]);
   win.document.body.innerHTML = bodyMatch[1];
   await tick();
@@ -257,6 +258,23 @@ test("list page is agent-ready, keeps agent select changes non-submitting, and w
     assert.equal(submitted, 0, "agent select changes must not unexpectedly auto-submit");
     assert.equal(win.document.querySelector<HTMLInputElement>('input[name="q"]')?.value, "锁定");
 
+    // User-triggered severity change defers form.requestSubmit() by a microtask so ui-select commits its value first.
+    const select = win.document.querySelector<HTMLElement>("[data-autosubmit-select]")!;
+    let submittedSync = false;
+    select.dispatchEvent(
+      new win.CustomEvent("valuechange", {
+        detail: { value: "高", reason: "item-press", source: "mouse" },
+      }),
+    );
+    submittedSync = submitted > 0;
+    assert.equal(
+      submittedSync,
+      false,
+      "must wait a microtask before submitting updated select value",
+    );
+    await Promise.resolve();
+    assert.equal(submitted, 1, "user select change must auto-submit on the next microtask");
+
     // Pressing "/" outside an input focuses the search field.
     win.document.body.dispatchEvent(
       new win.KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }),
@@ -321,5 +339,89 @@ test("account page gives every password field a distinct accessible name", async
     );
   } finally {
     unmount();
+  }
+});
+
+test("docs index, doc view, and clarified detail stay agent-ready and support progressive enhancements", async () => {
+  for (const route of ["/docs", "/docs/view?path=specs%2Flogin.md"]) {
+    const unmount = await mountRoute(route);
+    try {
+      assertAllLabeled();
+    } finally {
+      unmount();
+    }
+  }
+
+  // J/K highlights active row on list page.
+  const unmountList = await mountRoute("/");
+  try {
+    win.document.body.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }),
+    );
+    assert.equal(win.document.querySelectorAll("[data-item-row].is-kbd-active").length, 1);
+  } finally {
+    unmountList();
+  }
+
+  // Submit a clarification for A1 to exercise prefill + undo, draft persistence, char count & resolution collapsible.
+  const detailPage = await (
+    await app.request("/items/A1", { headers: { Cookie: pmCookie } })
+  ).text();
+  const digest = /name="digest" value="([^"]+)"/.exec(detailPage)?.[1] ?? "";
+  const postRes = await app.request("/items/A1/clarifications", {
+    method: "POST",
+    headers: {
+      Cookie: pmCookie,
+      Origin: "http://localhost",
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ body: "锁定 15 分钟", digest, base: "0" }),
+  });
+  assert.equal(postRes.status, 303);
+
+  win.sessionStorage.clear();
+  const unmountDetail = await mountRoute("/items/A1");
+  try {
+    assertAllLabeled();
+    const textarea = win.document.querySelector<HTMLTextAreaElement>("#clarify-body")!;
+    const counter = win.document.querySelector<HTMLElement>(
+      '[data-char-count-for="clarify-body"]',
+    )!;
+    assert.equal(counter.textContent, "0 / 5000");
+
+    // In-place prefill + undo without full navigation.
+    textarea.value = "我的草稿";
+    textarea.dispatchEvent(new win.Event("input", { bubbles: true }));
+    assert.equal(counter.textContent, "4 / 5000");
+    assert.equal(win.sessionStorage.getItem("spec-clarify:draft:clarify:A1"), "我的草稿");
+
+    const prefillLink = win.document.querySelector<HTMLAnchorElement>("[data-prefill-trigger]")!;
+    const clickEvent = new win.MouseEvent("click", { bubbles: true, cancelable: true });
+    prefillLink.dispatchEvent(clickEvent);
+    assert.equal(clickEvent.defaultPrevented, true);
+    assert.equal(textarea.value, "锁定 15 分钟");
+    const status = win.document.querySelector<HTMLElement>("[data-prefill-status]")!;
+    assert.equal(status.hidden, false);
+    status.querySelector<HTMLButtonElement>("button")!.click();
+    assert.equal(textarea.value, "我的草稿");
+    assert.equal(status.hidden, true);
+  } finally {
+    unmountDetail();
+  }
+
+  // Remounting restores saved sessionStorage draft.
+  const unmountRestored = await mountRoute("/items/A1");
+  try {
+    const textarea = win.document.querySelector<HTMLTextAreaElement>("#clarify-body")!;
+    assert.equal(textarea.value, "我的草稿");
+    const draftStatus = win.document.querySelector<HTMLElement>(
+      '[data-draft-status-for="clarify-body"]',
+    )!;
+    assert.equal(draftStatus.hidden, false);
+    draftStatus.querySelector<HTMLButtonElement>("button")!.click();
+    assert.equal(textarea.value, "");
+    assert.equal(win.sessionStorage.getItem("spec-clarify:draft:clarify:A1"), null);
+  } finally {
+    unmountRestored();
   }
 });

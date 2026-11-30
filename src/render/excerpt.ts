@@ -109,3 +109,26 @@ export function buildExcerpts(
   }
   return excerpts;
 }
+
+/** A comment anchored to a specific line in a source document via a readable Markdown prefix. */
+export interface AnchoredComment {
+  path: string;
+  line: number;
+  body: string;
+}
+
+const ANCHOR_RE = /^>\s*定位：(.+?):([1-9]\d*)\r?\n+([\s\S]+)$/;
+
+export function formatAnchoredComment(path: string, line: number, body: string): string {
+  return `> 定位：${path}:${line}\n\n${body.trim()}`;
+}
+
+export function parseAnchoredComment(body: string): AnchoredComment | undefined {
+  const match = ANCHOR_RE.exec(body.trim());
+  if (!match) return undefined;
+  const path = match[1]?.trim() ?? "";
+  const line = Number(match[2]);
+  const content = match[3]?.trim() ?? "";
+  if (!path || !Number.isSafeInteger(line) || line < 1 || !content) return undefined;
+  return { path, line, body: content };
+}

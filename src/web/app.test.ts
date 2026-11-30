@@ -34,6 +34,7 @@ async function withSite(
     writeDocument: (name: string, source: string) => Promise<void>;
     entries: EntryStore;
   }) => Promise<void>,
+  appOptions?: { devReload?: boolean },
 ) {
   const dir = await mkdtemp(join(tmpdir(), "spec-clarify-"));
   await mkdir(join(dir, "specs"));
@@ -58,7 +59,7 @@ async function withSite(
     await users.create({ username: "dev", displayName: "开发", role: "engineer", passwordHash });
     const entries = new EntryStore(client);
     await run({
-      app: createApp({ config, entries, users }),
+      app: createApp({ config, entries, users, ...appOptions }),
       writeReview,
       writeDocument: (name, source) => writeFile(join(dir, "specs", name), source),
       entries,
@@ -113,8 +114,11 @@ test("document links show titles while retaining their path and line targets", a
     assert.match(detail, /review\.md&amp;line=5&amp;end=8#hl"[^>]*>\s*审核 第 5 行/);
     assert.match(detail, /specs%2Flogin\.md&amp;line=3&amp;end=3#hl" class="ref">登录:3/);
     assert.match(detail, /href="\/docs\/view\?path=specs%2Flogin\.md"\s*>登录<\/a\s*>/);
-    const list = await (await app.request("/", { headers: { Cookie: cookie } })).text();
-    assert.match(list, /href="\/docs\/view\?path=review\.md"\s*>审核<\/a\s*>/);
+    const docs = await (await app.request("/docs", { headers: { Cookie: cookie } })).text();
+    assert.match(
+      docs,
+      /href="\/docs\/view\?path=review\.md"[\s\S]*?<span class="doc-tile__title">审核<\/span>/,
+    );
   });
 });
 
@@ -278,7 +282,7 @@ test("an item page shows the referenced source lines with their context", async 
     const page = await (await app.request("/items/A1", { headers: { Cookie: pm } })).text();
     const excerpt = /<section[^>]*id="sources"[\s\S]*?<\/section>/.exec(page)?.[0] ?? "";
     const lines = [
-      ...excerpt.matchAll(/<div class="excerpt__line( is-hit)?"[^>]*>([\s\S]*?)<\/div>/g),
+      ...excerpt.matchAll(/<div\s+class="excerpt__line( is-hit)?[^"]*"[^>]*>([\s\S]*?)<\/div>/g),
     ].map(([, hit, row = ""]) => `${hit ? "*" : " "}${row.replace(/<[^>]+>/g, "").trim()}`);
     assert.ok(lines.includes("*3输错 5 次锁定。"));
     assert.ok(lines.some((line) => line.includes("1登录")));
@@ -356,15 +360,15 @@ test("product queue is a deduplicated pending union ordered by configured severi
     await writeReview(review.replace("### A3 退出日志", "### A3 退出日志变更"));
 
     const list = await (await app.request("/", { headers: { Cookie: pm } })).text();
-    const ids = [...list.matchAll(/class="item-link" href="\/items\/(A\d)\?status=pending"/g)].map(
-      (match) => match[1],
-    );
+    const ids = [
+      ...list.matchAll(/class="item-link"\s+href="\/items\/(A\d)\?status=pending"/g),
+    ].map((match) => match[1]);
     assert.deepEqual(ids, ["A2", "A1", "A3"]);
     assert.match(list, /href="\/\?status=all"/);
     assert.match(list, /name="status" value="pending"/);
     const all = await (await app.request("/?status=all", { headers: { Cookie: pm } })).text();
     assert.deepEqual(
-      [...all.matchAll(/href="\/items\/(A\d)\?status=all"/g)].map((m) => m[1]),
+      [...all.matchAll(/class="item-link"\s+href="\/items\/(A\d)\?status=all"/g)].map((m) => m[1]),
       ["A1", "A2", "A3"],
     );
     const page = await (
@@ -405,12 +409,12 @@ test("detail forms follow roles and conflicts reopen the update with its draft",
     );
     assert.match(
       product,
-      /<section id="comment" class="panel panel--padded">\s*<h2 class="section-title">评论 \/ 追问<\/h2>/,
+      /<ui-collapsible[^>]*id="comment"[^>]*class="discussion-group__composer[^"]*"[^>]*default-open[^>]*>[\s\S]*?<button[^>]*aria-expanded="true"[^>]*>\s*\+ 添加整体评论 \/ 追问[\s\S]*?<ui-collapsible-panel keep-mounted>/,
     );
     const engineer = await (await app.request("/items/A1", { headers: { Cookie: dev } })).text();
     assert.match(
       engineer,
-      /<section id="comment" class="panel panel--padded">\s*<h2 class="section-title">评论 \/ 追问<\/h2>/,
+      /<ui-collapsible[^>]*id="comment"[^>]*class="discussion-group__composer[^"]*"[^>]*default-open[^>]*>[\s\S]*?<button[^>]*aria-expanded="true"[^>]*>\s*\+ 添加整体评论 \/ 追问[\s\S]*?<ui-collapsible-panel keep-mounted>/,
     );
     assert.match(engineer, /href="#comment-body"[^>]*>跳至评论输入框/);
     const conflict = await post(app, pm, "/items/A1/clarifications", {
@@ -571,7 +575,7 @@ test("default view omits filter-reset chrome, empty pending queue links to all, 
     const clarified = await (await app.request("/items/A1", { headers: { Cookie: pm } })).text();
     assert.match(
       clarified,
-      /<ui-collapsible[^>]*class="panel panel--collapsible"[^>]*>[\s\S]*?<button[^>]*aria-expanded="false"[^>]*>\s*处理记录（1）/,
+      /<ui-collapsible[^>]*class="discussion-group__history"[^>]*>[\s\S]*?<button[^>]*aria-expanded="false"[^>]*>\s*处理记录（1）/,
     );
     assert.doesNotMatch(clarified, /<ui-collapsible[^>]*default-open[^>]*>[\s\S]*?处理记录（1）/);
 
@@ -607,6 +611,7 @@ test("shell brand mark, login heading hierarchy, and item-head title-first order
   await withSite(async ({ app }) => {
     const loginHtml = await (await app.request("/login")).text();
     assert.match(loginHtml, /<span class="brand__mark"[^>]*>SC<\/span>/);
+    assert.doesNotMatch(loginHtml, /<header class="app-header">/);
     assert.match(loginHtml, /<div class="login-head">\s*<h1>登录<\/h1>\s*<\/div>/);
 
     const pm = await signIn(app, "pm");
@@ -629,13 +634,17 @@ test("list keeps stable columns across status tabs, shows pending context, and p
     await writeReview(`${lines.join("\n")}\n`);
     const pm = await signIn(app, "pm");
 
-    // Stable table headers even when zero entries exist, and group-nav retains progress bar in pending view
+    // Master-Detail renders queue list, default first item in detail stage, and group-nav progress in pending view
     const page1 = await (await app.request("/", { headers: { Cookie: pm } })).text();
-    assert.match(page1, /<th class="col-num">记录数<\/th>/);
-    assert.match(page1, /<th class="col-time">最近更新<\/th>/);
-    assert.match(page1, /<td class="col-num">\s*—\s*<\/td>/);
-    assert.match(page1, /group-nav__badge[^>]*>待办 125<\/span\s*>/);
-    assert.match(page1, /class="group-nav__count"[^>]*>0\/125<\/span\s*>/);
+    assert.match(page1, /id="master-queue"/);
+    assert.match(page1, /id="detail-stage"/);
+    assert.match(page1, /class="queue-list"/);
+    assert.match(page1, /data-item-row[^>]*data-item-id="B001"/);
+    assert.match(page1, /class="detail-sheet" data-item-id="B001"/);
+    assert.match(
+      page1,
+      /group-nav__badge"[^>]*title="待办 125 · 已澄清 0\/125"[^>]*>\s*125<\/span\s*>/,
+    );
     assert.match(page1, /第 1–50 条，共 125 条/);
     assert.match(page1, /href="\/items\/B001\?status=pending"/);
     assert.doesNotMatch(page1, /href="\/items\/B051\?status=pending"/);
@@ -692,7 +701,7 @@ test("detail scaffolding supports permanent initial panel, prefill=1, 409 latest
     const initialPage = await (await app.request("/items/A1", { headers: { Cookie: pm } })).text();
     assert.match(
       initialPage,
-      /<section id="clarify" class="panel panel--padded">\s*<h2 class="section-title">提交澄清<\/h2>/,
+      /<section id="clarify" class="[^"]*detail-block--clarify">\s*<h2 class="section-title">提交澄清<\/h2>/,
     );
     assert.match(initialPage, /支持\s+Markdown\s+与\s+<code>文件:行号<\/code>/);
     assert.match(initialPage, /class="mobile-jump"[\s\S]*href="#clarify"[\s\S]*href="#comment"/);
@@ -762,7 +771,7 @@ test("detail scaffolding supports permanent initial panel, prefill=1, 409 latest
 
     const listAwaiting = await (await app.request("/", { headers: { Cookie: pm } })).text();
     assert.match(listAwaiting, /progress-bar__awaiting/);
-    assert.match(listAwaiting, /group-nav__badge"[^>]*>待办 3/);
+    assert.match(listAwaiting, /group-nav__badge"[^>]*title="待办 3[^"]*"[^>]*>\s*3<\/span\s*>/);
 
     // Once all items in the group are clarified and only an awaiting-reply item remains, show accent badge
     for (const id of ["A2", "A3"]) {
@@ -774,7 +783,10 @@ test("detail scaffolding supports permanent initial panel, prefill=1, 409 latest
       });
     }
     const listOnlyAwaiting = await (await app.request("/", { headers: { Cookie: pm } })).text();
-    assert.match(listOnlyAwaiting, /group-nav__badge--accent[^>]*>待回复 1/);
+    assert.match(
+      listOnlyAwaiting,
+      /group-nav__badge--accent"[^>]*title="待回复 1[^"]*"[^>]*>[\s\S]*?1<\/span\s*>/,
+    );
   });
 });
 
@@ -790,7 +802,7 @@ test("clarified items can be marked applied and reopened in Web UI with optimist
     });
 
     const devPage = await (await app.request("/items/A1", { headers: { Cookie: dev } })).text();
-    const clarificationId = /name="clarificationId" value="(\d+)"/.exec(devPage)?.[1] ?? "0";
+    const clarificationId = /name="clarificationId"\s+value="(\d+)"/.exec(devPage)?.[1] ?? "0";
     assert.notEqual(clarificationId, "0");
 
     const applied = await post(app, dev, "/items/A1/resolutions", {
@@ -822,8 +834,25 @@ test("clarified items can be marked applied and reopened in Web UI with optimist
     });
     assert.equal(staleAck.status, 409);
     const conflictPage = await staleAck.text();
+    assert.match(conflictPage, /<ui-collapsible[^>]*class="resolution-box"[^>]*default-open/);
     assert.match(conflictPage, /更新了澄清结论/);
     assert.match(conflictPage, /改为锁定 30 分钟/);
+  });
+});
+
+test("doc view groups sidebar by source/review and renders TOC for multi-heading documents", async () => {
+  await withSite(async ({ app, writeDocument }) => {
+    await writeDocument("login.md", "# 登录\n\n## 认证\n\n内容\n\n### 锁定\n\n详情\n");
+    const pm = await signIn(app, "pm");
+    const view = await (
+      await app.request("/docs/view?path=specs%2Flogin.md", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(view, /<div class="group-nav__section">源文档<\/div>/);
+    assert.match(view, /<div class="group-nav__section">审核文档<\/div>/);
+    assert.match(view, /docs-layout--with-toc/);
+    assert.match(view, /<aside class="doc-toc" aria-label="本页目录">/);
+    assert.match(view, /href="#sec-3">认证<\/a>/);
+    assert.match(view, /href="#sec-7">锁定<\/a>/);
   });
 });
 
@@ -1002,4 +1031,90 @@ test("serves hashed ui-sdk stylesheets and client bundle with immutable caching 
     assert.match(allSeverity, /href="\/items\/A1\?status=pending"/);
     assert.doesNotMatch(allSeverity, /severity=__all__/);
   });
+});
+
+test("inline line comments anchor to source excerpt lines, validate line bounds, and render inline threads", async () => {
+  await withSite(async ({ app }) => {
+    const dev = await signIn(app, "dev");
+    const values = await formValues(app, dev, "A1");
+
+    // Out-of-range anchor line is rejected with 422
+    const invalid = await post(app, dev, "/items/A1/comments", {
+      body: "越界行号测试",
+      digest: values.digest,
+      anchorPath: "specs/login.md",
+      anchorLine: "999",
+    });
+    assert.equal(invalid.status, 422);
+    assert.match(await invalid.text(), /所选行号无效或超出文档范围/);
+
+    // Valid inline comment on specs/login.md:3 succeeds and renders an inline thread directly inside #sources
+    const created = await post(app, dev, "/items/A1/comments", {
+      body: "这里是否需要区分 IP 与账号维度？",
+      digest: values.digest,
+      anchorPath: "specs/login.md",
+      anchorLine: "3",
+    });
+    assert.equal(created.status, 303);
+
+    const html = await (await app.request("/items/A1", { headers: { Cookie: dev } })).text();
+    assert.match(html, /data-inline-thread="specs\/login\.md:3"/);
+    assert.match(html, /行内讨论 · 第 3 行/);
+    assert.match(html, /这里是否需要区分 IP 与账号维度？/);
+    assert.match(html, /data-inline-comment-trigger/);
+    assert.match(html, /待回复/);
+    // Inline-rendered comments are excluded from bottom 处理记录, hiding the empty history section
+    assert.doesNotMatch(html, /discussion-group__history/);
+
+    // Adding an unanchored general comment makes 处理记录（1） appear and auto-open
+    const general = await post(app, dev, "/items/A1/comments", {
+      body: "整体是否还需要考虑短信验证码？",
+      digest: values.digest,
+    });
+    assert.equal(general.status, 303);
+    const withGeneral = await (await app.request("/items/A1", { headers: { Cookie: dev } })).text();
+    assert.match(
+      withGeneral,
+      /<ui-collapsible[^>]*class="discussion-group__history"[^>]*default-open[^>]*>[\s\S]*?<button[^>]*aria-expanded="true"[^>]*>\s*处理记录（1）/,
+    );
+  });
+});
+
+test("dev reload SSE endpoint is disabled by default and authenticated + uncompressed when enabled", async () => {
+  await withSite(async ({ app }) => {
+    const pm = await signIn(app, "pm");
+    const html = await (await app.request("/", { headers: { Cookie: pm } })).text();
+    assert.doesNotMatch(html, /data-dev-reload=/);
+    const events = await app.request("/__dev/events", { headers: { Cookie: pm } });
+    assert.equal(events.status, 404);
+  });
+
+  await withSite(
+    async ({ app }) => {
+      const unauth = await app.request("/__dev/events");
+      assert.equal(unauth.status, 303);
+      assert.match(unauth.headers.get("Location") ?? "", /^\/login\?/);
+
+      const pm = await signIn(app, "pm");
+      const html = await (await app.request("/", { headers: { Cookie: pm } })).text();
+      const match = /data-dev-reload="([^"]+)"/.exec(html);
+      assert.ok(match?.[1], "expected data-dev-reload boot ID on authenticated page");
+
+      const events = await app.request("/__dev/events", {
+        headers: { Cookie: pm, "Accept-Encoding": "gzip" },
+      });
+      assert.equal(events.status, 200);
+      assert.match(events.headers.get("Content-Type") ?? "", /^text\/event-stream\b/);
+      assert.match(events.headers.get("Cache-Control") ?? "", /\bno-transform\b/);
+      assert.equal(events.headers.get("Content-Encoding"), null);
+
+      const reader = events.body?.getReader();
+      assert.ok(reader);
+      const first = await reader.read();
+      await reader.cancel();
+      const chunk = new TextDecoder().decode(first.value);
+      assert.equal(chunk, `retry: 300\ndata: ${match[1]}\n\n`);
+    },
+    { devReload: true },
+  );
 });
