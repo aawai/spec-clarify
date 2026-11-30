@@ -235,7 +235,7 @@ test("list page is agent-ready, keeps agent select changes non-submitting, and w
   try {
     const components = assertAllLabeled();
     const labels = components.map((entry) => entry.label);
-    for (const expected of ["严重度", "关键词", "筛选", "快捷键说明"]) {
+    for (const expected of ["严重度", "关键词", "筛选", "快捷键"]) {
       assert.ok(
         labels.includes(expected),
         `${expected} missing from snapshot: ${labels.join(", ")}`,
@@ -423,5 +423,44 @@ test("docs index, doc view, and clarified detail stay agent-ready and support pr
     assert.equal(win.sessionStorage.getItem("spec-clarify:draft:clarify:A1"), null);
   } finally {
     unmountRestored();
+  }
+
+  // Submitting a detail form via Ajax updates #group-rail pending badges alongside #master-queue.
+  const unmountAjax = await mountRoute("/items/A2");
+  const originalFetch = win.fetch;
+  try {
+    const railBefore = win.document.getElementById("group-rail")?.textContent ?? "";
+    assert.match(railBefore, /登录\s*1/);
+
+    win.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const reqHeaders = new Headers(init?.headers);
+      reqHeaders.set("Cookie", pmCookie);
+      reqHeaders.set("Origin", "http://localhost");
+      const first = await app.request(url, {
+        method: init?.method ?? "GET",
+        headers: reqHeaders,
+        body: init?.body as BodyInit | null | undefined,
+      });
+      if (first.status === 303) {
+        const loc = first.headers.get("Location") ?? "/";
+        const followed = await app.request(loc, { headers: { Cookie: pmCookie } });
+        Object.defineProperty(followed, "url", { value: new URL(loc, "http://localhost").href });
+        return followed;
+      }
+      return first;
+    }) as typeof win.fetch;
+
+    const form = win.document.querySelector<HTMLFormElement>("#clarify form[data-ajax-detail]")!;
+    const textarea = form.querySelector<HTMLTextAreaElement>("#clarify-body")!;
+    textarea.value = "滑动续期 7 天";
+    form.dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+
+    const railAfter = win.document.getElementById("group-rail")?.textContent ?? "";
+    assert.match(railAfter, /登录\s*0/);
+  } finally {
+    win.fetch = originalFetch;
+    unmountAjax();
   }
 });

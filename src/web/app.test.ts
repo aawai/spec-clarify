@@ -112,7 +112,14 @@ test("document links show titles while retaining their path and line targets", a
     const cookie = await signIn(app, "pm");
     const detail = await (await app.request("/items/A1", { headers: { Cookie: cookie } })).text();
     assert.match(detail, /review\.md&amp;line=5&amp;end=8#hl"[^>]*>\s*审核 第 5 行/);
-    assert.match(detail, /specs%2Flogin\.md&amp;line=3&amp;end=3#hl" class="ref">登录:3/);
+    assert.match(
+      detail,
+      /specs%2Flogin\.md&amp;line=3&amp;end=3#hl" class="ref" title="登录（specs\/login\.md） 第 3 行">:3<\/a>/,
+    );
+    assert.match(
+      detail,
+      /class="section-head__doc"\s+href="\/docs\/view\?path=specs%2Flogin\.md"\s+title="specs\/login\.md"\s*>登录<\/a\s*>/,
+    );
     assert.match(detail, /href="\/docs\/view\?path=specs%2Flogin\.md"\s*>登录<\/a\s*>/);
     const docs = await (await app.request("/docs", { headers: { Cookie: cookie } })).text();
     assert.match(
@@ -129,9 +136,16 @@ test("duplicate and missing document titles retain paths to distinguish referenc
     await writeReview(REVIEW.replace(":3 未写锁定时长。", "login.md:3、other.md:3、untitled.md:1"));
     const cookie = await signIn(app, "pm");
     const page = await (await app.request("/items/A1", { headers: { Cookie: cookie } })).text();
-    assert.match(page, /登录（specs\/login\.md）:3/);
+    assert.match(page, /class="ref" title="登录（specs\/login\.md） 第 3 行">:3<\/a>/);
     assert.match(page, /登录（specs\/other\.md）:3/);
     assert.match(page, /specs\/untitled\.md:1/);
+
+    // A source doc sharing its H1 title with review.md keeps a clean title without redundant filename suffix.
+    await writeReview(REVIEW.replace("# 审核", "# 登录"));
+    const sameTitlePage = await (
+      await app.request("/items/A2", { headers: { Cookie: cookie } })
+    ).text();
+    assert.match(sameTitlePage, /class="item-head__source"[^>]*>\s*登录（review\.md） 第 /);
   });
 });
 
@@ -307,16 +321,16 @@ test("提交并下一条 records the clarification and moves on to the next item
     assert.match(location, /^\/items\/A2\?status=open&receipt=/);
     const dev = await signIn(app, "dev");
     const otherSession = await (await app.request(location, { headers: { Cookie: dev } })).text();
-    assert.doesNotMatch(otherSession, /澄清结论已保存/);
+    assert.doesNotMatch(otherSession, /澄清已保存/);
     const receipt = await (await app.request(location, { headers: { Cookie: pm } })).text();
-    assert.match(receipt, /澄清结论已保存/);
+    assert.match(receipt, /澄清已保存/);
     assert.match(receipt, /href="\/items\/A1\?status=open#entry-\d+"/);
     const replay = await (await app.request(location, { headers: { Cookie: pm } })).text();
-    assert.doesNotMatch(replay, /澄清结论已保存/);
+    assert.doesNotMatch(replay, /澄清已保存/);
     const forged = await (
       await app.request("/items/A2?status=open&receipt=fake", { headers: { Cookie: pm } })
     ).text();
-    assert.doesNotMatch(forged, /澄清结论已保存/);
+    assert.doesNotMatch(forged, /澄清已保存/);
     assert.equal((await entries.entriesFor("A1")).length, 1);
 
     const last = await formValues(app, pm, "A3");
@@ -329,9 +343,9 @@ test("提交并下一条 records the clarification and moves on to the next item
     const endLocation = atEnd.headers.get("Location") ?? "";
     assert.match(endLocation, /^\/items\/A3\?status=open&receipt=/);
     const endPage = await (await app.request(endLocation, { headers: { Cookie: pm } })).text();
-    assert.match(endPage, /当前筛选范围内已无后续条目/);
-    assert.match(endPage, /查看本次提交记录/);
-    assert.doesNotMatch(endPage, /返回上一条查看提交记录/);
+    assert.match(endPage, /当前筛选范围已无后续条目/);
+    assert.match(endPage, /查看提交记录/);
+    assert.doesNotMatch(endPage, /查看上一条记录/);
   });
 });
 
@@ -387,7 +401,7 @@ test("product queue is a deduplicated pending union ordered by configured severi
     const pmStale = await (await app.request("/items/A3", { headers: { Cookie: pm } })).text();
     assert.match(pmStale, /载入上一版正文/);
     const devStale = await (await app.request("/items/A3", { headers: { Cookie: dev } })).text();
-    assert.match(devStale, /请待产品或管理员核对后重新确认/);
+    assert.match(devStale, /待产品或管理员复核确认/);
     assert.doesNotMatch(devStale, /重新提交|载入上一版正文/);
   });
 });
@@ -409,12 +423,12 @@ test("detail forms follow roles and conflicts reopen the update with its draft",
     );
     assert.match(
       product,
-      /<ui-collapsible[^>]*id="comment"[^>]*class="discussion-group__composer[^"]*"[^>]*default-open[^>]*>[\s\S]*?<button[^>]*aria-expanded="true"[^>]*>\s*\+ 添加整体评论 \/ 追问[\s\S]*?<ui-collapsible-panel keep-mounted>/,
+      /<ui-collapsible[^>]*id="comment"[^>]*class="discussion-group__composer[^"]*"[^>]*default-open[^>]*>[\s\S]*?<button[^>]*aria-expanded="true"[^>]*>\s*整体评论[\s\S]*?<ui-collapsible-panel keep-mounted>/,
     );
     const engineer = await (await app.request("/items/A1", { headers: { Cookie: dev } })).text();
     assert.match(
       engineer,
-      /<ui-collapsible[^>]*id="comment"[^>]*class="discussion-group__composer[^"]*"[^>]*default-open[^>]*>[\s\S]*?<button[^>]*aria-expanded="true"[^>]*>\s*\+ 添加整体评论 \/ 追问[\s\S]*?<ui-collapsible-panel keep-mounted>/,
+      /<ui-collapsible[^>]*id="comment"[^>]*class="discussion-group__composer[^"]*"[^>]*default-open[^>]*>[\s\S]*?<button[^>]*aria-expanded="true"[^>]*>\s*整体评论[\s\S]*?<ui-collapsible-panel keep-mounted>/,
     );
     assert.match(engineer, /href="#comment-body"[^>]*>跳至评论输入框/);
     const conflict = await post(app, pm, "/items/A1/clarifications", {
@@ -518,15 +532,15 @@ test("docs list, diff viewer, excerpt diff shortcuts, and entry body ref links w
     const itemHtml = await (await app.request("/items/A1", { headers: { Cookie: pm } })).text();
     assert.match(
       itemHtml,
-      /href="\/docs\/view\?path=specs%2Flogin\.md&amp;rev=v1&amp;mode=diff"[^>]*>查看 V1 变更对比<\/a\s*>/,
+      /href="\/docs\/view\?path=specs%2Flogin\.md&amp;rev=v1&amp;mode=diff"[^>]*>V1 变更对比<\/a\s*>/,
     );
     assert.match(
       itemHtml,
-      /href="\/docs\/view\?path=specs%2Flogin\.md&amp;rev=v1" class="ref">登录（V1）<\/a>/,
+      /href="\/docs\/view\?path=specs%2Flogin\.md&amp;rev=v1" class="ref" title="specs\/v1\/login\.md">登录（V1）<\/a>/,
     );
     assert.match(
       itemHtml,
-      /href="\/docs\/view\?path=specs%2Flogin\.md&amp;line=3&amp;end=3#hl" class="ref">登录:3<\/a>/,
+      /href="\/docs\/view\?path=specs%2Flogin\.md&amp;line=3&amp;end=3#hl" class="ref" title="登录（specs\/login\.md） 第 3 行">:3<\/a>/,
     );
     assert.doesNotMatch(itemHtml, /<script>x<\/script>/);
   } finally {
@@ -602,8 +616,8 @@ test("default view omits filter-reset chrome, empty pending queue links to all, 
       });
     }
     const emptyPending = await (await app.request("/", { headers: { Cookie: pm } })).text();
-    assert.match(emptyPending, /当前暂无待处理条目/);
-    assert.match(emptyPending, /href="\/\?status=all"[^>]*>查看全部条目/);
+    assert.match(emptyPending, /暂无待处理条目/);
+    assert.match(emptyPending, /href="\/\?status=all"[^>]*>查看全部/);
   });
 });
 
@@ -634,8 +648,14 @@ test("list keeps stable columns across status tabs, shows pending context, and p
     await writeReview(`${lines.join("\n")}\n`);
     const pm = await signIn(app, "pm");
 
-    // Master-Detail renders queue list, default first item in detail stage, and group-nav progress in pending view
+    // Master-Detail renders top group rail above triage-panes, queue list, and default first item in detail stage
     const page1 = await (await app.request("/", { headers: { Cookie: pm } })).text();
+    assert.match(page1, /<nav id="group-rail" class="group-rail group-nav"[^>]*>/);
+    assert.match(
+      page1,
+      /<div class="triage-panes">[\s\S]*id="master-queue"[\s\S]*id="detail-stage"/,
+    );
+    assert.doesNotMatch(page1, /<nav id="group-rail"[^>]*>[\s\S]*class="group-nav__section"/);
     assert.match(page1, /id="master-queue"/);
     assert.match(page1, /id="detail-stage"/);
     assert.match(page1, /class="queue-list"/);
@@ -643,7 +663,7 @@ test("list keeps stable columns across status tabs, shows pending context, and p
     assert.match(page1, /class="detail-sheet" data-item-id="B001"/);
     assert.match(
       page1,
-      /group-nav__badge"[^>]*title="待办 125 · 已澄清 0\/125"[^>]*>\s*125<\/span\s*>/,
+      /group-nav__badge"[^>]*title="待处理 125 · 已澄清 0\/125"[^>]*>\s*125<\/span\s*>/,
     );
     assert.match(page1, /第 1–50 条，共 125 条/);
     assert.match(page1, /href="\/items\/B001\?status=pending"/);
@@ -724,7 +744,7 @@ test("detail scaffolding supports permanent initial panel, prefill=1, 409 latest
     assert.match(clarified, /class="entry__meta"[\s\S]*?tag--role"[^>]*>\s*产品\s*<\/span\s*>/);
     assert.match(
       clarified,
-      /此为当前唯一澄清记录，完整内容见「<a\s+href="#current-clarification"\s*>当前澄清<\/a\s*>」/,
+      /当前生效澄清，详见「<a\s+href="#current-clarification"\s*>当前澄清<\/a\s*>」/,
     );
     assert.match(
       clarified,
@@ -751,7 +771,7 @@ test("detail scaffolding supports permanent initial panel, prefill=1, 409 latest
     });
     assert.equal(conflict.status, 409);
     const conflictHtml = await conflict.text();
-    assert.match(conflictHtml, /class="conflict-latest__label">\s*产品（产品）的最新澄清摘要：/);
+    assert.match(conflictHtml, /class="conflict-latest__label">\s*产品（产品）最新澄清：/);
     assert.match(
       conflictHtml,
       /class="prose conflict-latest__body">[\s\S]*已定稿：输错 5 次锁定 15 分钟。/,
@@ -766,12 +786,12 @@ test("detail scaffolding supports permanent initial panel, prefill=1, 409 latest
     assert.match(withComment, /class="mobile-jump"[\s\S]*href="#clarify"[^>]*>更新澄清/);
     assert.match(
       withComment,
-      /此为当前生效澄清，完整内容见「<a\s+href="#current-clarification"\s*>当前澄清<\/a\s*>」/,
+      /当前生效澄清，详见「<a\s+href="#current-clarification"\s*>当前澄清<\/a\s*>」/,
     );
 
     const listAwaiting = await (await app.request("/", { headers: { Cookie: pm } })).text();
     assert.match(listAwaiting, /progress-bar__awaiting/);
-    assert.match(listAwaiting, /group-nav__badge"[^>]*title="待办 3[^"]*"[^>]*>\s*3<\/span\s*>/);
+    assert.match(listAwaiting, /group-nav__badge"[^>]*title="待处理 3[^"]*"[^>]*>\s*3<\/span\s*>/);
 
     // Once all items in the group are clarified and only an awaiting-reply item remains, show accent badge
     for (const id of ["A2", "A3"]) {
@@ -835,7 +855,7 @@ test("clarified items can be marked applied and reopened in Web UI with optimist
     assert.equal(staleAck.status, 409);
     const conflictPage = await staleAck.text();
     assert.match(conflictPage, /<ui-collapsible[^>]*class="resolution-box"[^>]*default-open/);
-    assert.match(conflictPage, /更新了澄清结论/);
+    assert.match(conflictPage, /更新澄清/);
     assert.match(conflictPage, /改为锁定 30 分钟/);
   });
 });
@@ -1077,6 +1097,59 @@ test("inline line comments anchor to source excerpt lines, validate line bounds,
       withGeneral,
       /<ui-collapsible[^>]*class="discussion-group__history"[^>]*default-open[^>]*>[\s\S]*?<button[^>]*aria-expanded="true"[^>]*>\s*处理记录（1）/,
     );
+    const multiReviewDir = await mkdtemp(join(tmpdir(), "spec-clarify-multi-"));
+    try {
+      await mkdir(join(multiReviewDir, "specs"), { recursive: true });
+      await writeFile(join(multiReviewDir, "specs/login.md"), "# 登录\n\n输错 5 次锁定。\n");
+      await writeFile(
+        join(multiReviewDir, "r1.md"),
+        "# 产品审核\n\n## 登录\n\n### P1 锁定时长\n- 文档：specs/login.md\n\n:3 需补充。\n",
+      );
+      await writeFile(
+        join(multiReviewDir, "r2.md"),
+        "# 安全审核\n\n## 认证\n\n### S1 暴力破解\n- 文档：specs/login.md\n\n:3 需限流。\n",
+      );
+      await writeFile(
+        join(multiReviewDir, "spec-clarify.config.json"),
+        JSON.stringify({
+          title: "多审核测试",
+          documents: ["specs/*.md"],
+          reviews: [
+            { path: "r1.md", title: "产品审核" },
+            { path: "r2.md", title: "安全审核" },
+          ],
+          database: "db.sqlite",
+        }),
+      );
+      const multiConfig = await loadProjectConfig(join(multiReviewDir, "spec-clarify.config.json"));
+      const multiClient = await openDatabase(multiConfig.databasePath);
+      try {
+        const multiUsers = new UserStore(multiClient);
+        await multiUsers.create({
+          username: "pm",
+          displayName: "产品",
+          role: "product",
+          passwordHash: await hashPassword("password-1"),
+        });
+        const multiApp = createApp({
+          config: multiConfig,
+          entries: new EntryStore(multiClient),
+          users: multiUsers,
+        });
+        const multiPm = await signIn(multiApp, "pm");
+        const multiHtml = await (
+          await multiApp.request("/", { headers: { Cookie: multiPm } })
+        ).text();
+        assert.match(
+          multiHtml,
+          /<nav id="group-rail"[^>]*>[\s\S]*class="group-nav__section">\s*产品审核\s*<\/span>[\s\S]*class="group-nav__section">\s*安全审核\s*<\/span>/,
+        );
+      } finally {
+        multiClient.close();
+      }
+    } finally {
+      await rm(multiReviewDir, { recursive: true, force: true });
+    }
   });
 });
 

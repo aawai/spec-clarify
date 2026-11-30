@@ -22,11 +22,11 @@ const resolve: RefEnv["resolve"] = (name) => {
   return matches.length === 1 && match ? { path: match[0], lineCount: match[1] } : undefined;
 };
 const md = createReviewRenderer();
-const links = (text: string, defaultDocument?: string) =>
+const links = (text: string, defaultDocument?: string, compactDocument?: string) =>
   [
     ...md
-      .renderInline(text, { defaultDocument, resolve })
-      .matchAll(/<a href="([^"]+)" class="ref">([^<]+)<\/a>/g),
+      .renderInline(text, { defaultDocument, compactDocument, resolve })
+      .matchAll(/<a href="([^"]+)" class="ref"(?: title="[^"]*")?>([^<]+)<\/a>/g),
   ].map(([, href = "", label]) => {
     const params = new URL(href.replaceAll("&amp;", "&"), "http://x").searchParams;
     return `${label} -> ${params.get("path")}:${params.get("line")}-${params.get("end")}`;
@@ -39,6 +39,35 @@ test("bare line references follow the last explicit file until a ；-clause ends
     "prd/account.md:222 -> prd/account.md:222-222",
     "图@prd/login.md:23 -> prd/login.md:23-23",
   ]);
+});
+
+test("compactDocument shortens baseline refs to the default document while keeping cross-doc and revision labels", () => {
+  assert.deepEqual(links(":7；account.md:110；图@login.md:23", "prd/login.md", "prd/login.md"), [
+    ":7 -> prd/login.md:7-7",
+    "account.md:110 -> prd/account.md:110-110",
+    "图@:23 -> prd/login.md:23-23",
+  ]);
+  const rendered = md.renderInline("见 :7 与 v1/login.md:9", {
+    defaultDocument: "prd/login.md",
+    compactDocument: "prd/login.md",
+    resolve: (name: string) => {
+      if (name === "prd/login.md") return { path: "prd/login.md", lineCount: 200, title: "登录" };
+      if (name === "v1/login.md") {
+        return {
+          path: "prd/v1/login.md",
+          lineCount: 200,
+          title: "登录（V1）",
+          revision: { id: "v1", basePath: "prd/login.md" },
+        };
+      }
+      return undefined;
+    },
+  });
+  assert.match(rendered, /class="ref" title="登录（prd\/login\.md） 第 7 行">:7<\/a>/);
+  assert.match(
+    rendered,
+    /class="ref" title="登录（V1）（prd\/v1\/login\.md） 第 9 行">登录（V1）:9<\/a>/,
+  );
 });
 
 test("、-continued numbers and ranges link to the same file", () => {
@@ -119,9 +148,9 @@ test("links revision paths with line numbers and bare document paths including @
     env,
   );
   assert.deepEqual(env.refs, [{ path: "prd/v1/account.md", start: 20, end: 20 }]);
-  const anchors = [...rendered.matchAll(/<a href="([^"]+)" class="ref">([^<]+)<\/a>/g)].map(
-    ([, href = "", label]) => `${label} -> ${href.replaceAll("&amp;", "&")}`,
-  );
+  const anchors = [
+    ...rendered.matchAll(/<a href="([^"]+)" class="ref"(?: title="[^"]*")?>([^<]+)<\/a>/g),
+  ].map(([, href = "", label]) => `${label} -> ${href.replaceAll("&amp;", "&")}`);
   assert.deepEqual(anchors, [
     "prd/v1/account.md:20 -> /docs/view?path=prd%2Faccount.md&rev=v1&line=20&end=20#hl",
     "prd/v1/account.md -> /docs/view?path=prd%2Faccount.md&rev=v1",
@@ -216,7 +245,7 @@ test("rewrites standard Markdown asset images/links and auto-recognizes backtick
     assets,
     resolveAsset,
   });
-  assert.match(reviewHtml, /class="ref">login\.md:3<\/a>/);
+  assert.match(reviewHtml, /class="ref" title="prd\/login\.md 第 3 行">login\.md:3<\/a>/);
   assert.match(reviewHtml, /class="asset-preview"/);
 });
 

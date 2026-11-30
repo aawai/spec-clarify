@@ -52,8 +52,8 @@ export function progressBar(done: number, total: number, label?: string, awaitin
     awaitingCount > 0 ? `${done}/${total}（含 ${awaitingCount} 待回复）` : `${done}/${total}`;
   const legendTitle =
     awaitingCount > 0
-      ? `已完成 ${done} / ${total}（${totalPercent}%）：其中 ${readyDone} 条无待回复，${awaitingCount} 条存在待回复追问`
-      : `已完成 ${done} / ${total}（${totalPercent}%）`;
+      ? `已澄清 ${done}/${total}（${totalPercent}%），其中 ${awaitingCount} 条待回复`
+      : `已澄清 ${done}/${total}（${totalPercent}%）`;
   return html`<ui-progress
     class="${label ? "progress-bar--md" : "progress-bar--sm"}"
     value="${readyDone}"
@@ -153,7 +153,7 @@ export function layout(options: LayoutOptions, body: Html): Html {
                       user
                         ? html`<span class="top-rail__slash" aria-hidden="true">/</span>
                             <nav class="top-nav" aria-label="主导航">
-                              ${navLink("items", "/", "审校队列")}
+                              ${navLink("items", "/", "澄清条目")}
                               ${navLink("docs", "/docs", "项目文档")}
                             </nav>`
                         : ""
@@ -170,12 +170,12 @@ export function layout(options: LayoutOptions, body: Html): Html {
                                 data-variant="ghost"
                                 data-size="sm"
                                 href="/export.md"
-                                title="导出全项目所有条目的当前状态与完整历史（Markdown 格式，不受筛选条件影响）"
+                                title="导出全项目澄清记录（Markdown，不受筛选条件影响）"
                                 >导出</a
                               >
                             </ui-tooltip-trigger>
                             <ui-tooltip-content side="bottom"
-                              >导出全项目所有条目的当前状态与完整历史（不受筛选条件影响）</ui-tooltip-content
+                              >导出全项目澄清记录（不受筛选条件影响）</ui-tooltip-content
                             >
                           </ui-tooltip>
                           <ui-dialog id="shortcuts-dialog" class="rail-shortcuts">
@@ -184,8 +184,8 @@ export function layout(options: LayoutOptions, body: Html): Html {
                                 type="button"
                                 class="icon-btn"
                                 data-variant="ghost"
-                                aria-label="快捷键说明"
-                                title="键盘快捷键（?）"
+                                aria-label="快捷键"
+                                title="快捷键（?）"
                               >
                                 ?
                               </button>
@@ -194,9 +194,9 @@ export function layout(options: LayoutOptions, body: Html): Html {
                             <ui-dialog-content hidden>
                               <div class="dialog-head">
                                 <div>
-                                  <ui-dialog-title>键盘快捷键</ui-dialog-title>
+                                  <ui-dialog-title>快捷键</ui-dialog-title>
                                   <ui-dialog-description
-                                    >非输入状态下可直接按键触发，加速批量审校与连续澄清。</ui-dialog-description
+                                    >非输入状态下按键触发。</ui-dialog-description
                                   >
                                 </div>
                                 <ui-dialog-close>
@@ -204,7 +204,7 @@ export function layout(options: LayoutOptions, body: Html): Html {
                                     type="button"
                                     class="icon-btn"
                                     data-variant="ghost"
-                                    aria-label="关闭快捷键说明"
+                                    aria-label="关闭"
                                   >
                                     ×
                                   </button>
@@ -212,25 +212,25 @@ export function layout(options: LayoutOptions, body: Html): Html {
                               </div>
                               <div class="shortcut-sections">
                                 <div class="shortcut-group">
-                                  <h3 class="shortcut-group__title">队列导航</h3>
+                                  <h3 class="shortcut-group__title">条目导航</h3>
                                   <dl class="shortcut-list">
                                     <dt><kbd class="kbd">/</kbd></dt>
                                     <dd>聚焦搜索框</dd>
                                     <dt><kbd class="kbd">J</kbd><kbd class="kbd">K</kbd></dt>
-                                    <dd>在队列中上下移动，按 <kbd class="kbd">Enter</kbd> 切换</dd>
+                                    <dd>上下移动条目，按 <kbd class="kbd">Enter</kbd> 打开</dd>
                                     <dt><kbd class="kbd">P</kbd><kbd class="kbd">N</kbd></dt>
-                                    <dd>直接切换上一条 / 下一条</dd>
+                                    <dd>切换上一条 / 下一条</dd>
                                   </dl>
                                 </div>
                                 <div class="shortcut-group">
-                                  <h3 class="shortcut-group__title">签审定稿</h3>
+                                  <h3 class="shortcut-group__title">澄清与操作</h3>
                                   <dl class="shortcut-list">
                                     <dt><kbd class="kbd">C</kbd></dt>
-                                    <dd>展开并聚焦澄清或评论框</dd>
+                                    <dd>聚焦澄清或评论框</dd>
                                     <dt><kbd class="kbd" data-mod-enter>⌘↵</kbd></dt>
-                                    <dd>提交澄清并进入下一条（Win/Linux 为 Ctrl+Enter）</dd>
+                                    <dd>提交并进入下一条（Win/Linux 为 Ctrl+Enter）</dd>
                                     <dt><kbd class="kbd">?</kbd></dt>
-                                    <dd>打开此快捷键说明</dd>
+                                    <dd>显示快捷键</dd>
                                   </dl>
                                 </div>
                               </div>
