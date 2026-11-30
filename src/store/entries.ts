@@ -12,7 +12,7 @@ export type ResolutionAction = "applied" | "reopened";
 
 export const RESOLUTION_LABELS: Record<ResolutionAction, string> = {
   applied: "已落地",
-  reopened: "重新打开",
+  reopened: "取消已落地",
 };
 
 export interface Resolution {

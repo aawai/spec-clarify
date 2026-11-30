@@ -252,7 +252,7 @@ export function renderDiffHtml(oldSource: string | undefined, newSource: string)
   const lines = diffLines(oldSource, newSource);
   const hasChange = lines.some((line) => line.type !== "equal");
   if (!hasChange) {
-    return `<p class="muted">与基准版本无变更。</p>`;
+    return `<p class="muted">与基准版本无变更</p>`;
   }
 
   // Pair adjacent del + add blocks for inline highlights.

@@ -208,9 +208,9 @@ export function createMcpServer(ctx: McpContext, options: CreateMcpServerOptions
     server.registerTool(
       "resolve_items",
       {
-        title: "标记审核条目澄清已落地或重新打开",
+        title: "标记审核条目澄清已落地或取消已落地",
         description:
-          "将条目最新澄清标记为已落地（applied）或重新打开（reopened）。建议传入 latestClarification.id 作为 clarificationId 以防并发覆盖。",
+          "将条目最新澄清标记为已落地（applied）或取消已落地（reopened）。建议传入 latestClarification.id 作为 clarificationId 以防并发覆盖。",
         inputSchema: {
           items: z
             .array(
@@ -233,7 +233,7 @@ export function createMcpServer(ctx: McpContext, options: CreateMcpServerOptions
           action: z
             .enum(["applied", "reopened"])
             .optional()
-            .describe("操作类型：applied（已落地，默认）或 reopened（重新打开）"),
+            .describe("操作类型：applied（已落地，默认）或 reopened（取消已落地）"),
           actor: z.string().max(100).optional().describe("处理方标识，默认 ai"),
           note: z.string().max(1000).optional().describe("默认落地说明（单条未指定时使用）"),
         },

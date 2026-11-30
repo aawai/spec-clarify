@@ -130,7 +130,7 @@ const STATUS_DESCRIPTIONS: Record<ListStatus, string> = {
   pending: "未澄清、需复核及待回复条目",
   all: "按文档顺序展示全部条目",
   open: "尚未澄清",
-  stale: "澄清后条目内容已变更，须复核",
+  stale: "澄清后条目内容已变更，需复核",
   awaiting: "有待回复的新评论",
   clarified: "已按当前内容澄清",
 };
@@ -138,23 +138,45 @@ const Body = z.string().trim().min(1, "内容不能为空").max(5000, "内容不
 /** `base` (the latest clarification the author saw) is required for clarifications only. */
 const EntryForm = z.object({
   body: Body,
-  digest: z.string().min(1),
-  base: z.optional(z.coerce.number().int().min(0)),
+  digest: z
+    .string({ error: "缺少条目版本摘要，请刷新后重试" })
+    .min(1, "缺少条目版本摘要，请刷新后重试"),
+  base: z.optional(
+    z.coerce
+      .number({ error: "基准澄清版本无效，请刷新后重试" })
+      .int("基准澄清版本无效，请刷新后重试")
+      .min(0, "基准澄清版本无效，请刷新后重试"),
+  ),
   /** `next`: after a clarification, continue with the next item in the current filter. */
-  after: z.literal("next").optional(),
-  anchorPath: z.string().trim().min(1).max(500).optional(),
-  anchorLine: z.coerce.number().int().min(1).optional(),
+  after: z.literal("next", { error: "提交参数无效，请刷新后重试" }).optional(),
+  anchorPath: z
+    .string({ error: "行内评论路径无效" })
+    .trim()
+    .min(1, "行内评论路径无效")
+    .max(500, "行内评论路径过长")
+    .optional(),
+  anchorLine: z.coerce
+    .number({ error: "行内评论行号无效" })
+    .int("行内评论行号无效")
+    .min(1, "行内评论行号无效")
+    .optional(),
 });
 const ResolutionForm = z.object({
-  clarificationId: z.coerce.number().int().min(1),
-  action: z.enum(["applied", "reopened"]),
+  clarificationId: z.coerce
+    .number({ error: "澄清版本无效，请刷新后重试" })
+    .int("澄清版本无效，请刷新后重试")
+    .min(1, "澄清版本无效，请刷新后重试"),
+  action: z.enum(["applied", "reopened"], { error: "操作类型无效" }),
   note: z.string().trim().max(1000, "说明不得超过 1000 字").optional(),
 });
 const LoginForm = z.object({ username: z.string().trim().min(1), password: z.string().min(1) });
 const PasswordForm = z
   .object({
     current: z.string().min(1, "请输入当前密码"),
-    password: z.string().min(MIN_PASSWORD_LENGTH, `新密码至少 ${MIN_PASSWORD_LENGTH} 位`).max(200),
+    password: z
+      .string()
+      .min(MIN_PASSWORD_LENGTH, `新密码至少 ${MIN_PASSWORD_LENGTH} 位`)
+      .max(200, "新密码不得超过 200 位"),
     confirm: z.string(),
   })
   .refine((form) => form.password === form.confirm, "两次输入的新密码不一致");
@@ -341,7 +363,6 @@ export function createApp(options: AppOptions) {
     excerpts: Excerpt[];
     workspace: Workspace;
     item: ReviewItem;
-    user: User;
     commentAction: string;
     commentsByAnchor: Map<string, Array<{ entry: Entry; parsed: AnchoredComment }>>;
     renderCommentBody: (body: string) => Html;
@@ -354,7 +375,6 @@ export function createApp(options: AppOptions) {
     excerpts,
     workspace,
     item,
-    user,
     commentAction,
     commentsByAnchor,
     renderCommentBody,
@@ -378,14 +398,6 @@ export function createApp(options: AppOptions) {
           <span>
             第 <span class="mono" data-inline-line-label>${lineNumber || ""}</span> 行评论
           </span>
-          <button
-            type="button"
-            class="field-action"
-            data-inline-comment-cancel
-            aria-label="取消行内评论"
-          >
-            取消
-          </button>
         </div>
         <form
           method="post"
@@ -407,14 +419,14 @@ export function createApp(options: AppOptions) {
                 maxlength="5000"
                 data-draft-key="${isTemplate ? "" : `comment:${item.id}:${path}:${lineNumber}`}"
                 data-server-value="${!isTemplate && value ? "1" : "0"}"
-                placeholder="输入行内评论（支持 Markdown 与 文件:行号）"
+                placeholder="输入行内评论"
               >
 ${value}</textarea>
             </ui-textarea>
             <ui-field-error></ui-field-error>
           </ui-field>
           <div class="form-actions">
-            <span class="field-hint">${user.displayName} · 按 <code>⌘/Ctrl+Enter</code> 提交</span>
+            <span class="field-hint">支持 Markdown 与 <code>文件:行号</code></span>
             <div class="form-actions__right">
               <ui-button>
                 <button
@@ -437,7 +449,7 @@ ${value}</textarea>
     return html`<section class="detail-section detail-block--sources" id="sources">
       <div class="section-head">
         <h2 class="section-title">原文对照</h2>
-        <span class="section-head__hint muted">点击行首 + 添加行内评论</span>
+        <span class="section-head__hint muted">悬停行首点击 + 添加行内评论</span>
       </div>
       <div class="excerpts">
         ${excerpts.map((excerpt) => {
@@ -663,6 +675,7 @@ ${value}</textarea>
     title: string,
     text: string,
     back?: { href: string; label: string },
+    detail?: string,
   ) =>
     c.html(
       page(
@@ -671,7 +684,7 @@ ${value}</textarea>
         undefined,
         html`<div class="page-sheet">
           <div class="sheet-head"><h1>${title}</h1></div>
-          ${emptyState(text, back)}
+          ${emptyState(text, back, detail)}
         </div>`,
       ),
       status,
@@ -730,11 +743,13 @@ ${value}</textarea>
         c,
         503,
         "文档加载失败",
-        `${error.message}。请修复文档后刷新页面；恢复前全站暂停访问与提交。`,
+        error.message,
+        undefined,
+        "请修复文档后刷新页面；恢复前全站暂停访问与提交。",
       );
     }
     console.error(error);
-    return c.text("服务内部错误，请稍后重试或联系管理员。", 500);
+    return c.text("服务内部错误，请稍后重试或联系管理员", 500);
   });
 
   for (const sheet of STYLESHEETS) {
@@ -767,7 +782,6 @@ ${value}</textarea>
             <div class="login-head">
               <h1>登录</h1>
             </div>
-            <p class="login-subtitle muted">请输入账号与密码登录。</p>
             ${error ? alert("danger", error) : ""}
             <input type="hidden" name="next" value="${next}" />
             <ui-field name="username">
@@ -790,7 +804,7 @@ ${value}</textarea>
             <ui-button>
               <button type="submit" data-variant="solid" class="btn--full">登录</button>
             </ui-button>
-            <p class="field-hint login-foot">账号由管理员分配，遗忘密码请联系管理员重置。</p>
+            <p class="field-hint login-foot">忘记密码请联系管理员</p>
           </form>
         </div>`,
         { hideHeader: true },
@@ -804,13 +818,13 @@ ${value}</textarea>
     const submitted = await c.req.parseBody();
     const next = safeNext(text(submitted, "next"));
     const parsed = LoginForm.safeParse(submitted);
-    if (!parsed.success) return loginPage(c, next, "请输入用户名和密码。");
+    if (!parsed.success) return loginPage(c, next, "请输入用户名和密码");
     const { username, password } = parsed.data;
     const key = username.toLowerCase();
     const now = Date.now();
     const failures = loginFailures.get(key);
     if (failures && failures.lockedUntil > now) {
-      return loginPage(c, next, "登录失败次数过多，账号已锁定 15 分钟，请稍后重试。", username);
+      return loginPage(c, next, "登录失败次数过多，账号已锁定 15 分钟，请稍后重试", username);
     }
     const user = await users.byUsername(username);
     const valid = await verifyPassword(password, user?.passwordHash ?? (await dummyHash));
@@ -820,7 +834,7 @@ ${value}</textarea>
         count: count >= MAX_LOGIN_FAILURES ? 0 : count,
         lockedUntil: count >= MAX_LOGIN_FAILURES ? now + LOGIN_LOCK_MS : 0,
       });
-      return loginPage(c, next, "用户名或密码错误，或账号已停用。", username);
+      return loginPage(c, next, "用户名、密码错误，或账号已停用", username);
     }
     loginFailures.delete(key);
     const token = newSessionToken();
@@ -907,12 +921,10 @@ ${value}</textarea>
         html`<div class="page-sheet page-sheet--narrow">
           <div class="sheet-head">
             <h1>账号</h1>
-            <p class="muted">基本信息与安全设置。</p>
           </div>
           <section class="settings-section">
             <div class="settings-section__info">
               <h2 class="section-title">基本信息</h2>
-              <p class="muted">当前登录账号与角色权限。</p>
             </div>
             <div class="settings-section__content">
               <dl class="profile">
@@ -967,7 +979,7 @@ ${value}</textarea>
                       <button type="button" aria-label="显示新密码"></button>
                     </ui-password-input-toggle>
                   </ui-password-input>
-                  <ui-field-description>不少于 ${MIN_PASSWORD_LENGTH} 位。</ui-field-description>
+                  <ui-field-description>至少 ${MIN_PASSWORD_LENGTH} 位</ui-field-description>
                   <ui-field-error></ui-field-error>
                 </ui-field>
                 <ui-field name="confirm">
@@ -1098,7 +1110,7 @@ ${value}</textarea>
       selectedIndex = ordered.findIndex((candidate) => candidate.id === opts.selectedId);
       selectedItem = ordered[selectedIndex];
       if (!selectedItem) {
-        return message(c, 404, "条目不存在", `审核文档中无编号「${opts.selectedId ?? ""}」。`, {
+        return message(c, 404, "条目不存在", `审核文档中无编号「${opts.selectedId ?? ""}」`, {
           href: "/",
           label: "返回列表",
         });
@@ -1142,12 +1154,10 @@ ${value}</textarea>
           !group
             ? ""
             : filter.status === "pending"
-              ? html`<span class="${badgeClass}" title="${badgeTitle}"
+              ? html`<span class="${badgeClass}"
                   >${awaitingOnly ? html`<span class="group-nav__dot" aria-hidden="true"></span>` : ""}${pendingCount}</span
                 >`
-              : html`<span class="group-nav__count" title="已澄清 ${done}/${groupItems.length}"
-                  >${done}/${groupItems.length}</span
-                >`
+              : html`<span class="group-nav__count">${done}/${groupItems.length}</span>`
         }
       </a>`;
     };
@@ -1188,7 +1198,7 @@ ${value}</textarea>
             </ui-select-trigger>
             <ui-select-content>
               <ui-select-item value="${ALL_SEVERITY}">
-                全部
+                全部严重度
                 <ui-select-item-indicator></ui-select-item-indicator>
               </ui-select-item>
               ${severityOptions.map(
@@ -1340,18 +1350,7 @@ ${value}</textarea>
         })
       : {
           skipLink: "" as Html,
-          stageHtml: html`<div class="detail-empty">
-            ${
-              activeFilter
-                ? emptyState("无匹配条目", { href: "/", label: "清除筛选" })
-                : review.items.length
-                  ? emptyState("暂无待处理条目，全部条目均已澄清。", {
-                      href: "/?status=all",
-                      label: "查看全部",
-                    })
-                  : emptyState("审核文档中暂无条目")
-            }
-          </div>`,
+          stageHtml: html`<div class="detail-empty" aria-hidden="true"></div>`,
         };
 
     const triageHtml = html`${detail.skipLink}
@@ -1410,7 +1409,6 @@ ${value}</textarea>
                         placeholder="搜索编号或关键词（/）"
                         accesskey="q"
                         data-shortcut-target="search"
-                        title="搜索编号或关键词（快捷键 / 或 Q）"
                       />
                     </ui-input>
                     <ui-input-clear>
@@ -1533,7 +1531,6 @@ ${value}</textarea>
       target: ReviewItem | undefined,
       label: string,
       shortcut: string,
-      shortcutTitle: string,
       shortcutTarget: "prev" | "next",
     ) =>
       target
@@ -1543,7 +1540,6 @@ ${value}</textarea>
               href="${itemHref(target.id)}"
               accesskey="${shortcut}"
               data-shortcut-target="${shortcutTarget}"
-              title="${shortcutTitle}（快捷键 ${shortcut.toUpperCase()}）"
               >${label} <kbd class="kbd" aria-hidden="true">${shortcut.toUpperCase()}</kbd></a
             >
           </ui-button>`
@@ -1606,7 +1602,7 @@ ${value}</textarea>
           ${
             isCurrentClarification(entry)
               ? html`<p class="muted entry__deduped">
-                  当前生效澄清，详见「<a href="#current-clarification">当前澄清</a>」。
+                  当前生效澄清（见「<a href="#current-clarification">当前澄清</a>」）
                 </p>`
               : html`<div class="prose entry__body">${raw(entryMd.render(entry.body, env))}</div>`
           }
@@ -1669,16 +1665,12 @@ ${value}</textarea>
             clarification
               ? prefill && form?.kind !== "clarification"
                 ? html`<span class="field-hint"
-                    >已载入上一版正文 · <a href="${itemHref(item.id)}#clarify">重置</a></span
+                    >已载入上一版正文 · <a href="${itemHref(item.id)}#clarify">撤销</a></span
                   >`
                 : html`<span class="field__label-actions">
                     <span class="prefill-status field-hint" data-prefill-status hidden></span>
                     <ui-button>
-                      <a
-                        data-size="sm"
-                        href="${prefillHref}"
-                        data-prefill-trigger
-                        title="将上一版澄清正文载入输入框"
+                      <a data-size="sm" href="${prefillHref}" data-prefill-trigger
                         >载入上一版正文</a
                       >
                     </ui-button>
@@ -1708,12 +1700,7 @@ ${valueFor("clarification")}</textarea>
         </ui-textarea>
         <div class="field__foot">
           <ui-field-description>
-            ${
-              status === "stale"
-                ? "条目内容已变更，请对照「当前澄清」复核后提交。"
-                : `${user.displayName} · 记录只追加留存。`
-            }支持
-            Markdown 与 <code>文件:行号</code>，按 <code>⌘/Ctrl+Enter</code> 提交。
+            支持 Markdown 与 <code>文件:行号</code> · 记录只追加留存
           </ui-field-description>
           <span class="char-count" data-char-count-for="clarify-body" aria-live="off"></span>
         </div>
@@ -1730,9 +1717,8 @@ ${valueFor("clarification")}</textarea>
                   value="next"
                   data-variant="solid"
                   accesskey="s"
-                  title="${clarification ? "更新并进入下一条" : "提交并进入下一条"}（⌘/Ctrl+Enter）"
                 >
-                  ${clarification ? "更新并下一条" : "提交并下一条"}
+                  ${clarification ? "更新并继续" : "提交并继续"}
                   <kbd class="kbd" data-mod-enter aria-hidden="true">⌘↵</kbd>
                 </button>
               </ui-button>
@@ -1772,9 +1758,11 @@ ${valueFor("clarification")}</textarea>
             <h2 class="section-title">提交澄清</h2>
             ${clarifyFormInner}
           </section>`
-      : html`<section class="decision-composer detail-block--clarify">
-          <p class="readonly-note">当前角色仅支持评论，澄清须由产品或管理员提交。</p>
-        </section>`;
+      : clarification
+        ? ""
+        : html`<section class="decision-composer detail-block--clarify">
+            <p class="readonly-note">待产品或管理员澄清</p>
+          </section>`;
 
     const skipLink =
       canClarify(user.role) && clarifyOpen
@@ -1788,9 +1776,7 @@ ${valueFor("clarification")}</textarea>
           <a class="detail-back-link" href="/${search}">← 返回列表</a>
           <nav class="breadcrumbs" aria-label="面包屑导航">
             <span class="breadcrumbs__item"
-              ><a class="breadcrumbs__link" href="/${search}"
-                >${hasActiveFilter(filter, user) ? "澄清条目（筛选结果）" : filter.status === "all" && defaultStatus(user) !== "all" ? "澄清条目（全部）" : "澄清条目"}</a
-              ></span
+              ><a class="breadcrumbs__link" href="/${search}">澄清条目</a></span
             >
             <span class="breadcrumbs__separator" aria-hidden="true">/</span>
             <span class="breadcrumbs__item"
@@ -1805,11 +1791,11 @@ ${valueFor("clarification")}</textarea>
           </nav>
         </div>
         <nav class="pager" aria-label="翻页">
-          ${pagerButton(previous, "‹ 上一条", "p", "上一条", "prev")}
+          ${pagerButton(previous, "‹ 上一条", "p", "prev")}
           <span class="pager__position">
-            ${position >= 0 ? `${position + 1} / ${matching.length}` : `不在当前筛选范围内（共 ${matching.length} 条）`}
+            ${position >= 0 ? `${position + 1} / ${matching.length}` : `不在筛选内（共 ${matching.length} 条）`}
           </span>
-          ${pagerButton(next, "下一条 ›", "n", "下一条", "next")}
+          ${pagerButton(next, "下一条 ›", "n", "next")}
         </nav>
       </div>
       <div class="detail-body">
@@ -1857,15 +1843,15 @@ ${valueFor("clarification")}</textarea>
               status === "stale"
                 ? alert(
                     "danger",
-                    "条目内容已变更，须复核",
+                    "条目内容已变更，需复核",
                     canClarify(user.role)
                       ? clarification
                         ? html`审核文档已更新，请核对最新内容后重新提交澄清（可「<a
                               href="${prefillHref}"
                               >载入上一版正文</a
-                            >」对照修订）。`
-                        : "审核文档已更新，请核对最新内容后重新提交澄清。"
-                      : "审核文档已更新，当前澄清基于历史版本，待产品或管理员复核确认。",
+                            >」对照修订）`
+                        : "审核文档已更新，请核对最新内容后重新提交澄清"
+                      : "审核文档已更新，当前澄清基于历史版本，待产品或管理员复核确认",
                   )
                 : ""
             }
@@ -1875,13 +1861,15 @@ ${valueFor("clarification")}</textarea>
                     <div class="alert__content">
                       ${
                         receipt.previous === item.id
-                          ? html`澄清已保存，当前筛选范围已无后续条目（<a
+                          ? html`澄清已保存，当前筛选已无后续条目 ·
+                              <a
                                 href="/items/${encodeURIComponent(receipt.previous)}${search}#entry-${receipt.entryId}"
-                                >查看提交记录</a
-                              >）。`
-                          : html`澄清已保存，已跳转至下一条。<a
+                                >查看记录</a
+                              >`
+                          : html`澄清已保存，已跳转下一条 ·
+                              <a
                                 href="/items/${encodeURIComponent(receipt.previous)}${search}#entry-${receipt.entryId}"
-                                >查看上一条记录</a
+                                >查看上一条</a
                               >`
                       }
                     </div>
@@ -1931,7 +1919,6 @@ ${valueFor("clarification")}</textarea>
                     excerpts,
                     workspace,
                     item,
-                    user,
                     commentAction: action("comments"),
                     commentsByAnchor,
                     renderCommentBody: (body) => raw(entryMd.render(body, env)),
@@ -1996,16 +1983,14 @@ ${valueFor("clarification")}</textarea>
                         maxlength="5000"
                         data-draft-key="comment:${item.id}"
                         data-server-value="${form?.kind === "comment" && !anchorMatchesExcerpt ? "1" : "0"}"
-                        placeholder="输入评论或追问（不改变澄清状态，回复前将标为「待回复」）"
+                        placeholder="输入评论或追问（提交后标记「待回复」）"
                       >
 ${valueFor("comment")}</textarea>
                     </ui-textarea>
                     <ui-field-error></ui-field-error>
                   </ui-field>
                   <div class="form-actions">
-                    <span class="field-hint">
-                      ${user.displayName} · 支持 Markdown 与 <code>文件:行号</code>
-                    </span>
+                    <span class="field-hint">支持 Markdown 与 <code>文件:行号</code></span>
                     <div class="form-actions__right">
                       <span
                         class="char-count"
@@ -2163,7 +2148,7 @@ ${valueFor("comment")}</textarea>
     const id = c.req.param("id") ?? "";
     const { user } = session(c);
     if (kind === "clarification" && !canClarify(user.role)) {
-      return message(c, 403, "无操作权限", "仅产品或管理员可提交澄清，当前角色仅支持评论。", {
+      return message(c, 403, "无操作权限", "仅产品或管理员可提交澄清，当前角色仅可发表评论", {
         href: `/items/${encodeURIComponent(id)}`,
         label: "返回条目",
       });
@@ -2193,7 +2178,7 @@ ${valueFor("comment")}</textarea>
       return fail(parsed.error.issues.map((issue) => issue.message).join("；"), 422);
     const form = parsed.data;
     if (kind === "clarification" && form.base === undefined)
-      return fail("缺少基准澄清版本，请刷新后重试。", 422);
+      return fail("缺少基准澄清版本，请刷新后重试", 422);
 
     const filter = parseFilter(c);
     const workspace = await loadWorkspace(config);
@@ -2204,17 +2189,17 @@ ${valueFor("comment")}</textarea>
     const item = items[index];
     if (!item) return renderItem(c, id);
     if (kind === "clarification" && form.digest !== item.digest) {
-      return fail("条目内容已变更，请核对最新描述后重新提交（草稿已保留）。", 409);
+      return fail("条目内容已变更，请核对最新描述后重新提交（草稿已保留）", 409);
     }
 
     let entryBody = form.body;
     if (kind === "comment" && (form.anchorPath !== undefined || form.anchorLine !== undefined)) {
       if (!form.anchorPath || !form.anchorLine) {
-        return fail("行内评论缺少有效的文档路径或行号，请刷新后重试。", 422);
+        return fail("行内评论缺少有效的文档路径或行号，请刷新后重试", 422);
       }
       const targetDoc = workspace.resolve(form.anchorPath);
       if (!targetDoc || form.anchorLine > targetDoc.lineCount) {
-        return fail("所选行号无效或超出文档范围，请刷新后重试。", 422);
+        return fail("所选行号无效或超出文档范围，请刷新后重试", 422);
       }
       entryBody = formatAnchoredComment(form.anchorPath, form.anchorLine, form.body);
     }
@@ -2230,7 +2215,7 @@ ${valueFor("comment")}</textarea>
     if (!result.ok) {
       const { latest } = result;
       return fail(
-        `${latest.author.displayName}（${ROLE_LABELS[latest.author.role]}）已于 ${formatTime(latest.createdAt)} 更新澄清，请参考下方最新内容后确认提交（草稿已保留）。`,
+        `${latest.author.displayName}（${ROLE_LABELS[latest.author.role]}）已于 ${formatTime(latest.createdAt)} 更新澄清，请参考下方最新内容后确认提交（草稿已保留）`,
         409,
         latest,
       );
@@ -2268,7 +2253,7 @@ ${valueFor("comment")}</textarea>
       renderItem(c, id, { kind: "resolution", error, body: note, conflictLatest }, httpStatus);
     const parsed = ResolutionForm.safeParse(rawBody);
     if (!parsed.success) {
-      return fail(parsed.error.issues[0]?.message ?? "输入无效，请检查后重试。", 422);
+      return fail(parsed.error.issues[0]?.message ?? "输入无效，请检查后重试", 422);
     }
     const reviewItems = (await loadWorkspace(config)).review.items;
     const item = reviewItems.find((candidate) => candidate.id === id);
@@ -2282,11 +2267,11 @@ ${valueFor("comment")}</textarea>
     });
     if (!outcome.ok) {
       if (outcome.reason === "no_clarification") {
-        return fail("条目尚未澄清，无法标记落地。", 409);
+        return fail("条目尚未澄清，无法标记落地", 409);
       }
       const { latest } = outcome;
       return fail(
-        `${latest.author.displayName}（${ROLE_LABELS[latest.author.role]}）已于 ${formatTime(latest.createdAt)} 更新澄清，请核对最新内容后再操作。`,
+        `${latest.author.displayName}（${ROLE_LABELS[latest.author.role]}）已于 ${formatTime(latest.createdAt)} 更新澄清，请核对最新内容后再操作`,
         409,
         latest,
       );
@@ -2354,7 +2339,6 @@ ${valueFor("comment")}</textarea>
         html`<div class="page-sheet">
           <div class="sheet-head">
             <h1>项目文档</h1>
-            <p class="muted">源文档、审核文档与文件资源，支持行号定位与版本对比。</p>
           </div>
           ${
             sourceDocs.length > 0 && reviewDocs.length > 0
@@ -2485,7 +2469,7 @@ ${valueFor("comment")}</textarea>
     const reqPath = c.req.query("path") ?? "";
     const asset = workspace.assets.find((candidate) => candidate.path === reqPath);
     if (!asset) {
-      return message(c, 404, "资源不存在", "项目未配置该资源路径。", {
+      return message(c, 404, "资源不存在", "项目未配置该资源路径", {
         href: "/docs",
         label: "返回文档列表",
       });
@@ -2496,14 +2480,14 @@ ${valueFor("comment")}</textarea>
     try {
       [realRoot, realAbs] = await Promise.all([realpath(config.root), realpath(abs)]);
     } catch {
-      return message(c, 404, "资源不存在", "无法读取该资源文件。", {
+      return message(c, 404, "资源不存在", "无法读取该资源文件", {
         href: "/docs",
         label: "返回文档列表",
       });
     }
     const rel = relative(realRoot, realAbs);
     if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
-      return message(c, 404, "资源不存在", "项目未配置该资源路径。", {
+      return message(c, 404, "资源不存在", "项目未配置该资源路径", {
         href: "/docs",
         label: "返回文档列表",
       });
@@ -2540,13 +2524,13 @@ ${valueFor("comment")}</textarea>
       }
     }
     if (!doc)
-      return message(c, 404, "文档不存在", "项目未配置该文档路径。", {
+      return message(c, 404, "文档不存在", "项目未配置该文档路径", {
         href: "/docs",
         label: "返回文档列表",
       });
     const modeParam = c.req.query("mode");
     if (modeParam !== undefined && modeParam !== "rendered" && modeParam !== "diff") {
-      return message(c, 404, "视图参数无效", "不支持的文档视图模式。", {
+      return message(c, 404, "视图参数无效", "不支持的文档视图模式", {
         href: docHref(doc.path),
         label: "查看文档",
       });
@@ -2556,7 +2540,7 @@ ${valueFor("comment")}</textarea>
       ? config.revisions.find((rev) => rev.id === effectiveRevId)
       : undefined;
     if (effectiveRevId && !activeRevConfig) {
-      return message(c, 404, "修订版本不存在", `项目未配置修订版本「${effectiveRevId}」。`, {
+      return message(c, 404, "修订版本不存在", `项目未配置修订版本「${effectiveRevId}」`, {
         href: docHref(doc.path),
         label: "查看基线版本",
       });
@@ -2765,26 +2749,21 @@ ${valueFor("comment")}</textarea>
                               >-${activeRev.stats.removed}</span
                             >
                           </span>
-                          <span class="diff-summary__hint muted">左侧两栏为原版与新版行号</span>
                         </div>
                         ${raw(diffHtml)}`
-                    : html`<div class="doc-callout">
-                          ${
-                            highlight
-                              ? alert(
+                    : html`${
+                          highlight
+                            ? html`<div class="doc-callout">
+                                ${alert(
                                   "accent",
                                   `已定位至第 ${highlight.start}${highlight.end > highlight.start ? `–${highlight.end}` : ""} 行`,
                                   displaySource.split("\n").length > 30 || highlight.start > 20
-                                    ? html`高亮行为引用位置，<a href="#hl">跳转至高亮行</a
-                                        >；左侧为源文档行号。`
-                                    : "高亮行为引用位置，左侧为源文档行号。",
-                                )
-                              : html`<p class="doc-meta-hint muted">
-                                  左侧为源文档行号，对应审核文档中的
-                                  <code>文件:行号</code> 引用。
-                                </p>`
-                          }
-                        </div>
+                                    ? html`<a href="#hl">跳转至高亮行</a>`
+                                    : undefined,
+                                )}
+                              </div>`
+                            : ""
+                        }
                         <article class="prose doc">${raw(renderedDocHtml)}</article>`
                 }
               </div>

@@ -192,13 +192,13 @@ test("ack and reopen commands update resolution state, enforce --clarification, 
       [...TSX_ARGS, "reopen", "L1", "--by", "dev", "--note", "待补充测试"],
       { cwd: dir },
     );
-    assert.match(reopened.stdout, /L1 已重新打开/);
+    assert.match(reopened.stdout, /L1 已取消已落地/);
 
     const exportedReopened = await execFileAsync(process.execPath, [...TSX_ARGS, "export"], {
       cwd: dir,
     });
     assert.doesNotMatch(exportedReopened.stdout, /已澄清（已落地）/);
-    assert.match(exportedReopened.stdout, /dev 重新打开（针对澄清 #\d+）：待补充测试/);
+    assert.match(exportedReopened.stdout, /dev 取消已落地（针对澄清 #\d+）：待补充测试/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
