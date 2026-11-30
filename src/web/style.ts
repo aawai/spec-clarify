@@ -446,14 +446,6 @@ ui-progress-indicator {
   margin-bottom: 16px;
 }
 
-.dialog-foot {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 18px;
-  padding-top: 12px;
-  border-top: 1px solid var(--rule);
-}
-
 .shortcut-sections {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2676,11 +2668,6 @@ a.doc-row:hover {
   color: var(--ink-2);
 }
 
-.doc-meta-hint {
-  margin: 0;
-  font-size: 12.5px;
-}
-
 /* Document line numbers & highlight (preserve list-item geometry) */
 .doc {
   position: relative;
@@ -2807,11 +2794,6 @@ a.doc-row:hover {
   color: var(--dot-danger);
 }
 
-.diff-summary__hint {
-  margin-left: auto;
-  font-size: 12px;
-}
-
 .diff {
   border: 1px solid var(--rule);
   border-radius: var(--ui-radius);
@@ -2918,11 +2900,6 @@ a.doc-row:hover {
   font-size: 1.375rem;
   font-weight: 650;
   letter-spacing: -0.02em;
-}
-
-.login-subtitle {
-  margin: -8px 0 2px;
-  font-size: 13px;
 }
 
 .login-foot {

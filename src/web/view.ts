@@ -49,7 +49,7 @@ export function progressBar(done: number, total: number, label?: string, awaitin
   const readyDone = done - awaitingCount;
   const readyPercent = total ? Math.round((readyDone / total) * 100) : 0;
   const outputText =
-    awaitingCount > 0 ? `${done}/${total}（含 ${awaitingCount} 待回复）` : `${done}/${total}`;
+    awaitingCount > 0 ? `${done}/${total} · ${awaitingCount} 待回复` : `${done}/${total}`;
   const legendTitle =
     awaitingCount > 0
       ? `已澄清 ${done}/${total}（${totalPercent}%），其中 ${awaitingCount} 条待回复`
@@ -89,9 +89,14 @@ export function alert(
   </div>`;
 }
 
-export function emptyState(message: string, action?: { href: string; label: string }): Html {
+export function emptyState(
+  message: string,
+  action?: { href: string; label: string },
+  detail?: string,
+): Html {
   return html`<div class="empty-state">
     <p>${message}</p>
+    ${detail ? html`<p class="muted">${detail}</p>` : ""}
     ${action ? html`<ui-button><a href="${action.href}">${action.label}</a></ui-button>` : ""}
   </div>`;
 }
@@ -170,7 +175,6 @@ export function layout(options: LayoutOptions, body: Html): Html {
                                 data-variant="ghost"
                                 data-size="sm"
                                 href="/export.md"
-                                title="导出全项目澄清记录（Markdown，不受筛选条件影响）"
                                 >导出</a
                               >
                             </ui-tooltip-trigger>
@@ -195,9 +199,6 @@ export function layout(options: LayoutOptions, body: Html): Html {
                               <div class="dialog-head">
                                 <div>
                                   <ui-dialog-title>快捷键</ui-dialog-title>
-                                  <ui-dialog-description
-                                    >非输入状态下按键触发。</ui-dialog-description
-                                  >
                                 </div>
                                 <ui-dialog-close>
                                   <button
@@ -228,18 +229,11 @@ export function layout(options: LayoutOptions, body: Html): Html {
                                     <dt><kbd class="kbd">C</kbd></dt>
                                     <dd>聚焦澄清或评论框</dd>
                                     <dt><kbd class="kbd" data-mod-enter>⌘↵</kbd></dt>
-                                    <dd>提交并进入下一条（Win/Linux 为 Ctrl+Enter）</dd>
+                                    <dd>提交当前输入框（澄清且有下一条时自动跳转）</dd>
                                     <dt><kbd class="kbd">?</kbd></dt>
                                     <dd>显示快捷键</dd>
                                   </dl>
                                 </div>
-                              </div>
-                              <div class="dialog-foot">
-                                <ui-dialog-close>
-                                  <button type="button" data-variant="solid" data-size="sm">
-                                    关闭
-                                  </button>
-                                </ui-dialog-close>
                               </div>
                             </ui-dialog-content>
                           </ui-dialog>

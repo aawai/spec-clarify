@@ -197,7 +197,7 @@ test("clarifying while browsing 未澄清 keeps the filter and pages on to the n
       await app.request(location.replace(/#.*$/, ""), { headers: { Cookie: pm } })
     ).text();
     assert.match(after, /href="\/items\/A2\?status=open"/);
-    assert.match(after, /不在当前筛选范围内/);
+    assert.match(after, /不在筛选内/);
   });
 });
 
@@ -343,9 +343,9 @@ test("提交并下一条 records the clarification and moves on to the next item
     const endLocation = atEnd.headers.get("Location") ?? "";
     assert.match(endLocation, /^\/items\/A3\?status=open&receipt=/);
     const endPage = await (await app.request(endLocation, { headers: { Cookie: pm } })).text();
-    assert.match(endPage, /当前筛选范围已无后续条目/);
-    assert.match(endPage, /查看提交记录/);
-    assert.doesNotMatch(endPage, /查看上一条记录/);
+    assert.match(endPage, /当前筛选已无后续条目/);
+    assert.match(endPage, /查看记录/);
+    assert.doesNotMatch(endPage, /查看上一条/);
   });
 });
 
@@ -562,14 +562,14 @@ test("default view omits filter-reset chrome, empty pending queue links to all, 
     const defaultDetail = await (
       await app.request("/items/A1?status=pending", { headers: { Cookie: pm } })
     ).text();
-    assert.doesNotMatch(defaultDetail, /澄清条目（筛选结果）/);
+    assert.match(defaultDetail, /class="breadcrumbs__link"[^>]*>澄清条目<\/a>/);
 
     const allList = await (await app.request("/?status=all", { headers: { Cookie: pm } })).text();
     assert.doesNotMatch(allList, /清除筛选/);
     const allDetail = await (
       await app.request("/items/A1?status=all", { headers: { Cookie: pm } })
     ).text();
-    assert.match(allDetail, /澄清条目（全部）/);
+    assert.match(allDetail, /class="breadcrumbs__link"[^>]*>澄清条目<\/a>/);
 
     const filteredList = await (
       await app.request("/?status=open", { headers: { Cookie: pm } })
@@ -578,7 +578,7 @@ test("default view omits filter-reset chrome, empty pending queue links to all, 
     const filteredDetail = await (
       await app.request("/items/A1?status=open", { headers: { Cookie: pm } })
     ).text();
-    assert.match(filteredDetail, /澄清条目（筛选结果）/);
+    assert.match(filteredDetail, /class="breadcrumbs__link"[^>]*>澄清条目<\/a>/);
     // One clarification without comments keeps 处理记录 collapsed; adding a comment opens it.
     const a1 = await formValues(app, pm, "A1");
     await post(app, pm, "/items/A1/clarifications", {
@@ -663,14 +663,17 @@ test("list keeps stable columns across status tabs, shows pending context, and p
     assert.match(page1, /class="detail-sheet" data-item-id="B001"/);
     assert.match(
       page1,
-      /group-nav__badge"[^>]*title="待处理 125 · 已澄清 0\/125"[^>]*>\s*125<\/span\s*>/,
+      /class="group-nav__link"[^>]*title="[^"]*待处理 125 · 已澄清 0\/125"[^>]*>[\s\S]*?class="group-nav__badge"[^>]*>\s*125<\/span\s*>/,
     );
     assert.match(page1, /第 1–50 条，共 125 条/);
     assert.match(page1, /href="\/items\/B001\?status=pending"/);
     assert.doesNotMatch(page1, /href="\/items\/B051\?status=pending"/);
     assert.match(page1, /accesskey="q"/);
     assert.match(page1, /accesskey="n"/);
-    assert.match(page1, /href="\/export\.md"\s+title="[^"]*不受筛选条件影响/);
+    assert.match(
+      page1,
+      /href="\/export\.md"[\s\S]*?<ui-tooltip-content[^>]*>[^<]*不受筛选条件影响/,
+    );
 
     // Switching to page 2 carries page=2 to detail links and breadcrumb return links
     const page2 = await (
@@ -744,7 +747,7 @@ test("detail scaffolding supports permanent initial panel, prefill=1, 409 latest
     assert.match(clarified, /class="entry__meta"[\s\S]*?tag--role"[^>]*>\s*产品\s*<\/span\s*>/);
     assert.match(
       clarified,
-      /当前生效澄清，详见「<a\s+href="#current-clarification"\s*>当前澄清<\/a\s*>」/,
+      /当前生效澄清（见「<a\s+href="#current-clarification"\s*>当前澄清<\/a\s*>」）/,
     );
     assert.match(
       clarified,
@@ -786,12 +789,15 @@ test("detail scaffolding supports permanent initial panel, prefill=1, 409 latest
     assert.match(withComment, /class="mobile-jump"[\s\S]*href="#clarify"[^>]*>更新澄清/);
     assert.match(
       withComment,
-      /当前生效澄清，详见「<a\s+href="#current-clarification"\s*>当前澄清<\/a\s*>」/,
+      /当前生效澄清（见「<a\s+href="#current-clarification"\s*>当前澄清<\/a\s*>」）/,
     );
 
     const listAwaiting = await (await app.request("/", { headers: { Cookie: pm } })).text();
     assert.match(listAwaiting, /progress-bar__awaiting/);
-    assert.match(listAwaiting, /group-nav__badge"[^>]*title="待处理 3[^"]*"[^>]*>\s*3<\/span\s*>/);
+    assert.match(
+      listAwaiting,
+      /class="group-nav__link"[^>]*title="[^"]*待处理 3[^"]*"[^>]*>[\s\S]*?class="group-nav__badge"[^>]*>\s*3<\/span\s*>/,
+    );
 
     // Once all items in the group are clarified and only an awaiting-reply item remains, show accent badge
     for (const id of ["A2", "A3"]) {
@@ -805,7 +811,7 @@ test("detail scaffolding supports permanent initial panel, prefill=1, 409 latest
     const listOnlyAwaiting = await (await app.request("/", { headers: { Cookie: pm } })).text();
     assert.match(
       listOnlyAwaiting,
-      /group-nav__badge--accent"[^>]*title="待回复 1[^"]*"[^>]*>[\s\S]*?1<\/span\s*>/,
+      /class="group-nav__link"[^>]*title="[^"]*待回复 1[^"]*"[^>]*>[\s\S]*?group-nav__badge--accent"[^>]*>[\s\S]*?1<\/span\s*>/,
     );
   });
 });
@@ -1190,4 +1196,48 @@ test("dev reload SSE endpoint is disabled by default and authenticated + uncompr
     },
     { devReload: true },
   );
+});
+
+test("copy regressions: password max-length Chinese error, 503 multiline guidance, and engineer readonly note", async () => {
+  await withSite(async ({ app, writeReview }) => {
+    const pm = await signIn(app, "pm");
+    const dev = await signIn(app, "dev");
+
+    // Password exceeding 200 chars returns Chinese validation message instead of Zod English default
+    const tooLong = "a".repeat(201);
+    const pwRes = await post(app, pm, "/account/password", {
+      current: "password-1",
+      password: tooLong,
+      confirm: tooLong,
+    });
+    assert.equal(pwRes.status, 422);
+    const pwHtml = await pwRes.text();
+    assert.match(pwHtml, /新密码不得超过 200 位/);
+    assert.doesNotMatch(pwHtml, /Too big|expected string/);
+
+    // Engineer sees readonly note only on unclarified items; once clarified, the redundant note disappears
+    const devOpen = await (await app.request("/items/A1", { headers: { Cookie: dev } })).text();
+    assert.match(devOpen, /待产品或管理员澄清/);
+    const a1 = await formValues(app, pm, "A1");
+    await post(app, pm, "/items/A1/clarifications", {
+      body: "锁定 15 分钟",
+      digest: a1.digest,
+      base: "0",
+    });
+    const devClarified = await (
+      await app.request("/items/A1", { headers: { Cookie: dev } })
+    ).text();
+    assert.doesNotMatch(devClarified, /待产品或管理员澄清/);
+    assert.doesNotMatch(devClarified, /readonly-note/);
+
+    // 503 SourceError separates technical message and Chinese guidance into distinct paragraphs
+    await writeReview("# 审核\n\n## 登录\n\n### A1 一\n\n### A1 二\n");
+    const broken = await app.request("/", { headers: { Cookie: pm } });
+    assert.equal(broken.status, 503);
+    const brokenHtml = await broken.text();
+    assert.match(
+      brokenHtml,
+      /<p>[^<]*Duplicate item ID[^<]*<\/p>\s*<p class="muted">请修复文档后刷新页面；恢复前全站暂停访问与提交。<\/p>/,
+    );
+  });
 });

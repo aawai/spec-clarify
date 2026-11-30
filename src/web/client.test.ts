@@ -290,7 +290,7 @@ test("item detail page is agent-ready and fills clarification and comment fields
   try {
     const components = assertAllLabeled();
     const labels = components.map((entry) => entry.label);
-    for (const expected of ["澄清内容", "提交并下一条", "评论内容", "发表评论"]) {
+    for (const expected of ["澄清内容", "提交并继续", "评论内容", "发表评论"]) {
       assert.ok(
         labels.includes(expected),
         `${expected} missing from snapshot: ${labels.join(", ")}`,

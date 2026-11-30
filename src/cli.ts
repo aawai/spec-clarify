@@ -176,7 +176,7 @@ async function main(argv: string[]) {
           });
           if (outcome.ok) {
             console.log(
-              `${itemId} 已${action === "applied" ? "标记为已落地" : "重新打开"}（澄清 #${outcome.resolution.clarificationId}）`,
+              `${itemId} 已${action === "applied" ? "标记为已落地" : "取消已落地"}（澄清 #${outcome.resolution.clarificationId}）`,
             );
           } else if (outcome.reason === "no_clarification") {
             hasFailure = true;
@@ -315,7 +315,7 @@ async function main(argv: string[]) {
                 user.username,
                 user.displayName,
                 ROLE_LABELS[user.role],
-                user.disabled ? "已停用" : "启用",
+                user.disabled ? "已停用" : "已启用",
               ].join("\t"),
             );
           }
