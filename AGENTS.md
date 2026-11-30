@@ -24,7 +24,7 @@
 
 - spec-clarify 是自托管的审核意见澄清站点：把一个项目的一份或多份 Markdown 审核文档拆成条目，产品方逐条澄清，工程方评论追问，记录只追加、可导出为 Markdown。界面为中文。
 - 运行形态：单个 Node.js 进程加一个 SQLite 文件，一个配置文件 / 数据库对应一个项目；页面服务端渲染，并加载本地打包的自托管 `@ui-sdk/web` 客户端模块做渐进增强（零外部 CDN 依赖）。
-- 分发方式：Apache-2.0 公开仓库，使用方以 git 依赖安装并固定到发布 tag 或具体提交（安装时由 `prepare` 构建 `dist/`）；未发布到 npm，版本以 GitHub Release（tag `v<package.json 版本>`）发布，当前为 `v0.1.9`。
+- 分发方式：Apache-2.0 公开仓库，使用方以 git 依赖安装并固定到发布 tag 或具体提交（安装时由 `prepare` 构建 `dist/`）；未发布到 npm，版本以 GitHub Release（tag `v<package.json 版本>`）发布，当前为 `v0.2.0`。
 - 技术栈：TypeScript、Hono（`@hono/node-server`）、Zod、markdown-it、`@libsql/client`（SQLite）、`@ui-sdk/core` + `@ui-sdk/web`（Web Components 与 `web.css`）、`@modelcontextprotocol/sdk`；Oxc 工具链使用 Oxlint、Oxfmt 和基于 Rolldown 的 tsdown，类型检查用 TypeScript `tsc`。
 - 使用 `ui-sdk` 前先遵循已安装的 `ui-sdk` skill 并查阅 `node_modules/@ui-sdk/web/docs/llms.txt`（及对应组件文档）。
 
