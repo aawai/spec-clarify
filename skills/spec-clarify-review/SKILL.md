@@ -1,6 +1,6 @@
 ---
 name: spec-clarify-review
-description: 编写或修订供 spec-clarify 站点逐条澄清的审核文档（review.md），以及对应的 spec-clarify.config.json。用于审核需求/规格文档、整理待产品澄清的问题清单、为 spec-clarify 生成或更新条目时。
+description: 编写或修订供 spec-clarify 站点逐条澄清的审核文档（review.md），以及对应的 spec-clarify.config.json。用于审核需求/规格文档、整理待产品澄清的问题清单、为 spec-clarify 生成或更新条目，或通过 MCP 读取澄清结论、对比修订差异、回填文档并标记已落地时。
 ---
 
 # spec-clarify 审核文档约定
@@ -28,7 +28,7 @@ description: 编写或修订供 spec-clarify 站点逐条澄清的审核文档�
 正文 Markdown：问题描述、依据、影响。可以包含列表、表格、代码块。
 ```
 
-- `##` 开启一个分组；分组标题在文档内唯一，它同时是站点筛选用的键。
+- `##` 开启一个分组；分组标题在文档内唯一，同时作为站点左侧筛选区的分组标签与筛选键，建议使用简短模块名（如 `登录`、`权限`、`订单`）。
 - 分组内每个 `###` 标题是一个条目，必须写成 `### <编号> <标题>`，编号和标题之间用空格分隔。
 - 第一个 `##` 之前的内容、分组标题与第一个条目之间的内容都不会成为条目，可以写说明文字。
 - `####` 及更深的标题属于条目正文。代码块里的 `#` 不会被解析。
@@ -44,7 +44,7 @@ description: 编写或修订供 spec-clarify 站点逐条澄清的审核文档�
 
 ## 元数据列表
 
-紧跟在条目标题后（中间可以空行）的连续 `- 键：值` 列表是元数据；冒号可用全角 `：` 或半角 `:`。列表后的第一个空行或任何其他行开始正文，正文中的列表不再当作元数据。
+紧跟在条目标题后（中间可以空行）的连续 `- 键：值` 列表是元数据（必须使用不缩进的 `- `，`* ` 或缩进列表不会被识别为元数据）；冒号可用全角 `：` 或半角 `:`。列表后的第一个空行或任何其他行开始正文，正文中的列表不再当作元数据。
 
 | 键                    | 含义                                                                                      |
 | --------------------- | ----------------------------------------------------------------------------------------- |
@@ -72,7 +72,8 @@ description: 编写或修订供 spec-clarify 站点逐条澄清的审核文档�
 - `；`、`;` 或段落结束时重置上下文，之后的 `:行号` 回到条目默认文档；无行号文档引用也会把当前分句后续 `:行号` 切到该文件。
 - 行号是**源文件的物理行号**（编辑器左侧行号），不是渲染后的段落序号；引用前先打开文件核对。
 - 超出文件行数、找不到文件或文件名不唯一的引用保持纯文本，不会报错，因此要自行核对。
-- 行内代码和已有 Markdown 链接内的引用不会被链接。
+- **不要用反引号包裹行号引用**（直接写 `specs/login.md:12`，不要写成 `` `specs/login.md:12` ``）；行内代码和已有 Markdown 链接内的引用不会被链接，也不会进入「原文对照」。（仅 `assets` 资源路径支持反引号自动识别。）
+- 站点会根据有效行号引用自动截取源文档上下各 3 行生成「原文对照」，并直接在其上挂载逐行行内评论；单段超过 40 行会截断中间内容，优先引用具体条款行或小范围，避免整节大范围引用。
 
 ## 修订已有审核文档
 
@@ -126,4 +127,6 @@ npx spec-clarify check --config spec-clarify.config.json
 
 若当前环境已配置 `spec-clarify` MCP（本地 `npx spec-clarify mcp` 或远程 `/mcp`），修订审核文档或回填澄清结果时优先使用 `list_items` / `get_item` 查询已澄清结论与待回复讨论，使用 `list_documents` / `get_document` / `diff_document` 获取修订版变化与纯文本 Unified Diff，无需人工导出或手工翻目录比对。
 
-多批澄清场景下，可传入 `list_items(status="clarified", applied=false)`（或 `afterClarificationId` 游标）仅拉取尚未落地处理的澄清；处理完成后通过 MCP `resolve_items`（需开启 `--write` / `--mcp-write`）或命令行 `npx spec-clarify ack <编号...> --clarification <latestClarification.id> --by ai` 记录已落地，避免后续会话重复处理。若产品提交了更新的澄清，条目会自动重新回到 `applied=false`。
+- `list_items` 默认 `includeBody=false` 以节省上下文：建议先按状态筛选待处理批次，再对目标编号调用 `get_item` 获取完整审核意见、讨论历史与「原文对照」。
+- 站点在「原文对照」上发表的行内评论通过 `get_item` 返回时，正文以 `> 定位：<路径>:<行号>` 开头，可直接据此定位源文档对应行。
+- 多批澄清场景下，可传入 `list_items(status="clarified", applied=false)`（或 `afterClarificationId` 游标）仅拉取尚未落地处理的澄清；先完成文档修改并确认无歧义后，再通过 MCP `resolve_items`（需开启 `--write` / `--mcp-write`）或命令行 `npx spec-clarify ack <编号...> --clarification <latestClarification.id> --by ai` 记录已落地，避免后续会话重复处理。若产品结论仍有歧义，保持 `applied=false` 并在站点追问；若产品提交了更新的澄清，条目会自动重新回到 `applied=false`。

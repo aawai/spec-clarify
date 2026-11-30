@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 优化内置审核文档编写约定 Skill（`skills/spec-clarify-review/SKILL.md`）：补齐 MCP 读取澄清结论、对比修订差异、回填文档并标记已落地的触发描述；明确 `##` 分组简短命名与不缩进 `- ` 元数据语法边界；提醒行号引用不要用反引号包裹以驱动「原文对照」与行内评论；补充 `list_items` / `get_item` 分步读取及行内评论正文 `> 定位：<路径>:<行号>` 前缀约定。
+
+### Fixed
+
+- 修复 MCP 服务 `serverInfo.version` 硬编码为 `0.1.8` 的问题，改为动态读取当前包 `package.json` 版本号（兼容源码与 `dist/` 打包产物）。
+
 ## [0.2.1] - 2026-11-30
 
 ### Changed
