@@ -32,12 +32,15 @@ export interface NewResolution {
   note?: string;
   /** Optional optimistic check: must match the item's current latest clarification ID. */
   clarificationId?: number;
+  /** Optional current item digest: rejects resolving an answer recorded on older item text (`stale`). */
+  itemDigest?: string;
 }
 
 export type ResolveResult =
   | { ok: true; resolution: Resolution }
   | { ok: false; reason: "no_clarification" }
-  | { ok: false; reason: "stale_clarification"; latest: Entry };
+  | { ok: false; reason: "stale_clarification"; latest: Entry }
+  | { ok: false; reason: "stale_item"; latest: Entry };
 
 export interface Entry {
   id: number;
@@ -185,6 +188,10 @@ export class EntryStore {
       if (input.clarificationId !== undefined && input.clarificationId !== clarificationId) {
         await tx.rollback();
         return { ok: false, reason: "stale_clarification", latest: toEntry(latestRow) };
+      }
+      if (input.itemDigest !== undefined && String(latestRow.item_digest) !== input.itemDigest) {
+        await tx.rollback();
+        return { ok: false, reason: "stale_item", latest: toEntry(latestRow) };
       }
       const inserted = await tx.execute({
         sql: `INSERT INTO resolutions (item_id, clarification_id, action, actor, note, created_at)

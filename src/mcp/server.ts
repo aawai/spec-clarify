@@ -1,12 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
-import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { SourceError } from "../project.js";
+import { resolvePackageVersion } from "../version.js";
 import {
   diffDocument,
   getDocument,
@@ -17,30 +15,6 @@ import {
   resolveItems,
   type McpContext,
 } from "./query.js";
-
-function resolvePackageVersion(): string {
-  const currentDir = dirname(fileURLToPath(import.meta.url));
-  const candidates = [join(currentDir, "../package.json"), join(currentDir, "../../package.json")];
-  for (const path of candidates) {
-    if (!existsSync(path)) continue;
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-      if (
-        typeof parsed === "object" &&
-        parsed !== null &&
-        "name" in parsed &&
-        parsed.name === "spec-clarify" &&
-        "version" in parsed &&
-        typeof parsed.version === "string"
-      ) {
-        return parsed.version;
-      }
-    } catch {
-      // Ignore unreadable or malformed package.json candidates.
-    }
-  }
-  return "0.0.0";
-}
 
 const SERVER_INFO = {
   name: "spec-clarify",
@@ -89,8 +63,8 @@ export function createMcpServer(ctx: McpContext, options: CreateMcpServerOptions
   const allowWrite = Boolean(options.allowWrite);
   const server = new McpServer(SERVER_INFO, {
     instructions: allowWrite
-      ? '查询 spec-clarify 项目的审核条目、澄清结论、讨论记录、源文档及修订变更，并支持通过 resolve_items 标记已落地。获取待落地澄清请调用 list_items(status="clarified", applied=false)。'
-      : '只读查询 spec-clarify 项目的审核条目、澄清结论、讨论记录、源文档及修订变更。获取待落地澄清可传入 status="clarified", applied=false。',
+      ? '查询 spec-clarify 项目的审核条目、澄清结论、讨论记录、源文档及修订变更，并支持通过 resolve_items 标记或取消已落地。获取已澄清待落地批次请调用 list_items(status="clarified", applied=false)；落地前须调用 get_item 核对完整正文、原文对照及 awaitingReply 未决追问；回执时传入 latestClarification.id 作为 clarificationId 并逐项检查返回 JSON 中的 results[].ok。'
+      : '只读查询 spec-clarify 项目的审核条目、澄清结论、讨论记录、源文档及修订变更。获取已澄清待落地批次请调用 list_items(status="clarified", applied=false)；落地前须调用 get_item 核对完整正文、原文对照及 awaitingReply 未决追问。',
   });
   server.registerTool(
     "list_items",
@@ -109,7 +83,7 @@ export function createMcpServer(ctx: McpContext, options: CreateMcpServerOptions
           .boolean()
           .optional()
           .describe(
-            "按已落地状态筛选（false 仅返回未落地条目；配合 status=clarified 获取待落地批次）",
+            "按已落地状态筛选（省略 status 时默认 all，open/stale 条目的 applied 亦为 false；获取已澄清待落地批次须同时传 status=clarified 与 applied=false）",
           ),
         afterClarificationId: z
           .number()
@@ -117,7 +91,7 @@ export function createMcpServer(ctx: McpContext, options: CreateMcpServerOptions
           .min(0)
           .optional()
           .describe("仅返回最新澄清 ID 大于该值的条目，用于增量拉取"),
-        group: z.string().optional().describe("按分组 key 或分组标题筛选"),
+        group: z.string().optional().describe("按分组 key、完整分组标题或短分组名（label）筛选"),
         severity: z.string().optional().describe("按严重度筛选；传入 none 表示筛选无严重度的条目"),
         q: z.string().optional().describe("按编号、标题、正文、字段或最新澄清内容关键词筛选"),
         includeBody: z.boolean().optional().describe("是否返回 fields 与 body（默认 false）"),

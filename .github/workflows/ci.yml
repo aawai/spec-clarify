@@ -21,3 +21,4 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: node dist/cli.mjs check --config examples/basic/spec-clarify.config.json
+      - run: npm run verify:pack

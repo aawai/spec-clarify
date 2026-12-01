@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01
+
+### Added
+
+- 新增 `spec-clarify init` 初始化命令（交互终端下逐步引导配置、示例审核文档、`.gitignore` 数据库忽略规则、内置 Skill 安装与首个管理员账号创建，中途取消不落盘；传 `-y`/`--yes` 或非交互环境按默认值与参数执行，不覆盖已有配置并自动探测本地 `$schema`）、`-v` / `--version` 版本参数及 `spec-clarify skill check` 已安装 Skill 一致性校验命令。
+- 内置 Agent Skill 新增 `spec-clarify mcp` 子命令与 `references/mcp.md` 参考手册，由 AI 助手按当前代理/IDE 工具原生路径与格式自动安全合并本地 stdio 或远程 `/mcp` 配置。
+- 配置文件支持可选 `$schema` 字段，构建期自动产出 Draft 2020-12 JSON Schema（`dist/config.schema.json` 及 `spec-clarify/config.schema.json` 导出），供编辑器补全与校验。
+- 扩展公共库 API：`spec-clarify` 入口新增 `buildConfigJsonSchema`、`buildReview`、`itemState`、`renderExport`、`formatTime` 等轻量纯逻辑导出；新增 `spec-clarify/server` 子路径导出（`createApp`、`openDatabase`、`EntryStore`、`UserStore` 及密码/角色工具）。
+- `spec-clarify mcp --print-config` 新增 `--absolute` 选项，可输出 Node 与脚本绝对路径配置以适配全局/桌面 MCP 客户端。
+
+### Changed
+
+- 引入 Ink 重构命令行工具（`src/cli/`），全面升级终端视觉布局、中文文案与交互体验：
+  - 交互终端下 `spec-clarify init` 升级为多步骤 Ink 交互向导（支持中文输入编辑、步骤进度回显、路径实时校验及 `Esc`/`Ctrl+C` 零写入取消）；
+  - 为全部子命令新增按命令查询帮助（`spec-clarify <命令> --help` 与 `spec-clarify help <命令>`）、命令拼写纠错建议及中文参数报错，并优化 `check`、`serve`（自动展示本机与局域网访问地址）、`user`、`ack`/`reopen`、`skill` 与 `export -o` 的结构化排版；
+  - 保持 `--version`、`skill path`、`mcp`（含 `--print-config`）与 `export` 标准输出等机器可读/协议路径零 Ink 加载与纯净输出，尊重 `NO_COLOR` 及非 TTY 自动去色，`spec-clarify` 与 `spec-clarify/server` 库入口保持零 Ink/React 依赖。
+- 将 `@ui-sdk/core` 与 `@ui-sdk/web` 移出运行时 `dependencies` 并在构建期产出 `dist/ui-sdk.css`，消除消费端多余依赖与预发布版本浮动风险。
+- `spec-clarify mcp --print-config` 默认输出改为 `npx --no-install -- spec-clarify mcp`，避免未发布到 npm 时误触发远端查询。
+- `spec-clarify skill install` 升级覆盖时自动清理目标目录中不再属于内置 Skill 的过期或多余文件（并拦截误指项目根目录的 `--target`），检测到同级旧目录 `spec-clarify-review` 时输出清理提示。
+- MCP `list_items` 支持按短分组名（`label`）匹配多审核文档或 `prd-review` 分组，并在响应中附带 `removedItemIds`（已从审核文档移除但在数据库保留记录的编号）以防止新条目撞号。
+- 全面加固内置 `spec-clarify` Skill 各子命令契约、MCP 服务提示词与安全门禁：将 `ack`/`reopen`/`export` 纳入三态数据库检查并要求核实本地 `stdio` MCP 配置以防止远程 `/mcp` 与本地旧库脑裂；补齐 `apply` 对 `awaitingReply` / `stale` / `open` / `applied` 的前置门禁及 `resolve_items` 逐项 `results[].ok` 冲突复核（同步更新 MCP `instructions` 与参数说明）；完善 `status`/`list` 在纯静态无库、本地 `export` 及落地筛选下的降级与排序规则；修正 `mcp` 跨客户端配置路径/令牌规则与子目录 `.gitignore` 提示，解除 `init` 初始 `EX1` 占位条目的保守锁定，并细化 `- 文档：` 元数据值、跨句行号上下文重置及默认适配器表格 `digest` 红线。
+
+### Fixed
+
+- 修复条目变为「需复核（`stale`）」后执行 CLI `ack`/`reopen`、MCP `resolve_items` 或提交站点回执表单仍会写入 `resolutions` 并误报成功（实际 `applied` 仍为 `false`）的问题：统一校验最新澄清的 `itemDigest`，不一致时拒绝写入并提示需先重新确认澄清。
+
 ## [0.4.0] - 2026-12-01
 
 ### Changed

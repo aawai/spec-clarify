@@ -12,12 +12,96 @@ import { openDatabase } from "./store/database.js";
 import { EntryStore } from "./store/entries.js";
 import { UserStore } from "./store/users.js";
 
-const execFileAsync = promisify(execFile);
+const execFileAsyncBase = promisify(execFile);
 const CLI_PATH = resolve("src/cli.ts");
+const TSCONFIG_PATH = resolve("tsconfig.json");
 const TSX_LOADER = createRequire(import.meta.url).resolve("tsx");
 const TSX_ARGS = ["--import", TSX_LOADER, CLI_PATH];
 
-test("skill path and skill install work without a spec-clarify.config.json", async () => {
+function execFileAsync(
+  file: string,
+  args: readonly string[],
+  options: { cwd: string; env?: NodeJS.ProcessEnv },
+) {
+  return execFileAsyncBase(file, args, {
+    ...options,
+    env: {
+      ...process.env,
+      TSX_TSCONFIG_PATH: TSCONFIG_PATH,
+      ...options.env,
+    },
+  });
+}
+
+test("version flags print package version without needing config file", async () => {
+  const pkg = JSON.parse(await readFile(resolve("package.json"), "utf8")) as { version: string };
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-cli-"));
+  try {
+    for (const flag of ["--version", "-v"]) {
+      const { stdout } = await execFileAsync(process.execPath, [...TSX_ARGS, flag], { cwd: dir });
+      assert.equal(stdout.trim(), pkg.version);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("init scaffolds config and starter review, detects local $schema, preserves existing review, and supports --with-skill", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-cli-"));
+  try {
+    // Fresh directory without local node_modules schema (supports -y flag)
+    await execFileAsync(process.execPath, [...TSX_ARGS, "init", "-y", "--title", "新项目"], {
+      cwd: dir,
+    });
+    const config = JSON.parse(
+      await readFile(join(dir, "spec-clarify.config.json"), "utf8"),
+    ) as Record<string, unknown>;
+    assert.equal(config.$schema, undefined);
+    assert.equal(config.title, "新项目");
+    assert.deepEqual(config.reviews, [{ path: "docs/review.md" }]);
+    const { stdout: checkOut } = await execFileAsync(process.execPath, [...TSX_ARGS, "check"], {
+      cwd: dir,
+    });
+    assert.match(checkOut, /共 1 个条目/);
+
+    // Refuses to overwrite existing config
+    await assert.rejects(execFileAsync(process.execPath, [...TSX_ARGS, "init"], { cwd: dir }));
+
+    // Subdirectory config with local node_modules schema + existing review + --with-skill
+    const schemaPath = join(dir, "node_modules/spec-clarify/dist/config.schema.json");
+    await mkdir(join(schemaPath, ".."), { recursive: true });
+    await writeFile(schemaPath, "{}");
+    const customReview = "# 已有审核\n\n## 组\n\n### A1 保留内容\n\n正文。\n";
+    await mkdir(join(dir, "specs"), { recursive: true });
+    await writeFile(join(dir, "specs/existing.md"), customReview);
+
+    await execFileAsync(
+      process.execPath,
+      [
+        ...TSX_ARGS,
+        "init",
+        "-c",
+        "specs/spec-clarify.config.json",
+        "--review",
+        "existing.md",
+        "--documents",
+        "*.md",
+        "--with-skill",
+      ],
+      { cwd: dir },
+    );
+    const subConfig = JSON.parse(
+      await readFile(join(dir, "specs/spec-clarify.config.json"), "utf8"),
+    ) as Record<string, unknown>;
+    assert.equal(subConfig.$schema, "../node_modules/spec-clarify/dist/config.schema.json");
+    assert.equal(await readFile(join(dir, "specs/existing.md"), "utf8"), customReview);
+    await execFileAsync(process.execPath, [...TSX_ARGS, "skill", "check"], { cwd: dir });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("skill path, install, check, stale cleanup, and legacy sibling notice work without config", async () => {
   const dir = await mkdtemp(join(tmpdir(), "spec-clarify-cli-"));
   try {
     const { stdout: skillPath } = await execFileAsync(
@@ -29,8 +113,14 @@ test("skill path and skill install work without a spec-clarify.config.json", asy
     );
     assert.equal(skillPath.trim(), resolve("skills/spec-clarify"));
 
+    // Missing skill fails check
+    await assert.rejects(
+      execFileAsync(process.execPath, [...TSX_ARGS, "skill", "check"], { cwd: dir }),
+    );
+
     const expectedFiles = [
       "SKILL.md",
+      "references/mcp.md",
       "references/format.md",
       "references/audit.md",
       "references/verify.md",
@@ -41,12 +131,38 @@ test("skill path and skill install work without a spec-clarify.config.json", asy
       expectedFiles.map((file) => readFile(resolve("skills/spec-clarify", file), "utf8")),
     );
 
+    // Legacy sibling directory triggers notice
+    await mkdir(join(dir, ".agents/skills/spec-clarify-review"), { recursive: true });
+
     // Default target (.agents/skills/spec-clarify)
-    await execFileAsync(process.execPath, [...TSX_ARGS, "skill", "install"], { cwd: dir });
+    const { stderr: installStderr } = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "skill", "install"],
+      { cwd: dir },
+    );
+    assert.match(installStderr, /spec-clarify-review/);
     for (const [index, file] of expectedFiles.entries()) {
       const installed = await readFile(join(dir, ".agents/skills/spec-clarify", file), "utf8");
       assert.equal(installed, sources[index]);
     }
+    await execFileAsync(process.execPath, [...TSX_ARGS, "skill", "check"], { cwd: dir });
+
+    // Drifted or extra files (both .md and non-.md) fail check, and re-install cleans them up
+    await writeFile(join(dir, ".agents/skills/spec-clarify/references/obsolete.md"), "old");
+    await writeFile(join(dir, ".agents/skills/spec-clarify/.DS_Store"), "junk");
+    await assert.rejects(
+      execFileAsync(process.execPath, [...TSX_ARGS, "skill", "check"], { cwd: dir }),
+    );
+    await execFileAsync(process.execPath, [...TSX_ARGS, "skill", "install"], { cwd: dir });
+    await execFileAsync(process.execPath, [...TSX_ARGS, "skill", "check"], { cwd: dir });
+
+    // Refuses unsafe --target pointing at project root
+    await writeFile(join(dir, "package.json"), "{}");
+    await assert.rejects(
+      execFileAsync(process.execPath, [...TSX_ARGS, "skill", "install", "--target", "."], {
+        cwd: dir,
+      }),
+    );
 
     // Custom target
     await execFileAsync(
@@ -58,6 +174,11 @@ test("skill path and skill install work without a spec-clarify.config.json", asy
       const installed = await readFile(join(dir, ".claude/skills/spec-clarify", file), "utf8");
       assert.equal(installed, sources[index]);
     }
+    await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "skill", "check", "--target", ".claude/skills/spec-clarify"],
+      { cwd: dir },
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -75,7 +196,7 @@ test("mcp --print-config outputs .mcp.json snippet without needing config file",
       mcpServers: {
         "spec-clarify": {
           command: "npx",
-          args: ["spec-clarify", "mcp"],
+          args: ["--no-install", "--", "spec-clarify", "mcp"],
         },
       },
     });
@@ -89,7 +210,28 @@ test("mcp --print-config outputs .mcp.json snippet without needing config file",
       mcpServers: {
         "spec-clarify": {
           command: "npx",
-          args: ["spec-clarify", "mcp", "-c", "docs/spec-clarify.config.json"],
+          args: [
+            "--no-install",
+            "--",
+            "spec-clarify",
+            "mcp",
+            "-c",
+            "docs/spec-clarify.config.json",
+          ],
+        },
+      },
+    });
+
+    const { stdout: absJson } = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "mcp", "--print-config", "--absolute", "-c", "docs/spec-clarify.config.json"],
+      { cwd: dir },
+    );
+    assert.deepEqual(JSON.parse(absJson), {
+      mcpServers: {
+        "spec-clarify": {
+          command: process.execPath,
+          args: [CLI_PATH, "mcp", "-c", join(dir, "docs/spec-clarify.config.json")],
         },
       },
     });
@@ -110,7 +252,7 @@ test("mcp --write --print-config includes --write flag", async () => {
       mcpServers: {
         "spec-clarify": {
           command: "npx",
-          args: ["spec-clarify", "mcp", "--write"],
+          args: ["--no-install", "--", "spec-clarify", "mcp", "--write"],
         },
       },
     });
@@ -208,6 +350,135 @@ test("ack and reopen commands update resolution state, enforce --clarification, 
     });
     assert.doesNotMatch(exportedReopened.stdout, /已澄清（已落地）/);
     assert.match(exportedReopened.stdout, /dev 取消已落地（针对澄清 #\d+）：待补充测试/);
+
+    // Editing item text makes clarification stale -> ack must fail rather than falsely reporting applied
+    await writeFile(
+      join(dir, "review.md"),
+      "# 审核\n\n## 登录\n\n### L1 锁定时长与解锁权限\n- 文档：specs/login.md\n\n:3 需补充。\n",
+    );
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [...TSX_ARGS, "ack", "L1", "--clarification", String(clarificationId)],
+        { cwd: dir },
+      ),
+      (err: unknown) => {
+        const e = err as { code?: number; stderr?: string };
+        assert.equal(e.code, 1);
+        assert.match(e.stderr ?? "", /需复核/);
+        return true;
+      },
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("help, per-command help, typo suggestions, unknown options, user commands, and export -o work cleanly", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-cli-"));
+  try {
+    // Global help & per-command help
+    const { stdout: globalHelp } = await execFileAsync(process.execPath, [...TSX_ARGS, "--help"], {
+      cwd: dir,
+    });
+    assert.match(globalHelp, /项目与站点/);
+    assert.match(globalHelp, /spec-clarify <命令> --help/);
+
+    const { stdout: serveHelp } = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "serve", "--help"],
+      { cwd: dir },
+    );
+    assert.match(serveHelp, /SPEC_CLARIFY_PORT/);
+
+    const { stdout: userHelp } = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "help", "user"],
+      { cwd: dir },
+    );
+    assert.match(userHelp, /reset-password/);
+
+    // Unknown command exits with code 2 and suggests close match
+    await assert.rejects(
+      execFileAsync(process.execPath, [...TSX_ARGS, "serv"], { cwd: dir }),
+      (err: unknown) => {
+        const e = err as { code?: number; stderr?: string };
+        assert.equal(e.code, 2);
+        assert.match(e.stderr ?? "", /无效命令：serv/);
+        assert.match(e.stderr ?? "", /spec-clarify serve/);
+        return true;
+      },
+    );
+
+    // Unknown option exits with code 2 and Chinese error message
+    await assert.rejects(
+      execFileAsync(process.execPath, [...TSX_ARGS, "serve", "--unknown-flag"], { cwd: dir }),
+      (err: unknown) => {
+        const e = err as { code?: number; stderr?: string };
+        assert.equal(e.code, 2);
+        assert.match(e.stderr ?? "", /未知选项：--unknown-flag/);
+        assert.match(e.stderr ?? "", /spec-clarify serve --help/);
+        return true;
+      },
+    );
+
+    // User lifecycle + export -o
+    await execFileAsync(process.execPath, [...TSX_ARGS, "init", "-y", "--title", "账号测试"], {
+      cwd: dir,
+    });
+
+    const added = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "user", "add", "alice", "--name", "爱丽丝", "--role", "engineer"],
+      { cwd: dir },
+    );
+    assert.match(added.stdout, /初始密码：/);
+
+    const listed = await execFileAsync(process.execPath, [...TSX_ARGS, "user", "list"], {
+      cwd: dir,
+    });
+    assert.match(listed.stdout, /alice/);
+    assert.match(listed.stdout, /爱丽丝/);
+    assert.match(listed.stdout, /工程/);
+    assert.match(listed.stdout, /共 1 个账号/);
+
+    const promoted = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "user", "role", "alice", "product"],
+      { cwd: dir },
+    );
+    assert.match(promoted.stdout, /产品/);
+    assert.match(promoted.stdout, /原角色：工程/);
+
+    const reset = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "user", "reset-password", "alice"],
+      { cwd: dir },
+    );
+    assert.match(reset.stdout, /新密码：/);
+
+    const disabled = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "user", "disable", "alice"],
+      { cwd: dir },
+    );
+    assert.match(disabled.stdout, /已停用/);
+
+    const enabled = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "user", "enable", "alice"],
+      { cwd: dir },
+    );
+    assert.match(enabled.stdout, /已启用/);
+
+    const exported = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "export", "-o", "out.md"],
+      { cwd: dir },
+    );
+    assert.equal(exported.stdout, "");
+    assert.match(exported.stderr, /已导出澄清记录/);
+    assert.match(await readFile(join(dir, "out.md"), "utf8"), /# 账号测试 澄清记录/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

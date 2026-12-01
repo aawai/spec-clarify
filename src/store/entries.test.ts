@@ -151,5 +151,19 @@ test("resolutions track applied clarifications, reject stale IDs, and clear on n
     } else {
       assert.fail("Expected stale_clarification");
     }
+
+    const staleItemAck = await entries.resolve({
+      itemId: "C1",
+      action: "applied",
+      actor: "ai",
+      clarificationId: second.entry.id,
+      itemDigest: "d2",
+    });
+    assert.equal(staleItemAck.ok, false);
+    if (!staleItemAck.ok && staleItemAck.reason === "stale_item") {
+      assert.equal(staleItemAck.latest.id, second.entry.id);
+    } else {
+      assert.fail("Expected stale_item");
+    }
   });
 });

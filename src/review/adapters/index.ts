@@ -19,6 +19,11 @@ function adapter<S extends z.ZodType>(
   };
 }
 
+export const ADAPTER_OPTION_SCHEMAS = {
+  markdown: markdownOptions,
+  "prd-review": prdReviewOptions,
+} as const;
+
 export const ADAPTERS = {
   markdown: adapter(markdownOptions, (source, path) => parseMarkdownReview(source, path)),
   "prd-review": adapter(prdReviewOptions, parsePrdReview),

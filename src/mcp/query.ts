@@ -83,6 +83,7 @@ export interface ListItemsResult {
   total: number;
   offset: number;
   limit: number;
+  removedItemIds: string[];
   summary: {
     total: number;
     open: number;
@@ -96,6 +97,7 @@ export interface ListItemsResult {
   groups: Array<{
     key: string;
     title: string;
+    label: string;
     section: string;
     total: number;
     clarified: number;
@@ -303,11 +305,14 @@ export async function listItems(
     if (s.awaitingReply) awaitingReply++;
     if (isPending(item)) pending++;
   }
+  const knownIds = new Set(review.items.map((item) => item.id));
+  const removedItemIds = [...activity.keys()].filter((id) => !knownIds.has(id)).sort();
   const groups = review.groups.map((group) => {
     const groupItems = review.items.filter((item) => item.group === group);
     return {
       key: group.key,
       title: group.title,
+      label: group.label,
       section: group.section,
       total: groupItems.length,
       clarified: groupItems.filter((item) => stateOf(item).status === "clarified").length,
@@ -337,7 +342,12 @@ export async function listItems(
       const latestClarificationId = activity.get(item.id)?.latestClarification?.id ?? 0;
       if (latestClarificationId <= input.afterClarificationId) return false;
     }
-    if (input.group && item.group.key !== input.group && item.group.title !== input.group) {
+    if (
+      input.group &&
+      item.group.key !== input.group &&
+      item.group.title !== input.group &&
+      item.group.label !== input.group
+    ) {
       return false;
     }
     if (input.severity) {
@@ -358,6 +368,7 @@ export async function listItems(
     total: filtered.length,
     offset,
     limit,
+    removedItemIds,
     summary: {
       total: review.items.length,
       open,
@@ -518,7 +529,7 @@ export interface ResolveItemOutcome {
   id: string;
   ok: boolean;
   resolution?: ItemResolutionDetail;
-  reason?: "no_clarification" | "stale_clarification";
+  reason?: "no_clarification" | "stale_clarification" | "stale_item";
   latestClarification?: {
     id: number;
     author: string;
@@ -540,12 +551,13 @@ export async function resolveItems(
 ): Promise<ResolveItemsResult> {
   if (!input.items.length) throw new QueryError("At least one item is required");
   const workspace = await loadWorkspace(ctx.config);
-  const known = new Set(workspace.review.items.map((item) => item.id));
+  const itemById = new Map(workspace.review.items.map((item) => [item.id, item]));
   const normalized = input.items.map((entry) => {
     const id = entry.id.trim();
     if (!id) throw new QueryError("Item ID must not be empty");
-    if (!known.has(id)) throw new QueryError(`Item "${id}" not found`);
-    return { ...entry, id };
+    const reviewItem = itemById.get(id);
+    if (!reviewItem) throw new QueryError(`Item "${id}" not found`);
+    return { ...entry, id, digest: reviewItem.digest };
   });
 
   const action: ResolutionAction = input.action ?? "applied";
@@ -561,6 +573,7 @@ export async function resolveItems(
       actor,
       note: item.note ?? input.note,
       clarificationId: item.clarificationId,
+      itemDigest: item.digest,
     });
     if (outcome.ok) {
       succeeded++;
@@ -573,7 +586,7 @@ export async function resolveItems(
       results.push({
         id: item.id,
         ok: false,
-        reason: "stale_clarification",
+        reason: outcome.reason,
         latestClarification: {
           id: outcome.latest.id,
           author: outcome.latest.author.displayName,

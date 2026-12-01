@@ -3,30 +3,84 @@ import { basename, dirname, isAbsolute, posix, relative, resolve, sep } from "no
 import { z } from "zod";
 import { classifyAsset, type AssetKind } from "./assets.js";
 import { diffStats } from "./render/diff.js";
-import { ADAPTERS, ADAPTER_NAMES, type ReviewParser } from "./review/adapters/index.js";
+import {
+  ADAPTER_NAMES,
+  ADAPTER_OPTION_SCHEMAS,
+  ADAPTERS,
+  type ReviewParser,
+} from "./review/adapters/index.js";
 import { buildReview, type ParsedReview, type Review } from "./review/model.js";
 export const DEFAULT_CONFIG_FILE = "spec-clarify.config.json";
 
+const RevisionEntry = z
+  .object({
+    id: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]+$/, "Revision id must match /^[A-Za-z0-9_-]+$/")
+      .describe("Unique revision identifier used in URLs and document references"),
+    label: z.string().trim().min(1).describe("Display label shown in the revision switcher"),
+    dir: z
+      .string()
+      .min(1)
+      .describe("Project-relative directory containing sparse Markdown overrides"),
+  })
+  .strict();
+
+const SharedConfigFields = {
+  /** JSON Schema reference for editor autocomplete and validation (ignored at runtime). */
+  $schema: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("JSON Schema path or URL for editor autocomplete and validation"),
+  /** Site name shown in the header, page titles and the export. */
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .default("规格澄清")
+    .describe("Site name shown in the header, page titles and the export"),
+  /** Glob patterns, relative to the config file, of the documents the reviews refer to. */
+  documents: z
+    .array(z.string().min(1))
+    .default([])
+    .describe("Glob patterns (relative to the config file) of source Markdown documents"),
+  /** Glob patterns, relative to the config file, of project assets (images, PDFs, attachments). */
+  assets: z
+    .array(z.string().min(1))
+    .default([])
+    .describe("Glob patterns (relative to the config file) of project static assets"),
+  /** Ordered sparse revision overlays layered on top of baseline documents. */
+  revisions: z
+    .array(RevisionEntry)
+    .default([])
+    .describe("Ordered sparse revision overlays layered on top of baseline documents"),
+  /** Severity scale from most to least severe; determines chip colours and filter order. */
+  severities: z
+    .array(z.string().trim().min(1))
+    .default([])
+    .describe("Severity levels ordered from highest to lowest"),
+  /** SQLite database, relative to the config file. One database holds one project. */
+  database: z
+    .string()
+    .min(1)
+    .default("data/spec-clarify.db")
+    .describe("SQLite database path (relative to the config file or absolute)"),
+  /** Render raw HTML inside documents. Only enable for documents you control. */
+  trustDocumentHtml: z
+    .boolean()
+    .default(false)
+    .describe("Render raw HTML inside source documents (off by default)"),
+  /** Let documents load images from other origins (otherwise only same-origin and data: URLs). */
+  allowExternalImages: z
+    .boolean()
+    .default(false)
+    .describe("Allow source documents to load external images (off by default)"),
+};
+
 const ConfigFile = z
   .object({
-    /** Site name shown in the header, page titles and the export. */
-    title: z.string().trim().min(1).default("规格澄清"),
-    /** Glob patterns, relative to the config file, of the documents the reviews refer to. */
-    documents: z.array(z.string().min(1)).default([]),
-    /** Glob patterns, relative to the config file, of project assets (images, PDFs, attachments). */
-    assets: z.array(z.string().min(1)).default([]),
-    /** Ordered sparse revision overlays layered on top of baseline documents. */
-    revisions: z
-      .array(
-        z
-          .object({
-            id: z.string().regex(/^[A-Za-z0-9_-]+$/, "Revision id must match /^[A-Za-z0-9_-]+$/"),
-            label: z.string().trim().min(1),
-            dir: z.string().min(1),
-          })
-          .strict(),
-      )
-      .default([]),
+    ...SharedConfigFields,
     /** Review documents clarified on this site; item IDs must be unique across all of them. */
     reviews: z
       .array(
@@ -42,16 +96,55 @@ const ConfigFile = z
           .strict(),
       )
       .min(1),
-    /** Severity scale from most to least severe; determines chip colours and filter order. */
-    severities: z.array(z.string().trim().min(1)).default([]),
-    /** SQLite database, relative to the config file. One database holds one project. */
-    database: z.string().min(1).default("data/spec-clarify.db"),
-    /** Render raw HTML inside documents. Only enable for documents you control. */
-    trustDocumentHtml: z.boolean().default(false),
-    /** Let documents load images from other origins (otherwise only same-origin and data: URLs). */
-    allowExternalImages: z.boolean().default(false),
   })
   .strict();
+
+const ConfigJsonSchemaSource = z
+  .object({
+    ...SharedConfigFields,
+    reviews: z
+      .array(
+        z.union([
+          z
+            .object({
+              path: z.string().min(1).describe("Review document path relative to the config file"),
+              title: z
+                .string()
+                .trim()
+                .min(1)
+                .optional()
+                .describe("Display title used in navigation and exports"),
+              adapter: z.literal("markdown").default("markdown").describe("Default review adapter"),
+              options: ADAPTER_OPTION_SCHEMAS.markdown.optional(),
+            })
+            .strict(),
+          z
+            .object({
+              path: z.string().min(1).describe("Review document path relative to the config file"),
+              title: z
+                .string()
+                .trim()
+                .min(1)
+                .optional()
+                .describe("Display title used in navigation and exports"),
+              adapter: z.literal("prd-review").describe("Chinese PRD review report layout adapter"),
+              options: ADAPTER_OPTION_SCHEMAS["prd-review"],
+            })
+            .strict(),
+        ]),
+      )
+      .min(1)
+      .describe("Review documents clarified on this site (at least one)"),
+  })
+  .strict();
+
+/** Builds the Draft 2020-12 JSON Schema for `spec-clarify.config.json`. */
+export function buildConfigJsonSchema(): Record<string, unknown> {
+  return {
+    title: "spec-clarify configuration",
+    ...z.toJSONSchema(ConfigJsonSchemaSource, { io: "input" }),
+  };
+}
 
 export interface ReviewSource {
   /** Project-relative path with `/` separators. */

@@ -164,7 +164,9 @@ test("MCP tools expose filtered clarifications, item excerpts, revision status, 
 
       // 1. list_items filtering
       const clarified = parseToolJson<{
+        removedItemIds: string[];
         summary: { total: number; clarified: number; open: number; awaitingReply: number };
+        groups: Array<{ key: string; title: string; label: string }>;
         items: Array<{
           id: string;
           status: string;
@@ -177,6 +179,8 @@ test("MCP tools expose filtered clarifications, item excerpts, revision status, 
           arguments: { status: "clarified" },
         })) as { content: Array<{ type: string; text?: string }> },
       );
+      assert.deepEqual(clarified.removedItemIds, ["X9"]);
+      assert.equal(clarified.groups[0]?.label, "登录");
       assert.equal(clarified.summary.total, 2);
       assert.equal(clarified.summary.clarified, 1);
       assert.equal(clarified.summary.open, 1);
@@ -414,7 +418,7 @@ test("HTTP /mcp endpoint enforces Bearer auth, bypasses web CSRF/cookie guard, a
 });
 
 test("MCP applied filtering, afterClarificationId cursor, and opt-in resolve_items workflow", async () => {
-  await withFixture(async ({ config, entries, users, pmId }) => {
+  await withFixture(async ({ dir, config, entries, users, pmId }) => {
     const token = "secret-mcp-write-token";
     const app = createApp({ config, entries, users, mcpToken: token, mcpWrite: true });
     const transport = new StreamableHTTPClientTransport(new URL("http://localhost/mcp"), {
@@ -538,6 +542,77 @@ test("MCP applied filtering, afterClarificationId cursor, and opt-in resolve_ite
         unappliedAfterBatch2.items.map((i) => i.id),
         ["L1", "L2"],
       );
+
+      // Multi-review project: group filter matches short group label ("安全") even when title is prefixed
+      await writeFile(
+        join(dir, "security-review.md"),
+        "# 安全审核\n\n## 安全\n\n### S1 暴力破解防护\n- 严重度：高\n- 文档：specs/login.md\n\n:3 需补充验证码。\n",
+      );
+      await writeFile(
+        join(dir, "spec-clarify.config.json"),
+        JSON.stringify({
+          title: "MCP 测试项目",
+          documents: ["specs/**/*.md"],
+          revisions: [
+            { id: "v1", label: "V1", dir: "specs/v1" },
+            { id: "v2", label: "V2", dir: "specs/v2" },
+          ],
+          reviews: [{ path: "review.md" }, { path: "security-review.md" }],
+          severities: ["高", "低"],
+          database: "data/spec-clarify.db",
+        }),
+      );
+      const multiConfig = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
+      const multiApp = createApp({
+        config: multiConfig,
+        entries,
+        users,
+        mcpToken: token,
+        mcpWrite: true,
+      });
+      const multiTransport = new StreamableHTTPClientTransport(new URL("http://localhost/mcp"), {
+        requestInit: { headers: { Authorization: `Bearer ${token}` } },
+        fetch: async (input, init) =>
+          multiApp.request(input instanceof Request ? input : new Request(input, init)),
+      });
+      const multiClient = new Client({ name: "multi-client", version: "1.0.0" });
+      await multiClient.connect(multiTransport);
+      try {
+        const byShortLabel = parseToolJson<{ items: Array<{ id: string; groupTitle: string }> }>(
+          (await multiClient.callTool({
+            name: "list_items",
+            arguments: { group: "安全" },
+          })) as { content: Array<{ type: string; text?: string }> },
+        );
+        assert.deepEqual(
+          byShortLabel.items.map((i) => i.id),
+          ["S1"],
+        );
+        assert.equal(byShortLabel.items[0]?.groupTitle, "安全审核 · 安全");
+
+        // Editing L1 in review.md makes its clarification stale; resolve_items must reject it
+        await writeFile(
+          join(dir, "review.md"),
+          REVIEW_SOURCE.replace("锁定时长未定义", "锁定时长与冷却规则未定义"),
+        );
+        const staleItemRes = parseToolJson<{
+          succeeded: number;
+          failed: number;
+          results: Array<{ id: string; ok: boolean; reason?: string }>;
+        }>(
+          (await multiClient.callTool({
+            name: "resolve_items",
+            arguments: {
+              items: [{ id: "L1", clarificationId: c1New.entry.id }],
+            },
+          })) as { content: Array<{ type: string; text?: string }> },
+        );
+        assert.equal(staleItemRes.succeeded, 0);
+        assert.equal(staleItemRes.failed, 1);
+        assert.equal(staleItemRes.results[0]?.reason, "stale_item");
+      } finally {
+        await multiClient.close();
+      }
     } finally {
       await client.close();
     }
