@@ -249,17 +249,98 @@ test("rewrites standard Markdown asset images/links and auto-recognizes backtick
   assert.match(reviewHtml, /class="asset-preview"/);
 });
 
-test("extracts h1-h3 headings for document TOC while preserving id=hl on highlighted headings", () => {
+test("extracts h1-h3 headings for document TOC and keeps stable heading id alongside #hl anchor", () => {
   const renderer = createDocumentRenderer({ trustHtml: false });
   const source = "# 概览\n\n## `Auth` 流程\n\n正文\n\n### 锁定策略\n\n#### 四级不收录\n";
   const headings: DocHeading[] = [];
   const html = renderer.render(source, { highlight: { start: 3, end: 3 }, headings });
   assert.deepEqual(headings, [
     { level: 1, text: "概览", id: "sec-1", line: 1 },
-    { level: 2, text: "Auth 流程", id: "hl", line: 3 },
+    { level: 2, text: "Auth 流程", id: "sec-3", line: 3 },
     { level: 3, text: "锁定策略", id: "sec-7", line: 7 },
   ]);
   assert.match(html, /<h1 data-line="1" id="sec-1">概览<\/h1>/);
-  assert.match(html, /<h2 data-line="3" class="hl" id="hl"><code>Auth<\/code> 流程<\/h2>/);
+  assert.match(
+    html,
+    /<h2 data-line="3" class="hl" id="sec-3"><span id="hl" class="hl-anchor" aria-hidden="true"><\/span><code>Auth<\/code> 流程<\/h2>/,
+  );
   assert.match(html, /<h3 data-line="7" id="sec-7">锁定策略<\/h3>/);
+});
+
+test("wraps tables in horizontal scroll container while preserving data-line and row highlight", () => {
+  const renderer = createDocumentRenderer({ trustHtml: false });
+  const source = "| A | B |\n| --- | --- |\n| 1 | 2 |\n";
+  const html = renderer.render(source, { highlight: { start: 3, end: 3 } });
+  assert.match(
+    html,
+    /<div class="doc-table-block" data-line="1"><div class="doc-table-scroll"><table data-line="1">/,
+  );
+  assert.match(html, /<tr data-line="3" class="hl" id="hl">/);
+  assert.match(html, /<\/table><\/div><\/div>/);
+});
+
+test("review document renderer links per-item refs, item headings, status chips and related IDs without polluting TOC", () => {
+  const renderer = createDocumentRenderer({ trustHtml: false, linkRefs: true });
+  const source = [
+    "# 产品审核",
+    "",
+    "## 登录",
+    "",
+    "### L1 锁定时长未定义",
+    "",
+    "- 严重度：高",
+    "- 文档：prd/login.md",
+    "- 相关：L2、UNKNOWN",
+    "",
+    ":7 规定锁定，见 account.md:10。",
+  ].join("\n");
+  const headings: DocHeading[] = [];
+  const html = renderer.render(source, {
+    headings,
+    resolve,
+    defaultDocumentForLine: (line: number) =>
+      line >= 5 && line <= 11 ? "prd/login.md" : undefined,
+    compactDocumentForLine: (line: number) =>
+      line >= 5 && line <= 11 ? "prd/login.md" : undefined,
+    reviewItems: [
+      {
+        id: "L1",
+        line: 5,
+        endLine: 11,
+        defaultDocument: "prd/login.md",
+        status: "open",
+        statusLabel: "未澄清",
+      },
+    ],
+    knownItemIds: new Set(["L1", "L2"]),
+  });
+
+  // TOC keeps clean heading text without status chip text
+  assert.deepEqual(headings, [
+    { level: 1, text: "产品审核", id: "sec-1", line: 1 },
+    { level: 2, text: "登录", id: "sec-3", line: 3 },
+    { level: 3, text: "L1 锁定时长未定义", id: "sec-5", line: 5 },
+  ]);
+  // Heading ID + status link
+  assert.match(
+    html,
+    /<h3 data-line="5" id="sec-5"><a href="\/items\/L1" class="tag tag--id doc-item-id" title="查看澄清条目 L1">L1<\/a> 锁定时长未定义<a href="\/items\/L1" class="doc-item-status" title="打开澄清条目 L1"><span class="tag tag--open"><span class="tag__dot" aria-hidden="true"><\/span>未澄清<\/span><\/a><\/h3>/,
+  );
+  // Document path, related item ID, and compact/explicit line refs are linked
+  assert.match(
+    html,
+    /文档：<a href="\/docs\/view\?path=prd%2Flogin\.md" class="ref">prd\/login\.md<\/a>/,
+  );
+  assert.match(
+    html,
+    /相关：<a href="\/items\/L2" class="tag tag--id" title="查看澄清条目 L2">L2<\/a>、UNKNOWN/,
+  );
+  assert.match(
+    html,
+    /href="\/docs\/view\?path=prd%2Flogin\.md&amp;line=7&amp;end=7#hl" class="ref" title="prd\/login\.md 第 7 行">:7<\/a>/,
+  );
+  assert.match(
+    html,
+    /href="\/docs\/view\?path=prd%2Faccount\.md&amp;line=10&amp;end=10#hl" class="ref" title="prd\/account\.md 第 10 行">account\.md:10<\/a>/,
+  );
 });

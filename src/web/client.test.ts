@@ -39,6 +39,7 @@ globalThis.__UI_SDK_STRICT__ = true;
 for (const key of [
   "window",
   "document",
+  "location",
   "navigator",
   "HTMLElement",
   "HTMLButtonElement",
@@ -48,6 +49,9 @@ for (const key of [
   "HTMLAnchorElement",
   "HTMLFieldSetElement",
   "HTMLSelectElement",
+  "HTMLMeterElement",
+  "HTMLOutputElement",
+  "HTMLProgressElement",
   "HTMLLabelElement",
   "HTMLTemplateElement",
   "SVGElement",
@@ -170,10 +174,27 @@ async function tick() {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 
-async function mountRoute(path: string, authed = true): Promise<() => void> {
-  const res = await app.request(path, authed ? { headers: { Cookie: pmCookie } } : undefined);
+async function mountRoute(path: string, authed = true, extraCookie?: string): Promise<() => void> {
+  const cookies = [authed ? pmCookie : "", extraCookie ?? ""].filter(Boolean).join("; ");
+  const res = await app.request(path, cookies ? { headers: { Cookie: cookies } } : undefined);
   assert.equal(res.status, 200);
   const html = await res.text();
+  const schemeMatch = /<html[^>]*data-color-scheme="([^"]+)"/.exec(html);
+  if (schemeMatch?.[1]) {
+    win.document.documentElement.setAttribute("data-color-scheme", schemeMatch[1]);
+  } else {
+    win.document.documentElement.removeAttribute("data-color-scheme");
+  }
+  const metaMatch = /<meta name="color-scheme" content="([^"]+)"/.exec(html);
+  let metaEl = win.document.head.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+  if (metaMatch?.[1]) {
+    if (!metaEl) {
+      metaEl = win.document.createElement("meta");
+      metaEl.name = "color-scheme";
+      win.document.head.append(metaEl);
+    }
+    metaEl.content = metaMatch[1];
+  }
   const bodyMatch = /<body[^>]*>([\s\S]*)<\/body>/.exec(html);
   assert.ok(bodyMatch?.[1]);
   win.document.body.innerHTML = bodyMatch[1];
@@ -183,6 +204,8 @@ async function mountRoute(path: string, authed = true): Promise<() => void> {
   return () => {
     dispose();
     win.document.body.innerHTML = "";
+    win.document.documentElement.removeAttribute("data-color-scheme");
+    win.document.cookie = "spec_clarify_theme=; path=/; max-age=0";
   };
 }
 
@@ -343,10 +366,23 @@ test("account page gives every password field a distinct accessible name", async
 });
 
 test("docs index, doc view, and clarified detail stay agent-ready and support progressive enhancements", async () => {
-  for (const route of ["/docs", "/docs/view?path=specs%2Flogin.md"]) {
+  for (const route of ["/docs", "/docs/view?path=specs%2Flogin.md", "/docs/view?path=review.md"]) {
     const unmount = await mountRoute(route);
     try {
       assertAllLabeled();
+      if (route === "/docs/view?path=review.md") {
+        const tocLinks = [
+          ...win.document.querySelectorAll<HTMLAnchorElement>('.doc-toc .doc-toc__link[href^="#"]'),
+        ];
+        assert.ok(tocLinks.length >= 2, "review doc should render multi-heading TOC");
+        assert.equal(tocLinks[0]?.getAttribute("aria-current"), "location");
+        const secondHref = tocLinks[1]?.getAttribute("href") ?? "";
+        win.location.hash = secondHref;
+        win.dispatchEvent(new win.Event("hashchange"));
+        assert.equal(tocLinks[1]?.getAttribute("aria-current"), "location");
+        assert.equal(tocLinks[1]?.classList.contains("is-active"), true);
+        assert.equal(tocLinks[0]?.getAttribute("aria-current"), null);
+      }
     } finally {
       unmount();
     }
@@ -462,5 +498,455 @@ test("docs index, doc view, and clarified detail stay agent-ready and support pr
   } finally {
     win.fetch = originalFetch;
     unmountAjax();
+  }
+});
+
+test("shortcuts dialog adapts mod+enter on non-Mac, inline composer wires char counter, and related links Ajax-swap", async () => {
+  const unmount = await mountRoute("/items/A1?status=all");
+  const originalFetch = win.fetch;
+  try {
+    // Non-Mac platform adapts #shortcuts-dialog [data-mod-enter] outside #detail-stage.
+    const dialogKbd = win.document.querySelector<HTMLElement>("#shortcuts-dialog [data-mod-enter]");
+    assert.equal(dialogKbd?.textContent, "Ctrl↵");
+
+    // Opening an inline comment composer wires live char counter and adapts mod+enter.
+    const addBtn = win.document.querySelector<HTMLButtonElement>("[data-inline-comment-trigger]");
+    assert.ok(addBtn, "expected inline comment trigger on A1 source excerpt");
+    addBtn.click();
+    const composer = win.document.querySelector<HTMLElement>("[data-inline-composer]");
+    assert.ok(composer, "expected inline composer to open");
+    const counter = composer.querySelector<HTMLElement>("[data-inline-char-count]");
+    const inlineTa = composer.querySelector<HTMLTextAreaElement>("textarea[name='body']");
+    const inlineKbd = composer.querySelector<HTMLElement>("[data-mod-enter]");
+    assert.equal(counter?.textContent, "0 / 5000");
+    assert.equal(inlineKbd?.textContent, "Ctrl↵");
+    inlineTa!.value = "行内测试";
+    inlineTa!.dispatchEvent(new win.Event("input", { bubbles: true }));
+    assert.equal(counter?.textContent, "4 / 5000");
+
+    // Clicking a related item link inside #detail-stage .links-row performs Ajax swap and updates .is-selected.
+    let fetchedUrl = "";
+    win.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      fetchedUrl = url;
+      const res = await app.request(url, { headers: { Cookie: pmCookie } });
+      Object.defineProperty(res, "url", { value: new URL(url, "http://localhost").href });
+      return res;
+    }) as typeof win.fetch;
+
+    const linksRow = win.document.createElement("div");
+    linksRow.className = "links-row";
+    const relatedLink = win.document.createElement("a");
+    relatedLink.className = "tag tag--id";
+    relatedLink.href = "/items/A2?status=all";
+    relatedLink.textContent = "A2";
+    linksRow.append(relatedLink);
+    win.document.getElementById("detail-stage")?.append(linksRow);
+
+    const clickEv = new win.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    relatedLink.dispatchEvent(clickEv);
+    assert.equal(clickEv.defaultPrevented, true);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.match(fetchedUrl, /\/items\/A2/);
+    assert.equal(
+      win.document
+        .querySelector<HTMLElement>('[data-item-row][data-item-id="A2"]')
+        ?.classList.contains("is-selected"),
+      true,
+    );
+  } finally {
+    win.fetch = originalFetch;
+    unmount();
+  }
+});
+
+interface FakeEventSourceInstance {
+  url: string;
+  closed: boolean;
+  emitMessage(data: string): void;
+  close(): void;
+}
+
+function createDevReloadHarness() {
+  const sources: FakeEventSourceInstance[] = [];
+  const channels = new Map<string, Set<FakeBroadcastChannel>>();
+
+  class FakeEventSource extends win.EventTarget implements FakeEventSourceInstance {
+    readonly url: string;
+    closed = false;
+
+    constructor(url: string) {
+      super();
+      this.url = url;
+      sources.push(this);
+    }
+
+    emitMessage(data: string) {
+      if (this.closed) return;
+      this.dispatchEvent(new win.MessageEvent("message", { data }));
+    }
+
+    close() {
+      this.closed = true;
+    }
+  }
+
+  class FakeBroadcastChannel extends win.EventTarget {
+    readonly name: string;
+    closed = false;
+
+    constructor(name: string) {
+      super();
+      this.name = name;
+      let peers = channels.get(name);
+      if (!peers) {
+        peers = new Set();
+        channels.set(name, peers);
+      }
+      peers.add(this);
+    }
+
+    postMessage(data: unknown) {
+      if (this.closed) throw new Error("Channel is closed");
+      for (const peer of channels.get(this.name) ?? []) {
+        if (peer !== this && !peer.closed) {
+          peer.dispatchEvent(new win.MessageEvent("message", { data }));
+        }
+      }
+    }
+
+    close() {
+      this.closed = true;
+      channels.get(this.name)?.delete(this);
+    }
+  }
+
+  interface QueuedLock {
+    signal?: AbortSignal;
+    callback: () => Promise<void> | void;
+    resolve: () => void;
+    reject: (reason?: unknown) => void;
+  }
+
+  const lockQueues = new Map<string, QueuedLock[]>();
+  const lockHeld = new Set<string>();
+
+  const drainLock = (name: string) => {
+    if (lockHeld.has(name)) return;
+    const queue = lockQueues.get(name);
+    if (!queue || queue.length === 0) return;
+    const next = queue.shift()!;
+    if (next.signal?.aborted) {
+      next.reject(new DOMException("Aborted", "AbortError"));
+      drainLock(name);
+      return;
+    }
+    lockHeld.add(name);
+    Promise.resolve()
+      .then(() => next.callback())
+      .then(
+        () => {
+          lockHeld.delete(name);
+          next.resolve();
+          drainLock(name);
+        },
+        (err) => {
+          lockHeld.delete(name);
+          next.reject(err);
+          drainLock(name);
+        },
+      );
+  };
+
+  const fakeLocks = {
+    request(
+      name: string,
+      options: { signal?: AbortSignal },
+      callback: () => Promise<void> | void,
+    ): Promise<void> {
+      if (options.signal?.aborted) {
+        return Promise.reject(new DOMException("Aborted", "AbortError"));
+      }
+      return new Promise<void>((resolve, reject) => {
+        const entry: QueuedLock = { signal: options.signal, callback, resolve, reject };
+        let queue = lockQueues.get(name);
+        if (!queue) {
+          queue = [];
+          lockQueues.set(name, queue);
+        }
+        queue.push(entry);
+        options.signal?.addEventListener(
+          "abort",
+          () => {
+            const idx = queue.indexOf(entry);
+            if (idx >= 0) {
+              queue.splice(idx, 1);
+              reject(new DOMException("Aborted", "AbortError"));
+            }
+          },
+          { once: true },
+        );
+        drainLock(name);
+      });
+    },
+  };
+
+  function createTab(bootId: string, opts: { withLocks?: boolean } = {}) {
+    const tabDom = new JSDOM(`<!doctype html><html lang="zh-CN"><body></body></html>`, {
+      url: "http://localhost:3100/docs/view?path=specs%2Flogin.md",
+    });
+    const tabWin = tabDom.window;
+    tabWin.document.body.dataset.devReload = bootId;
+
+    const scheduled = new Map<number, () => void>();
+    let nextTimerId = 1;
+    let reloads = 0;
+
+    Object.defineProperty(tabWin, "EventSource", {
+      value: FakeEventSource,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(tabWin, "BroadcastChannel", {
+      value: FakeBroadcastChannel,
+      configurable: true,
+      writable: true,
+    });
+    if (opts.withLocks) {
+      Object.defineProperty(tabWin.navigator, "locks", {
+        value: fakeLocks,
+        configurable: true,
+      });
+    }
+    tabWin.setTimeout = ((cb: TimerHandler) => {
+      const id = nextTimerId++;
+      if (typeof cb === "function") scheduled.set(id, cb as () => void);
+      return id;
+    }) as typeof tabWin.setTimeout;
+    tabWin.clearTimeout = ((id?: number) => {
+      if (typeof id === "number") scheduled.delete(id);
+    }) as typeof tabWin.clearTimeout;
+
+    const fakeLocation = Object.assign(Object.create(null), {
+      href: tabWin.location.href,
+      origin: tabWin.location.origin,
+      pathname: tabWin.location.pathname,
+      hash: "",
+      reload() {
+        reloads++;
+      },
+    });
+    const fakeWin = new Proxy(tabWin, {
+      get(target, prop, receiver) {
+        if (prop === "location") return fakeLocation;
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    Object.defineProperty(tabWin.document, "defaultView", {
+      value: fakeWin,
+      configurable: true,
+    });
+
+    const dispose = initPage(tabWin.document);
+    return {
+      dom: tabDom,
+      win: tabWin,
+      doc: tabWin.document,
+      dispose,
+      get reloads() {
+        return reloads;
+      },
+      get pendingTimers() {
+        return scheduled.size;
+      },
+      flushTimers() {
+        const entries = [...scheduled.entries()];
+        scheduled.clear();
+        for (const [, fn] of entries) fn();
+      },
+    };
+  }
+
+  return { sources, createTab };
+}
+
+test("dev reload closes EventSource on navigation, recovers after download beforeunload, and reconnects on BFCache pageshow", async () => {
+  const flushAsync = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const harness = createDevReloadHarness();
+  const tab = harness.createTab("boot-1", { withLocks: true });
+  try {
+    await flushAsync();
+    assert.equal(harness.sources.length, 1);
+    assert.equal(harness.sources[0]?.url, "/__dev/events");
+    assert.equal(harness.sources[0]?.closed, false);
+
+    // Clicking a download link triggers beforeunload without pagehide; connection closes immediately and recovers.
+    tab.win.dispatchEvent(new tab.win.Event("beforeunload"));
+    assert.equal(harness.sources[0]?.closed, true);
+    assert.equal(tab.pendingTimers, 1);
+    tab.flushTimers();
+    await flushAsync();
+    assert.equal(harness.sources.length, 2);
+    assert.equal(harness.sources[1]?.closed, false);
+
+    // Real navigation triggers beforeunload followed by pagehide; recovery timer is cleared and SSE stays closed.
+    tab.win.dispatchEvent(new tab.win.Event("beforeunload"));
+    assert.equal(harness.sources[1]?.closed, true);
+    assert.equal(tab.pendingTimers, 1);
+    tab.win.dispatchEvent(new tab.win.Event("pagehide"));
+    assert.equal(tab.pendingTimers, 0);
+
+    // Restoring from BFCache reconnects a single EventSource.
+    const pageshow = new tab.win.Event("pageshow");
+    Object.defineProperty(pageshow, "persisted", { value: true });
+    tab.win.dispatchEvent(pageshow);
+    await flushAsync();
+    assert.equal(harness.sources.length, 3);
+    assert.equal(harness.sources[2]?.closed, false);
+  } finally {
+    tab.dispose();
+  }
+});
+
+test("dev reload shares a single SSE connection across tabs via Web Locks and broadcasts reload", async () => {
+  const harness = createDevReloadHarness();
+  const tab1 = harness.createTab("boot-1", { withLocks: true });
+  const tab2 = harness.createTab("boot-1", { withLocks: true });
+  try {
+    await Promise.resolve();
+    assert.equal(harness.sources.length, 1, "only the leader tab should open EventSource");
+    assert.equal(harness.sources[0]?.closed, false);
+
+    // When the leader leaves via pagehide, it releases the lock and tab2 takes over with a single connection.
+    tab1.win.dispatchEvent(new tab1.win.Event("pagehide"));
+    assert.equal(harness.sources[0]?.closed, true);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(harness.sources.length, 2);
+    assert.equal(harness.sources[1]?.closed, false);
+
+    // Re-enter tab1 (e.g. restored) so both tabs are active again, then emit a new bootId on leader (tab2).
+    const pageshow = new tab1.win.Event("pageshow");
+    Object.defineProperty(pageshow, "persisted", { value: true });
+    tab1.win.dispatchEvent(pageshow);
+    await Promise.resolve();
+    assert.equal(harness.sources.length, 2, "follower must not open a second SSE connection");
+
+    harness.sources[1]?.emitMessage("boot-2");
+    assert.equal(tab2.reloads, 1);
+    assert.equal(tab1.reloads, 1);
+    assert.equal(harness.sources[1]?.closed, true);
+  } finally {
+    tab1.dispose();
+    tab2.dispose();
+  }
+});
+
+test("dev reload falls back to visibility-scoped SSE when Web Locks are unavailable", () => {
+  const harness = createDevReloadHarness();
+  const tab = harness.createTab("boot-1", { withLocks: false });
+  try {
+    assert.equal(harness.sources.length, 1);
+    assert.equal(harness.sources[0]?.closed, false);
+
+    Object.defineProperty(tab.doc, "visibilityState", { value: "hidden", configurable: true });
+    tab.doc.dispatchEvent(new tab.win.Event("visibilitychange"));
+    assert.equal(harness.sources[0]?.closed, true);
+
+    Object.defineProperty(tab.doc, "visibilityState", { value: "visible", configurable: true });
+    tab.doc.dispatchEvent(new tab.win.Event("visibilitychange"));
+    assert.equal(harness.sources.length, 2);
+    assert.equal(harness.sources[1]?.closed, false);
+  } finally {
+    tab.dispose();
+  }
+});
+
+test("theme menu and account segmented control stay agent-ready, persist cookie, and synchronize state", async () => {
+  // 1. Account page: both top-rail theme menu and appearance segmented control stay in sync
+  const unmountAccount = await mountRoute("/account");
+  try {
+    const components = assertAllLabeled();
+    const labels = components.map((entry) => entry.label);
+    assert.ok(labels.includes("切换主题"), `missing 切换主题 in ${labels.join(", ")}`);
+    assert.ok(labels.includes("主题模式"), `missing 主题模式 in ${labels.join(", ")}`);
+
+    assert.equal(win.document.documentElement.getAttribute("data-color-scheme"), "system");
+    assert.equal(
+      win.document.head.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')?.content,
+      "light dark",
+    );
+
+    const menuGroup = win.document.querySelector<HTMLElement & { value?: string | null }>(
+      "[data-theme-menu]",
+    );
+    const segmented = win.document.querySelector<HTMLElement & { value?: string | null }>(
+      "[data-theme-control]",
+    );
+    assert.ok(menuGroup && segmented);
+
+    // Switch to dark via top-rail menu
+    menuGroup.dispatchEvent(
+      new win.CustomEvent("valuechange", { detail: { value: "dark", reason: "item-press" } }),
+    );
+    await tick();
+    assert.equal(win.document.documentElement.getAttribute("data-color-scheme"), "dark");
+    assert.equal(
+      win.document.head.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')?.content,
+      "dark",
+    );
+    assert.match(win.document.cookie, /spec_clarify_theme=dark/);
+    assert.equal(segmented.value, "dark");
+
+    // Switch to light via agent acting on account segmented control
+    const result = await agent.act({
+      steps: [{ ref: "主题模式", action: "setValue", args: ["light"] }],
+    });
+    assert.equal(result.ok, true, result.error?.message);
+    await tick();
+    assert.equal(win.document.documentElement.getAttribute("data-color-scheme"), "light");
+    assert.equal(
+      win.document.head.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')?.content,
+      "light",
+    );
+    assert.match(win.document.cookie, /spec_clarify_theme=light/);
+    assert.equal(menuGroup.value, "light");
+  } finally {
+    unmountAccount();
+  }
+
+  // 2. Theme state survives Master-Detail Ajax item swap
+  const unmountList = await mountRoute("/?status=all", true, "spec_clarify_theme=dark");
+  const originalFetch = win.fetch;
+  const originalDOMParser = win.DOMParser;
+  try {
+    assert.equal(win.document.documentElement.getAttribute("data-color-scheme"), "dark");
+    win.DOMParser = dom.window.DOMParser;
+    win.fetch = (async (input: string | URL | Request) => {
+      const rawUrl =
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const pathname = new URL(rawUrl, "http://localhost").pathname;
+      return app.request(pathname, {
+        headers: { Cookie: `${pmCookie}; spec_clarify_theme=dark` },
+      });
+    }) as typeof win.fetch;
+
+    const a2Link = win.document.querySelector<HTMLAnchorElement>(
+      '#master-queue [data-item-id="A2"] a.item-link',
+    );
+    assert.ok(a2Link);
+    a2Link.dispatchEvent(
+      new win.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
+    );
+    await tick();
+    assert.equal(
+      win.document.querySelector<HTMLElement>("#detail-stage [data-item-id]")?.dataset.itemId,
+      "A2",
+    );
+    assert.equal(win.document.documentElement.getAttribute("data-color-scheme"), "dark");
+  } finally {
+    win.fetch = originalFetch;
+    win.DOMParser = originalDOMParser;
+    unmountList();
   }
 });

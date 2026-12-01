@@ -9,7 +9,7 @@ A self-hosted site that turns one or more Markdown reviews of your specs into it
 - **源文档修订对比**：支持配置多版本修订目录（`revisions`），提供版本切换与纯服务端渲染的变更对比（Diff）视图。
 - **智能链接标题与紧凑引用**：文档链接优先显示一级标题；审核文档配置了 `title` 时使用配置标题。无标题时显示路径，同类文档标题重复时附加路径区分；指向当前条目默认文档（或单源文档项目）的基线行号引用以紧凑微标（如 `:12`、`图@:12`）展示并附完整悬浮提示，跨文档与修订版引用保留文档标题。
 - **清晰的状态流转**：条目在澄清后被修改会自动标为“需复核”；工程方追问后、产品方回复前标为“待回复”；已澄清条目可进一步标记“已落地”。
-- **角色与安全边界**：账号登录分产品、工程、管理员角色；前端采用服务端渲染 + 本地自托管的 `@ui-sdk/web` Web Components 与 `@ui-sdk/core/web.css`（按内容哈希打包、无外链依赖），CSP 严格限制为 `script-src 'self'`（禁止内联脚本与外链脚本），并内置全站键盘快捷键与浏览器 Agent（WebMCP）支持。
+- **角色与安全边界**：账号登录分产品、工程、管理员角色；前端采用服务端渲染 + 本地自托管的 `@ui-sdk/web` Web Components 与 `@ui-sdk/core/web.css`（按内容哈希打包、无外链依赖），CSP 严格限制为 `script-src 'self'`（禁止内联脚本与外链脚本），支持浅色 / 深色 / 跟随系统主题、全站打印样式、键盘快捷键与浏览器 Agent（WebMCP）。
 - **MCP 与命令行**：内置只读与可选回执写入的 MCP 服务，以及校验、导出、账号管理和内置 Skill 安装命令。
 
 ## 快速开始
@@ -20,7 +20,7 @@ A self-hosted site that turns one or more Markdown reviews of your specs into it
 npm install --save-dev github:aawai/spec-clarify
 ```
 
-npm 12 默认禁止 git 依赖，需要先在项目的 `.npmrc` 中加入 `allow-git=root`。安装时 npm 会自动构建 `dist/`。建议在 `package.json` 中将依赖固定到发布 tag 或某个提交，例如 `github:aawai/spec-clarify#v0.2.3`。
+npm 12 默认禁止 git 依赖，需要先在项目的 `.npmrc` 中加入 `allow-git=root`。安装时 npm 会自动构建 `dist/`。建议在 `package.json` 中将依赖固定到发布 tag 或某个提交，例如 `github:aawai/spec-clarify#v0.3.0`。
 
 在项目根目录编写 `spec-clarify.config.json`，按[审核文档格式](#审核文档格式)准备审核文档后运行：
 

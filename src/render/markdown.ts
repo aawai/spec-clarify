@@ -36,6 +36,10 @@ export interface RefEnv extends AssetEnv {
   defaultDocument?: string;
   /** Document path whose baseline line references render compactly as `:行号` (full target in `title`). */
   compactDocument?: string;
+  /** Per-line default document resolver for full review documents. */
+  defaultDocumentForLine?: (line: number) => string | undefined;
+  /** Per-line compact document resolver for full review documents. */
+  compactDocumentForLine?: (line: number) => string | undefined;
   /** Resolves a document name from the review text; unresolved references stay plain text. */
   resolve(name: string): RefTarget | undefined;
   /** When set, every reference that became a link is appended here, in text order. */
@@ -49,9 +53,28 @@ export interface DocHeading {
   line: number;
 }
 
+export interface DocReviewItemMeta {
+  id: string;
+  line: number;
+  endLine: number;
+  defaultDocument?: string;
+  status: "open" | "clarified" | "stale";
+  statusLabel: string;
+  awaitingReply?: boolean;
+  applied?: boolean;
+}
+
 export interface DocumentEnv extends AssetEnv {
   highlight?: Highlight;
   headings?: DocHeading[];
+  resolve?: RefEnv["resolve"];
+  defaultDocument?: string;
+  compactDocument?: string;
+  defaultDocumentForLine?: (line: number) => string | undefined;
+  compactDocumentForLine?: (line: number) => string | undefined;
+  refs?: DocRef[];
+  reviewItems?: readonly DocReviewItemMeta[];
+  knownItemIds?: ReadonlySet<string>;
 }
 
 /**
@@ -94,13 +117,22 @@ function splitFile(token: string, env: RefEnv): { lead: string; file: string } {
 }
 
 function linkRefs(state: StateCore) {
-  // markdown-it types `env` as `any`; this renderer is always called with a RefEnv.
-  const env: RefEnv = state.env;
-  const compactPath = env.compactDocument ? env.resolve(env.compactDocument)?.path : undefined;
+  // markdown-it types `env` as `any`; this renderer is called with RefEnv or DocumentEnv.
+  const env: Partial<RefEnv> | undefined = state.env;
+  if (!env?.resolve) return;
+  const resolvedEnv = env as RefEnv;
+  let currentLine = 0;
   for (const block of state.tokens) {
+    if (block.map) currentLine = block.map[0] + 1;
     if (block.type !== "inline" || !block.children) continue;
+    const blockLine = block.map ? block.map[0] + 1 : currentLine;
+    const blockDefaultDoc =
+      resolvedEnv.defaultDocumentForLine?.(blockLine) ?? resolvedEnv.defaultDocument;
+    const compactDoc =
+      resolvedEnv.compactDocumentForLine?.(blockLine) ?? resolvedEnv.compactDocument;
+    const compactPath = compactDoc ? resolvedEnv.resolve(compactDoc)?.path : undefined;
     // `；`/`;` closes a clause; within a clause a bare `:行号` follows the last explicit file.
-    let currentFile = env.defaultDocument;
+    let currentFile = blockDefaultDoc;
     let linkDepth = 0;
     const children: Token[] = [];
     for (const child of block.children) {
@@ -121,7 +153,7 @@ function linkRefs(state: StateCore) {
       let cursor = 0;
       for (const match of child.content.matchAll(REF)) {
         const before = child.content.slice(cursor, match.index);
-        if (/[；;]/.test(before)) currentFile = env.defaultDocument;
+        if (/[；;]/.test(before)) currentFile = blockDefaultDoc;
         pushText(state, children, before);
         cursor = match.index + match[0].length;
 
@@ -130,8 +162,8 @@ function linkRefs(state: StateCore) {
         if (bareFile !== undefined) {
           const { lead, file } = bareAtSlash
             ? { lead: "", file: bareFile }
-            : splitFile(bareFile, env);
-          const target = env.resolve(file);
+            : splitFile(bareFile, resolvedEnv);
+          const target = resolvedEnv.resolve(file);
           if (!target) {
             pushText(state, children, match[0]);
             continue;
@@ -162,13 +194,13 @@ function linkRefs(state: StateCore) {
         const { lead, file } = rawFile
           ? atSlash
             ? { lead: "", file: rawFile }
-            : splitFile(rawFile, env)
+            : splitFile(rawFile, resolvedEnv)
           : { lead: "", file: undefined };
         // A `<label>@` prefix only belongs to the reference when it directly precedes the file.
         const label = lead ? "" : matchedLabel;
         pushText(state, children, lead ? matchedLabel + lead : "");
         if (file) currentFile = file;
-        const target = currentFile ? env.resolve(currentFile) : undefined;
+        const target = currentFile ? resolvedEnv.resolve(currentFile) : undefined;
         const prefix = `${label}${file ?? ""}:`;
         (list ?? "").split("、").forEach((range, position) => {
           if (position > 0) pushText(state, children, "、");
@@ -179,7 +211,7 @@ function linkRefs(state: StateCore) {
             return;
           }
           const open = new state.Token("link_open", "a", 1);
-          env.refs?.push({ path: target.path, start, end });
+          resolvedEnv.refs?.push({ path: target.path, start, end });
           open.attrSet(
             "href",
             target.revision
@@ -477,9 +509,6 @@ function annotateLines(state: StateCore) {
   for (const token of state.tokens) {
     if (token.attrGet("class") === "")
       token.attrs = token.attrs?.filter(([name]) => name !== "class") ?? null;
-    if (anchored || token.attrGet("class") !== "hl") continue;
-    token.attrSet("id", "hl");
-    anchored = true;
   }
   if (headings) {
     for (let i = 0; i < state.tokens.length; i++) {
@@ -509,20 +538,199 @@ function annotateLines(state: StateCore) {
       headings.push({ level: Number(token.tag.slice(1)), text, id, line });
     }
   }
+  for (let i = 0; i < state.tokens.length; i++) {
+    const token = state.tokens[i];
+    if (!token || anchored || token.attrGet("class") !== "hl") continue;
+    if (token.type === "heading_open" && token.attrGet("id")) {
+      const inline = state.tokens[i + 1];
+      if (inline?.type === "inline" && inline.children) {
+        const anchorOpen = new state.Token("hl_anchor_open", "span", 1);
+        anchorOpen.attrSet("id", "hl");
+        anchorOpen.attrSet("class", "hl-anchor");
+        anchorOpen.attrSet("aria-hidden", "true");
+        inline.children.unshift(anchorOpen, new state.Token("hl_anchor_close", "span", -1));
+        anchored = true;
+        continue;
+      }
+    }
+    token.attrSet("id", "hl");
+    anchored = true;
+  }
+}
+
+function pushItemIdLink(
+  state: StateCore,
+  out: Token[],
+  id: string,
+  extraClass = "",
+  title?: string,
+) {
+  const open = new state.Token("link_open", "a", 1);
+  open.attrSet("href", `/items/${encodeURIComponent(id)}`);
+  open.attrSet("class", extraClass ? `tag tag--id ${extraClass}` : "tag tag--id");
+  if (title) open.attrSet("title", title);
+  out.push(open);
+  pushText(state, out, id);
+  out.push(new state.Token("link_close", "a", -1));
+}
+
+function pushTagSpan(state: StateCore, out: Token[], className: string, label: string, dot = true) {
+  const open = new state.Token("tag_open", "span", 1);
+  open.attrSet("class", `tag ${className}`);
+  out.push(open);
+  if (dot) {
+    const dotOpen = new state.Token("tag_dot_open", "span", 1);
+    dotOpen.attrSet("class", "tag__dot");
+    dotOpen.attrSet("aria-hidden", "true");
+    out.push(dotOpen, new state.Token("tag_dot_close", "span", -1));
+  }
+  pushText(state, out, label);
+  out.push(new state.Token("tag_close", "span", -1));
+}
+
+function pushItemStatusLink(state: StateCore, out: Token[], item: DocReviewItemMeta) {
+  const open = new state.Token("link_open", "a", 1);
+  open.attrSet("href", `/items/${encodeURIComponent(item.id)}`);
+  open.attrSet("class", "doc-item-status");
+  open.attrSet("title", `打开澄清条目 ${item.id}`);
+  out.push(open);
+  pushTagSpan(state, out, `tag--${item.status}`, item.statusLabel, true);
+  if (item.awaitingReply) pushTagSpan(state, out, "tag--awaiting", "待回复", true);
+  if (item.applied) pushTagSpan(state, out, "tag--applied", "已落地", false);
+  out.push(new state.Token("link_close", "a", -1));
+}
+
+const RELATED_META_PREFIX = /^((?:相关|related)\s*[:：]\s*)(.+)$/i;
+
+function linkReviewItems(state: StateCore) {
+  const env: DocumentEnv | undefined = state.env;
+  const reviewItems = env?.reviewItems;
+  const knownItemIds = env?.knownItemIds;
+  if ((!reviewItems || reviewItems.length === 0) && (!knownItemIds || knownItemIds.size === 0)) {
+    return;
+  }
+  const itemByLine = new Map<number, DocReviewItemMeta>();
+  if (reviewItems) {
+    for (const item of reviewItems) itemByLine.set(item.line, item);
+  }
+
+  for (let i = 0; i < state.tokens.length; i++) {
+    const token = state.tokens[i];
+    if (!token) continue;
+
+    if (token.type === "heading_open" && token.map) {
+      const item = itemByLine.get(token.map[0] + 1);
+      const inline = state.tokens[i + 1];
+      if (!item || inline?.type !== "inline" || !inline.children) continue;
+      const children: Token[] = [];
+      let linkedId = false;
+      for (const child of inline.children) {
+        if (
+          !linkedId &&
+          child.type === "text" &&
+          (child.content === item.id ||
+            (child.content.startsWith(item.id) && /^\s/.test(child.content.slice(item.id.length))))
+        ) {
+          pushItemIdLink(state, children, item.id, "doc-item-id", `查看澄清条目 ${item.id}`);
+          pushText(state, children, child.content.slice(item.id.length));
+          linkedId = true;
+          continue;
+        }
+        children.push(child);
+      }
+      pushItemStatusLink(state, children, item);
+      inline.children = children;
+      continue;
+    }
+
+    if (token.type === "tr_open" && token.map) {
+      const item = itemByLine.get(token.map[0] + 1);
+      if (!item) continue;
+      for (let j = i + 1; j < state.tokens.length; j++) {
+        const cell = state.tokens[j];
+        if (!cell || cell.type === "tr_close") break;
+        if (cell.type !== "td_open") continue;
+        const inline = state.tokens[j + 1];
+        if (
+          inline?.type === "inline" &&
+          inline.children &&
+          inline.children.length > 0 &&
+          !inline.children.some((child) => child.type === "link_open")
+        ) {
+          const open = new state.Token("link_open", "a", 1);
+          open.attrSet("href", `/items/${encodeURIComponent(item.id)}`);
+          open.attrSet("class", "tag tag--id doc-item-id");
+          open.attrSet("title", `查看澄清条目 ${item.id}（${item.statusLabel}）`);
+          const dotOpen = new state.Token("item_dot_open", "span", 1);
+          dotOpen.attrSet("class", `doc-item-dot doc-item-dot--${item.status}`);
+          dotOpen.attrSet("aria-hidden", "true");
+          inline.children = [
+            open,
+            ...inline.children,
+            new state.Token("link_close", "a", -1),
+            dotOpen,
+            new state.Token("item_dot_close", "span", -1),
+          ];
+        }
+        break;
+      }
+      continue;
+    }
+
+    if (token.type === "list_item_open" && knownItemIds && knownItemIds.size > 0) {
+      const next = state.tokens[i + 1];
+      const inline = next?.type === "paragraph_open" ? state.tokens[i + 2] : next;
+      if (inline?.type !== "inline" || !inline.children) continue;
+      const firstTextIndex = inline.children.findIndex((child) => child.type === "text");
+      if (firstTextIndex < 0) continue;
+      const firstText = inline.children[firstTextIndex];
+      const match = firstText ? RELATED_META_PREFIX.exec(firstText.content) : null;
+      if (!match?.[1] || !match[2]) continue;
+      const replaced: Token[] = [];
+      pushText(state, replaced, match[1]);
+      let cursor = 0;
+      let linkedAny = false;
+      for (const idMatch of match[2].matchAll(/[\p{L}\p{N}_-]+/gu)) {
+        const candidate = idMatch[0];
+        if (!knownItemIds.has(candidate)) continue;
+        linkedAny = true;
+        pushText(state, replaced, match[2].slice(cursor, idMatch.index));
+        cursor = idMatch.index + candidate.length;
+        pushItemIdLink(state, replaced, candidate, "", `查看澄清条目 ${candidate}`);
+      }
+      if (!linkedAny) continue;
+      pushText(state, replaced, match[2].slice(cursor));
+      inline.children = [
+        ...inline.children.slice(0, firstTextIndex),
+        ...replaced,
+        ...inline.children.slice(firstTextIndex + 1),
+      ];
+    }
+  }
 }
 
 /**
  * Source documents with line annotations. Raw HTML is rendered only for trusted documents; HTML
  * blocks are wrapped so they can carry line attributes too.
  */
-export function createDocumentRenderer(options: { trustHtml: boolean }) {
+export function createDocumentRenderer(options: { trustHtml: boolean; linkRefs?: boolean }) {
   const md = new MarkdownIt({ html: options.trustHtml, linkify: false });
+  if (options.linkRefs) md.core.ruler.push("doc_refs", linkRefs);
   md.core.ruler.push("asset_refs", linkAssets);
   md.core.ruler.push("line_annotations", annotateLines);
+  if (options.linkRefs) md.core.ruler.push("review_item_links", linkReviewItems);
   md.renderer.rules.html_block = (tokens, index, _options, _env, self) => {
     const token = tokens[index];
     if (!token) return "";
     return `<div${self.renderAttrs(token)}>${token.content}</div>\n`;
   };
+  md.renderer.rules.table_open = (tokens, index, _options, _env, self) => {
+    const token = tokens[index];
+    if (!token) return "<table>\n";
+    const line = token.attrGet("data-line");
+    const lineAttr = line ? ` data-line="${line}"` : "";
+    return `<div class="doc-table-block"${lineAttr}><div class="doc-table-scroll"><table${self.renderAttrs(token)}>\n`;
+  };
+  md.renderer.rules.table_close = () => "</table></div></div>\n";
   return md;
 }
