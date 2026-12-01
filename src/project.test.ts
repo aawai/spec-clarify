@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadProjectConfig, loadWorkspace, SourceError } from "./project.js";
+import { buildConfigJsonSchema, loadProjectConfig, loadWorkspace, SourceError } from "./project.js";
 
 async function withProject(
   files: Record<string, string>,
@@ -264,4 +264,37 @@ test("rejects assets outside the project root including symlink escapes", async 
   } finally {
     await rm(outer, { recursive: true, force: true });
   }
+});
+
+test("accepts $schema in config while keeping strict mode and builds a Draft 2020-12 JSON Schema", async () => {
+  await withProject(
+    { "a.md": LOGIN_REVIEW },
+    {
+      $schema: "./node_modules/spec-clarify/dist/config.schema.json",
+      reviews: [{ path: "a.md" }],
+    },
+    async (configPath) => {
+      const config = await loadProjectConfig(configPath);
+      assert.equal(config.reviews[0]?.path, "a.md");
+    },
+  );
+  await withProject(
+    { "a.md": LOGIN_REVIEW },
+    {
+      $schema: "./node_modules/spec-clarify/dist/config.schema.json",
+      unknownField: true,
+      reviews: [{ path: "a.md" }],
+    },
+    (configPath) => assert.rejects(loadProjectConfig(configPath), /Unrecognized key/),
+  );
+
+  const schema = buildConfigJsonSchema();
+  assert.equal(schema.$schema, "https://json-schema.org/draft/2020-12/schema");
+  assert.equal(schema.additionalProperties, false);
+  assert.deepEqual(schema.required, ["reviews"]);
+  const properties = schema.properties as Record<string, unknown>;
+  assert.ok("$schema" in properties);
+  assert.ok("reviews" in properties);
+  const reviewsProp = properties.reviews as { items?: { anyOf?: Array<Record<string, unknown>> } };
+  assert.equal(reviewsProp.items?.anyOf?.length, 2);
 });

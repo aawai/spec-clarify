@@ -4551,10 +4551,18 @@ function resolveClientBundle(): string {
   return "";
 }
 
-const uiSdkCoreRoot = dirname(createRequire(import.meta.url).resolve("@ui-sdk/core/package.json"));
+function resolveUiSdkCss(): string {
+  const currentDir = dirname(fileURLToPath(import.meta.url));
+  const candidates = [join(currentDir, "ui-sdk.css"), join(currentDir, "../../dist/ui-sdk.css")];
+  for (const path of candidates) {
+    if (existsSync(path)) return readFileSync(path, "utf8");
+  }
+  // Fallback for dev/test via tsx before a full build.
+  return readFileSync(createRequire(import.meta.url).resolve("@ui-sdk/core/web.css"), "utf8");
+}
 
 export const STYLESHEETS: readonly Stylesheet[] = [
-  stylesheet("ui-sdk", readFileSync(join(uiSdkCoreRoot, "dist/web.css"), "utf8")),
+  stylesheet("ui-sdk", resolveUiSdkCss()),
   stylesheet("site", SITE_CSS),
 ];
 
