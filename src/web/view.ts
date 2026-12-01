@@ -256,7 +256,7 @@ export function layout(options: LayoutOptions, body: Html): Html {
                         user
                           ? html`<span class="top-rail__slash" aria-hidden="true">/</span>
                               <nav class="top-nav" aria-label="主导航">
-                                ${navLink("items", "/", "澄清条目")}
+                                ${navLink("items", "/", "待澄清项")}
                                 ${navLink("docs", "/docs", "项目文档")}
                               </nav>`
                           : ""

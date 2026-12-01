@@ -592,7 +592,7 @@ function pushItemStatusLink(state: StateCore, out: Token[], item: DocReviewItemM
   const open = new state.Token("link_open", "a", 1);
   open.attrSet("href", `/items/${encodeURIComponent(item.id)}`);
   open.attrSet("class", "doc-item-status");
-  open.attrSet("title", `打开澄清条目 ${item.id}`);
+  open.attrSet("title", `打开待澄清项 ${item.id}`);
   out.push(open);
   pushTagSpan(state, out, `tag--${item.status}`, item.statusLabel, true);
   if (item.awaitingReply) pushTagSpan(state, out, "tag--awaiting", "待回复", true);
@@ -631,7 +631,7 @@ function linkReviewItems(state: StateCore) {
           (child.content === item.id ||
             (child.content.startsWith(item.id) && /^\s/.test(child.content.slice(item.id.length))))
         ) {
-          pushItemIdLink(state, children, item.id, "doc-item-id", `查看澄清条目 ${item.id}`);
+          pushItemIdLink(state, children, item.id, "doc-item-id", `查看待澄清项 ${item.id}`);
           pushText(state, children, child.content.slice(item.id.length));
           linkedId = true;
           continue;
@@ -660,7 +660,7 @@ function linkReviewItems(state: StateCore) {
           const open = new state.Token("link_open", "a", 1);
           open.attrSet("href", `/items/${encodeURIComponent(item.id)}`);
           open.attrSet("class", "tag tag--id doc-item-id");
-          open.attrSet("title", `查看澄清条目 ${item.id}（${item.statusLabel}）`);
+          open.attrSet("title", `查看待澄清项 ${item.id}（${item.statusLabel}）`);
           const dotOpen = new state.Token("item_dot_open", "span", 1);
           dotOpen.attrSet("class", `doc-item-dot doc-item-dot--${item.status}`);
           dotOpen.attrSet("aria-hidden", "true");
@@ -696,7 +696,7 @@ function linkReviewItems(state: StateCore) {
         linkedAny = true;
         pushText(state, replaced, match[2].slice(cursor, idMatch.index));
         cursor = idMatch.index + candidate.length;
-        pushItemIdLink(state, replaced, candidate, "", `查看澄清条目 ${candidate}`);
+        pushItemIdLink(state, replaced, candidate, "", `查看待澄清项 ${candidate}`);
       }
       if (!linkedAny) continue;
       pushText(state, replaced, match[2].slice(cursor));

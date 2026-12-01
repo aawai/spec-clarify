@@ -1567,7 +1567,7 @@ ${value}</textarea>
     return c.html(
       page(
         c,
-        opts.pageKind === "item" && selectedItem ? selectedItem.id : "澄清条目",
+        opts.pageKind === "item" && selectedItem ? selectedItem.id : "待澄清项",
         "items",
         triageHtml,
         { pageKind: opts.pageKind, headerProgress },
@@ -1957,7 +1957,7 @@ ${valueFor("comment")}</textarea>
           <a class="detail-back-link" href="/${search}">← 返回列表</a>
           <nav class="breadcrumbs" aria-label="面包屑导航">
             <span class="breadcrumbs__item"
-              ><a class="breadcrumbs__link" href="/${search}">澄清条目</a></span
+              ><a class="breadcrumbs__link" href="/${search}">待澄清项</a></span
             >
             <span class="breadcrumbs__separator" aria-hidden="true">/</span>
             <span class="breadcrumbs__item"
