@@ -27,28 +27,37 @@ test("skill path and skill install work without a spec-clarify.config.json", asy
         cwd: dir,
       },
     );
-    assert.equal(skillPath.trim(), resolve("skills/spec-clarify-review"));
+    assert.equal(skillPath.trim(), resolve("skills/spec-clarify"));
 
-    // Default target (.agents/skills/spec-clarify-review)
-    await execFileAsync(process.execPath, [...TSX_ARGS, "skill", "install"], { cwd: dir });
-    const installedDefault = await readFile(
-      join(dir, ".agents/skills/spec-clarify-review/SKILL.md"),
-      "utf8",
+    const expectedFiles = [
+      "SKILL.md",
+      "references/format.md",
+      "references/audit.md",
+      "references/verify.md",
+      "references/query.md",
+      "references/apply.md",
+    ];
+    const sources = await Promise.all(
+      expectedFiles.map((file) => readFile(resolve("skills/spec-clarify", file), "utf8")),
     );
-    const source = await readFile(resolve("skills/spec-clarify-review/SKILL.md"), "utf8");
-    assert.equal(installedDefault, source);
+
+    // Default target (.agents/skills/spec-clarify)
+    await execFileAsync(process.execPath, [...TSX_ARGS, "skill", "install"], { cwd: dir });
+    for (const [index, file] of expectedFiles.entries()) {
+      const installed = await readFile(join(dir, ".agents/skills/spec-clarify", file), "utf8");
+      assert.equal(installed, sources[index]);
+    }
 
     // Custom target
     await execFileAsync(
       process.execPath,
-      [...TSX_ARGS, "skill", "install", "--target", ".claude/skills/spec-clarify-review"],
+      [...TSX_ARGS, "skill", "install", "--target", ".claude/skills/spec-clarify"],
       { cwd: dir },
     );
-    const installedCustom = await readFile(
-      join(dir, ".claude/skills/spec-clarify-review/SKILL.md"),
-      "utf8",
-    );
-    assert.equal(installedCustom, source);
+    for (const [index, file] of expectedFiles.entries()) {
+      const installed = await readFile(join(dir, ".claude/skills/spec-clarify", file), "utf8");
+      assert.equal(installed, sources[index]);
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

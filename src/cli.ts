@@ -30,7 +30,7 @@ const USAGE = `用法：spec-clarify <命令> [选项]
                                          取消已落地标记
   mcp [--write] [--print-config]         以 stdio 模式启动 MCP 服务（默认只读，--write 启用写入）
   skill path                             输出内置 Skill 目录路径
-  skill install [--target <目录>]        安装或更新内置 Skill（默认 .agents/skills/spec-clarify-review）
+  skill install [--target <目录>]        安装或更新内置 Skill（默认 .agents/skills/spec-clarify）
   user add <用户名> --name <姓名> --role <${ROLES.join("|")}>
                                          创建账号并输出初始密码
   user reset-password <用户名>           重置密码并注销该账号所有会话
@@ -224,7 +224,7 @@ async function main(argv: string[]) {
 
     case "skill": {
       const [action] = args;
-      const sourceDir = fileURLToPath(new URL("../skills/spec-clarify-review", import.meta.url));
+      const sourceDir = fileURLToPath(new URL("../skills/spec-clarify", import.meta.url));
       await stat(sourceDir);
       if (action === "path") {
         console.log(sourceDir);
@@ -234,10 +234,10 @@ async function main(argv: string[]) {
         if (values.target !== undefined && !values.target.trim()) {
           throw new UsageError("--target 不能为空");
         }
-        const target = resolve(values.target?.trim() || ".agents/skills/spec-clarify-review");
+        const target = resolve(values.target?.trim() || ".agents/skills/spec-clarify");
         await mkdir(dirname(target), { recursive: true });
         await cp(sourceDir, target, { recursive: true, force: true });
-        console.log(`已安装 spec-clarify-review Skill 至 ${target}`);
+        console.log(`已安装 spec-clarify Skill 至 ${target}`);
         return;
       }
       throw new UsageError(`无效的 skill 子命令：${action ?? ""}`);

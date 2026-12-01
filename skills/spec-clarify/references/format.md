@@ -1,8 +1,3 @@
----
-name: spec-clarify-review
-description: 编写或修订供 spec-clarify 站点逐条澄清的审核文档（review.md），以及对应的 spec-clarify.config.json。用于审核需求/规格文档、整理待产品澄清的问题清单、为 spec-clarify 生成或更新条目，或通过 MCP 读取澄清结论、对比修订差异、回填文档并标记已落地时。
----
-
 # spec-clarify 审核文档约定
 
 [spec-clarify](https://github.com/aawai/spec-clarify) 把一份或多份 Markdown 审核文档拆成条目，交给产品方逐条澄清并保留记录。站点按**条目编号**保存澄清记录，按**条目内容**判断澄清是否过期。下面的约定保证解析成功、编号稳定、引用可以跳转。

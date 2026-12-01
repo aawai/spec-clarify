@@ -24,14 +24,14 @@
 
 - spec-clarify 是自托管的审核意见澄清站点：把一个项目的一份或多份 Markdown 审核文档拆成条目，产品方逐条澄清，工程方评论追问，记录只追加、可导出为 Markdown。界面为中文。
 - 运行形态：单个 Node.js 进程加一个 SQLite 文件，一个配置文件 / 数据库对应一个项目；页面服务端渲染，并加载本地打包的自托管 `@ui-sdk/web` 客户端模块做渐进增强（零外部 CDN 依赖）。
-- 分发方式：Apache-2.0 公开仓库，使用方以 git 依赖安装并固定到发布 tag 或具体提交（安装时由 `prepare` 构建 `dist/`）；未发布到 npm，版本以 GitHub Release（tag `v<package.json 版本>`）发布，当前为 `v0.3.1`。
+- 分发方式：Apache-2.0 公开仓库，使用方以 git 依赖安装并固定到发布 tag 或具体提交（安装时由 `prepare` 构建 `dist/`）；未发布到 npm，版本以 GitHub Release（tag `v<package.json 版本>`）发布，当前为 `v0.4.0`。
 - 技术栈：TypeScript、Hono（`@hono/node-server`）、Zod、markdown-it、`@libsql/client`（SQLite）、`@ui-sdk/core` + `@ui-sdk/web`（Web Components 与 `web.css`）、`@modelcontextprotocol/sdk`；Oxc 工具链使用 Oxlint、Oxfmt 和基于 Rolldown 的 tsdown，类型检查用 TypeScript `tsc`。
 - 使用 `ui-sdk` 前先遵循已安装的 `ui-sdk` skill 并查阅 `node_modules/@ui-sdk/web/docs/llms.txt`（及对应组件文档）。
 
 ## 契约来源
 
 - `README.md` 是面向使用者的契约：配置字段、审核文档格式、`prd-review` 适配器、角色权限、澄清规则、导出与部署、命令行用法。行为变化必须同步它。
-- `skills/spec-clarify-review/SKILL.md` 是交给其他项目 AI 助手的审核文档编写约定，与默认 `markdown` 适配器、行号引用解析和配置 schema 必须一致；修改这些行为时同步更新它。
+- `skills/spec-clarify/`（`SKILL.md` 及 `references/format.md`、`audit.md`、`verify.md`、`query.md`、`apply.md`）是交给其他项目 AI 助手的澄清工作流与审核文档编写约定，与默认 `markdown` 适配器、行号引用解析、MCP 工具和配置 schema 必须一致；修改这些行为时同步更新它。
 - `src/index.ts` 导出的库 API（`loadProjectConfig`、`loadWorkspace`、`SourceError` 及 `Review*` 类型）被下游项目用于校验自己的审核文档，属于公开 contract。
 - 已部署项目的数据库文件、配置文件和审核文档都在使用方手里。当前不提供 schema 迁移（表在启动时以 `CREATE TABLE IF NOT EXISTS` 创建）；改动既有表结构、条目编号规则或 digest 语义会影响已有数据，先说明影响范围再决定，不静默改变。
 
@@ -64,7 +64,7 @@
 
 - `src/`：源代码与同目录测试（`*.test.ts`）；`src/index.ts` 库出口，`src/cli.ts` 可执行入口。
 - `examples/basic/`：虚构的示例项目（两份审核文档、两份源文档），供 `npm run dev` 与 CI 校验使用。
-- `skills/spec-clarify-review/SKILL.md`：审核文档编写约定（Agent Skill）。
+- `skills/spec-clarify/`：内置 Agent Skill（`SKILL.md` 子命令入口，`references/format.md`、`audit.md`、`verify.md`、`query.md`、`apply.md` 参考手册）。
 - `README.md`、`CHANGELOG.md`、`LICENSE`；`.github/workflows/ci.yml`：CI 门禁。
 - `package.json`、`package-lock.json`、`tsconfig.json`、`tsdown.config.ts`：依赖、命令、类型检查与构建配置。
 
@@ -144,7 +144,7 @@
 
 ## 文档与变更日志
 
-配置、审核文档格式、命令行、库 API、角色权限、部署方式、开发流程或用户可观察行为变化时，同步更新 `README.md`；影响审核文档编写约定时同步更新 `skills/spec-clarify-review/SKILL.md`。
+配置、审核文档格式、命令行、库 API、角色权限、部署方式、开发流程或用户可观察行为变化时，同步更新 `README.md`；影响审核文档编写约定时同步更新 `skills/spec-clarify/`。
 
 `CHANGELOG.md` 只记录外部可观察的最终变化，不记录内部重构、测试调整或中间态。新变化写在 `## [Unreleased]` 下；发布时把这些条目移到 `## [<版本>] - <日期>` 章节并保留空的 `## [Unreleased]`。已发布版本的章节不再修改。
 

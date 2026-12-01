@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-01
+
+### Changed
+
+- 将内置 Agent Skill 从 `spec-clarify-review` 更名为 `spec-clarify`，并拆分为子命令路由入口（`skills/spec-clarify/SKILL.md`）与按需加载的参考文档（`references/format.md` 格式与 MCP 契约、`references/audit.md` 多类型需求自适应审核与升版增量复审、`references/verify.md` 澄清文档三层质检、`references/query.md` 状态/列表/详情查询、`references/apply.md` 已澄清结论回填与回执），支持在 AI 助手中以 `spec-clarify audit / revise / verify / status / list / show / apply / help` 执行完整澄清工作流（含错误用法拦截、CLI 命令识别、防静默建库与保守修改安全边界）。
+- 同步更新 `spec-clarify skill path` 与 `spec-clarify skill install` 指向 `skills/spec-clarify`（默认安装路径改为 `.agents/skills/spec-clarify`；已安装旧版 Skill 的项目升级后可手动移除旧的 `.agents/skills/spec-clarify-review` 目录）。
+
 ## [0.3.1] - 2026-12-01
 
 ### Changed
