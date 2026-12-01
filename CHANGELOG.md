@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01
+
 ### Added
 
 - 新增 `spec-clarify init` 初始化命令（交互终端下逐步引导配置、示例审核文档、`.gitignore` 数据库忽略规则、内置 Skill 安装与首个管理员账号创建，中途取消不落盘；传 `-y`/`--yes` 或非交互环境按默认值与参数执行，不覆盖已有配置并自动探测本地 `$schema`）、`-v` / `--version` 版本参数及 `spec-clarify skill check` 已安装 Skill 一致性校验命令。
