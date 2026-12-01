@@ -128,6 +128,8 @@ test("InitWizard completes full interactive flow with CJK input, defaults, and a
 
 test("InitWizard retries invalid review path inline and supports declining optional steps", async () => {
   const dir = await mkdtemp(join(tmpdir(), "spec-clarify-wizard-"));
+  const prevCi = process.env.CI;
+  process.env.CI = "true";
   try {
     const ctx = await prepareInitContext({ cwd: dir, withSkill: false });
     const tty = createMockTty();
@@ -173,6 +175,8 @@ test("InitWizard retries invalid review path inline and supports declining optio
     assert.equal(answers.adminAccount, undefined);
     assert.match(tty.output(), /--review 路径须位于配置目录内/);
   } finally {
+    if (prevCi === undefined) delete process.env.CI;
+    else process.env.CI = prevCi;
     await rm(dir, { recursive: true, force: true });
   }
 });

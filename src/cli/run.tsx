@@ -93,7 +93,7 @@ export async function runInitWizardSession(
         cancelled = true;
       }}
     />,
-    { stdin, stdout, stderr, exitOnCtrlC: false },
+    { stdin, stdout, stderr, exitOnCtrlC: false, interactive: Boolean(stdout.isTTY) },
   );
 
   const handleEof = () => {
