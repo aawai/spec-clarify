@@ -8,6 +8,14 @@ export type Html = HtmlEscapedString | Promise<HtmlEscapedString>;
 
 export type NavSection = "items" | "docs" | "account";
 
+export const THEME_COOKIE = "spec_clarify_theme";
+export const COLOR_SCHEMES = ["system", "light", "dark"] as const;
+export type ColorSchemePreference = (typeof COLOR_SCHEMES)[number];
+
+export function parseColorScheme(value: string | undefined): ColorSchemePreference {
+  return value === "light" || value === "dark" || value === "system" ? value : "system";
+}
+
 const STATUS_TONES: Record<ItemStatus, string> = {
   open: "tag--open",
   clarified: "tag--clarified",
@@ -111,8 +119,91 @@ export interface LayoutOptions {
   pageKind?: string;
   /** Optional compact inline progress widget shown in the top rail on triage pages. */
   headerProgress?: Html;
+  /** Preferred color scheme from cookie (`system` | `light` | `dark`). */
+  colorScheme?: ColorSchemePreference;
   /** Internal dev-only boot ID for SSE live reload. */
   devReloadId?: string;
+}
+
+function themeMenu(colorScheme: ColorSchemePreference): Html {
+  return html`<ui-menu class="rail-theme">
+    <ui-menu-trigger>
+      <button
+        type="button"
+        class="icon-btn theme-trigger"
+        data-variant="ghost"
+        aria-label="切换主题"
+        title="切换主题"
+      >
+        <svg
+          class="theme-icon"
+          data-theme-icon="system"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="3" y="4" width="18" height="12" rx="2" />
+          <path d="M8 20h8" />
+          <path d="M12 16v4" />
+        </svg>
+        <svg
+          class="theme-icon"
+          data-theme-icon="light"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2" />
+          <path d="M12 20v2" />
+          <path d="m4.93 4.93 1.41 1.41" />
+          <path d="m17.66 17.66 1.41 1.41" />
+          <path d="M2 12h2" />
+          <path d="M20 12h2" />
+          <path d="m6.34 17.66-1.41 1.41" />
+          <path d="m19.07 4.93-1.41 1.41" />
+        </svg>
+        <svg
+          class="theme-icon"
+          data-theme-icon="dark"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+        </svg>
+      </button>
+    </ui-menu-trigger>
+    <ui-menu-content side="bottom" align="end" hidden>
+      <ui-menu-radio-group name="color-scheme" default-value="${colorScheme}" data-theme-menu>
+        <ui-menu-group-label>外观主题</ui-menu-group-label>
+        <ui-menu-radio-item value="system" close-on-select>
+          <ui-menu-item-indicator></ui-menu-item-indicator>
+          跟随系统
+        </ui-menu-radio-item>
+        <ui-menu-radio-item value="light" close-on-select>
+          <ui-menu-item-indicator></ui-menu-item-indicator>
+          浅色
+        </ui-menu-radio-item>
+        <ui-menu-radio-item value="dark" close-on-select>
+          <ui-menu-item-indicator></ui-menu-item-indicator>
+          深色
+        </ui-menu-radio-item>
+      </ui-menu-radio-group>
+    </ui-menu-content>
+  </ui-menu>`;
 }
 
 export function layout(options: LayoutOptions, body: Html): Html {
@@ -124,8 +215,10 @@ export function layout(options: LayoutOptions, body: Html): Html {
     hideHeader = false,
     pageKind = "",
     headerProgress,
+    colorScheme = "system",
     devReloadId,
   } = options;
+  const colorSchemeMeta = colorScheme === "system" ? "light dark" : colorScheme;
   const navLink = (section: NavSection, href: string, label: string) =>
     html`<a
       class="top-nav__link"
@@ -135,134 +228,151 @@ export function layout(options: LayoutOptions, body: Html): Html {
     >`;
 
   return html`<!doctype html>
-    <html lang="zh-CN">
+    <html lang="zh-CN" data-color-scheme="${colorScheme}">
       <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="referrer" content="same-origin" />
+        <meta name="color-scheme" content="${colorSchemeMeta}" />
         <title>${pageTitle} · ${siteTitle}</title>
         ${STYLESHEETS.map((sheet) => html`<link rel="stylesheet" href="${sheet.href}" />`)}
         <script type="module" src="${CLIENT_SCRIPT.href}" data-spec-clarify-client></script>
       </head>
       <body data-page="${pageKind}" ${devReloadId ? html` data-dev-reload="${devReloadId}"` : ""}>
-        ${
-          hideHeader
-            ? html`<main class="app-main app-main--bare">${body}</main>`
-            : html`<header class="top-rail">
-                  <div class="top-rail__left">
-                    <a class="brand" href="/">
-                      <span class="brand__mark" aria-hidden="true">SC</span>
-                      <span class="brand__title">${siteTitle}</span>
-                    </a>
+        <ui-preferences data-color-scheme-host>
+          ${
+            hideHeader
+              ? html`<main class="app-main app-main--bare">
+                  <div class="bare-theme">${themeMenu(colorScheme)}</div>
+                  ${body}
+                </main>`
+              : html`<header class="top-rail">
+                    <div class="top-rail__left">
+                      <a class="brand" href="/">
+                        <span class="brand__mark" aria-hidden="true">SC</span>
+                        <span class="brand__title">${siteTitle}</span>
+                      </a>
+                      ${
+                        user
+                          ? html`<span class="top-rail__slash" aria-hidden="true">/</span>
+                              <nav class="top-nav" aria-label="主导航">
+                                ${navLink("items", "/", "澄清条目")}
+                                ${navLink("docs", "/docs", "项目文档")}
+                              </nav>`
+                          : ""
+                      }
+                    </div>
                     ${
                       user
-                        ? html`<span class="top-rail__slash" aria-hidden="true">/</span>
-                            <nav class="top-nav" aria-label="主导航">
-                              ${navLink("items", "/", "澄清条目")}
-                              ${navLink("docs", "/docs", "项目文档")}
-                            </nav>`
-                        : ""
-                    }
-                  </div>
-                  ${
-                    user
-                      ? html`<div class="top-rail__right">
-                          ${headerProgress ?? ""}
-                          <ui-tooltip class="rail-export">
-                            <ui-tooltip-trigger>
+                        ? html`<div class="top-rail__right">
+                            ${headerProgress ?? ""}
+                            <ui-tooltip class="rail-export">
+                              <ui-tooltip-trigger>
+                                <a
+                                  class="rail-action"
+                                  data-variant="ghost"
+                                  data-size="sm"
+                                  href="/export.md"
+                                  >导出</a
+                                >
+                              </ui-tooltip-trigger>
+                              <ui-tooltip-content side="bottom"
+                                >导出全项目澄清记录（不受筛选条件影响）</ui-tooltip-content
+                              >
+                            </ui-tooltip>
+                            ${
+                              pageKind === "list" || pageKind === "item"
+                                ? html`<ui-dialog id="shortcuts-dialog" class="rail-shortcuts">
+                                    <ui-dialog-trigger>
+                                      <button
+                                        type="button"
+                                        class="icon-btn"
+                                        data-variant="ghost"
+                                        aria-label="快捷键"
+                                        title="快捷键（?）"
+                                      >
+                                        ?
+                                      </button>
+                                    </ui-dialog-trigger>
+                                    <ui-dialog-backdrop hidden></ui-dialog-backdrop>
+                                    <ui-dialog-content hidden>
+                                      <div class="dialog-head">
+                                        <div>
+                                          <ui-dialog-title>快捷键</ui-dialog-title>
+                                        </div>
+                                        <ui-dialog-close>
+                                          <button
+                                            type="button"
+                                            class="icon-btn"
+                                            data-variant="ghost"
+                                            aria-label="关闭"
+                                          >
+                                            ×
+                                          </button>
+                                        </ui-dialog-close>
+                                      </div>
+                                      <div class="shortcut-sections">
+                                        <div class="shortcut-group">
+                                          <h3 class="shortcut-group__title">条目导航</h3>
+                                          <dl class="shortcut-list">
+                                            <dt><kbd class="kbd">/</kbd></dt>
+                                            <dd>聚焦搜索框</dd>
+                                            <dt>
+                                              <kbd class="kbd">J</kbd><kbd class="kbd">K</kbd>
+                                            </dt>
+                                            <dd>
+                                              上下移动条目，按 <kbd class="kbd">Enter</kbd> 打开
+                                            </dd>
+                                            <dt>
+                                              <kbd class="kbd">P</kbd><kbd class="kbd">N</kbd>
+                                            </dt>
+                                            <dd>切换上一条 / 下一条</dd>
+                                          </dl>
+                                        </div>
+                                        <div class="shortcut-group">
+                                          <h3 class="shortcut-group__title">澄清与操作</h3>
+                                          <dl class="shortcut-list">
+                                            <dt><kbd class="kbd">C</kbd></dt>
+                                            <dd>聚焦澄清或评论框</dd>
+                                            <dt><kbd class="kbd" data-mod-enter>⌘↵</kbd></dt>
+                                            <dd>提交当前输入框（澄清且有下一条时自动跳转）</dd>
+                                            <dt><kbd class="kbd">?</kbd></dt>
+                                            <dd>显示快捷键</dd>
+                                          </dl>
+                                        </div>
+                                      </div>
+                                    </ui-dialog-content>
+                                  </ui-dialog>`
+                                : ""
+                            }
+                            ${themeMenu(colorScheme)}
+                            <span class="top-rail__sep" aria-hidden="true"></span>
+                            <ui-button>
                               <a
-                                class="rail-action"
+                                class="rail-account user-menu__account"
                                 data-variant="ghost"
                                 data-size="sm"
-                                href="/export.md"
-                                >导出</a
+                                href="/account"
+                                ${active === "account" ? html`aria-current="page"` : ""}
+                                >${user.displayName}<span class="user-menu__role"
+                                  >· ${ROLE_LABELS[user.role]}</span
+                                ></a
                               >
-                            </ui-tooltip-trigger>
-                            <ui-tooltip-content side="bottom"
-                              >导出全项目澄清记录（不受筛选条件影响）</ui-tooltip-content
-                            >
-                          </ui-tooltip>
-                          <ui-dialog id="shortcuts-dialog" class="rail-shortcuts">
-                            <ui-dialog-trigger>
-                              <button
-                                type="button"
-                                class="icon-btn"
-                                data-variant="ghost"
-                                aria-label="快捷键"
-                                title="快捷键（?）"
-                              >
-                                ?
-                              </button>
-                            </ui-dialog-trigger>
-                            <ui-dialog-backdrop hidden></ui-dialog-backdrop>
-                            <ui-dialog-content hidden>
-                              <div class="dialog-head">
-                                <div>
-                                  <ui-dialog-title>快捷键</ui-dialog-title>
-                                </div>
-                                <ui-dialog-close>
-                                  <button
-                                    type="button"
-                                    class="icon-btn"
-                                    data-variant="ghost"
-                                    aria-label="关闭"
-                                  >
-                                    ×
-                                  </button>
-                                </ui-dialog-close>
-                              </div>
-                              <div class="shortcut-sections">
-                                <div class="shortcut-group">
-                                  <h3 class="shortcut-group__title">条目导航</h3>
-                                  <dl class="shortcut-list">
-                                    <dt><kbd class="kbd">/</kbd></dt>
-                                    <dd>聚焦搜索框</dd>
-                                    <dt><kbd class="kbd">J</kbd><kbd class="kbd">K</kbd></dt>
-                                    <dd>上下移动条目，按 <kbd class="kbd">Enter</kbd> 打开</dd>
-                                    <dt><kbd class="kbd">P</kbd><kbd class="kbd">N</kbd></dt>
-                                    <dd>切换上一条 / 下一条</dd>
-                                  </dl>
-                                </div>
-                                <div class="shortcut-group">
-                                  <h3 class="shortcut-group__title">澄清与操作</h3>
-                                  <dl class="shortcut-list">
-                                    <dt><kbd class="kbd">C</kbd></dt>
-                                    <dd>聚焦澄清或评论框</dd>
-                                    <dt><kbd class="kbd" data-mod-enter>⌘↵</kbd></dt>
-                                    <dd>提交当前输入框（澄清且有下一条时自动跳转）</dd>
-                                    <dt><kbd class="kbd">?</kbd></dt>
-                                    <dd>显示快捷键</dd>
-                                  </dl>
-                                </div>
-                              </div>
-                            </ui-dialog-content>
-                          </ui-dialog>
-                          <span class="top-rail__sep" aria-hidden="true"></span>
-                          <ui-button>
-                            <a
-                              class="rail-account user-menu__account"
-                              data-variant="ghost"
-                              data-size="sm"
-                              href="/account"
-                              ${active === "account" ? html`aria-current="page"` : ""}
-                              >${user.displayName}<span class="user-menu__role"
-                                >· ${ROLE_LABELS[user.role]}</span
-                              ></a
-                            >
-                          </ui-button>
-                          <form method="post" action="/logout" class="rail-logout-form">
-                            <ui-button>
-                              <button type="submit" data-variant="ghost" data-size="sm">
-                                退出登录
-                              </button>
                             </ui-button>
-                          </form>
-                        </div>`
-                      : ""
-                  }
-                </header>
-                <main class="app-stage">${body}</main>`
-        }
+                            <form method="post" action="/logout" class="rail-logout-form">
+                              <ui-button>
+                                <button type="submit" data-variant="ghost" data-size="sm">
+                                  退出登录
+                                </button>
+                              </ui-button>
+                            </form>
+                          </div>`
+                        : html`<div class="top-rail__right">${themeMenu(colorScheme)}</div>`
+                    }
+                  </header>
+                  <main class="app-stage">${body}</main>`
+          }
+        </ui-preferences>
       </body>
     </html>`;
 }

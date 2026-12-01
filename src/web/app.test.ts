@@ -10,6 +10,7 @@ import { openDatabase } from "../store/database.js";
 import { EntryStore } from "../store/entries.js";
 import { UserStore } from "../store/users.js";
 import { createApp } from "./app.js";
+import { STYLESHEETS } from "./style.js";
 
 const REVIEW = `# 审核
 
@@ -1239,5 +1240,235 @@ test("copy regressions: password max-length Chinese error, 503 multiline guidanc
       brokenHtml,
       /<p>[^<]*Duplicate item ID[^<]*<\/p>\s*<p class="muted">请修复文档后刷新页面；恢复前全站暂停访问与提交。<\/p>/,
     );
+  });
+});
+
+test("doc view isolates review raw HTML, links review items & source backlinks, omits redundant H1 in TOC, and scopes shortcuts dialog", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-doc-view-"));
+  await mkdir(join(dir, "specs/files"), { recursive: true });
+  await writeFile(
+    join(dir, "specs/login.md"),
+    [
+      "# 登录",
+      "",
+      "## 认证",
+      "",
+      '<span class="source-raw-ok">trusted-html</span>',
+      "",
+      "### 锁定",
+      "",
+      "输错 5 次锁定。",
+    ].join("\n"),
+  );
+  await writeFile(join(dir, "specs/files/guide.pdf"), "%PDF-1.4\n%fake\n");
+  await writeFile(
+    join(dir, "review.md"),
+    [
+      "# 产品审核",
+      "",
+      "## 登录",
+      "",
+      "### A1 锁定时长",
+      "- 文档：specs/login.md",
+      "- 相关：A2",
+      "",
+      ':9 未写锁定时长。<span class="review-raw-bad">xss</span>',
+      "",
+      "### A2 会话续期",
+      "",
+      "未说明是否续期。",
+    ].join("\n"),
+  );
+  await writeFile(
+    join(dir, "spec-clarify.config.json"),
+    JSON.stringify({
+      documents: ["specs/*.md"],
+      assets: ["specs/files/*"],
+      reviews: [{ path: "review.md" }],
+      database: "db.sqlite",
+      trustDocumentHtml: true,
+    }),
+  );
+  const config = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
+  const client = await openDatabase(config.databasePath);
+  try {
+    const users = new UserStore(client);
+    const passwordHash = await hashPassword("password-1");
+    await users.create({ username: "pm", displayName: "产品", role: "product", passwordHash });
+    const entries = new EntryStore(client);
+    const app = createApp({ config, entries, users });
+    const pm = await signIn(app, "pm");
+
+    // Source doc: renders trusted raw HTML, shows backlinks to A1, lists sidebar assets, omits single H1 in TOC, hides triage shortcuts dialog
+    const srcView = await (
+      await app.request("/docs/view?path=specs%2Flogin.md", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(srcView, /<span class="source-raw-ok">trusted-html<\/span>/);
+    assert.match(srcView, /id="doc-related-items"/);
+    assert.match(srcView, /关联审核条目（1）/);
+    assert.match(srcView, /href="\/items\/A1"/);
+    assert.match(srcView, /href="\/docs\/view\?path=specs%2Flogin\.md&amp;line=9&amp;end=9#hl"/);
+    assert.match(srcView, /<div class="group-nav__section">文件资源<\/div>/);
+    assert.match(srcView, /guide\.pdf/);
+    assert.match(srcView, /class="doc-toc__item doc-toc__item--l2 doc-toc__item--d0"/);
+    assert.match(srcView, /class="doc-toc__item doc-toc__item--l3 doc-toc__item--d1"/);
+    assert.doesNotMatch(srcView, /<aside class="doc-toc"[\s\S]*?href="#sec-1"/);
+    assert.match(srcView, /data-doc-toc-drawer/);
+    assert.doesNotMatch(srcView, /id="shortcuts-dialog"/);
+
+    // Review doc: MUST escape raw HTML even when trustDocumentHtml=true, links items/refs/related IDs, shows topbar path & progress
+    const revView = await (
+      await app.request("/docs/view?path=review.md", { headers: { Cookie: pm } })
+    ).text();
+    assert.doesNotMatch(revView, /<span class="review-raw-bad">/);
+    assert.match(revView, /&lt;span class=&quot;review-raw-bad&quot;&gt;/);
+    assert.match(revView, /href="\/items\/A1" class="tag tag--id doc-item-id"/);
+    assert.match(revView, /href="\/items\/A1" class="doc-item-status"/);
+    assert.match(revView, /href="\/items\/A2" class="tag tag--id"/);
+    assert.match(revView, /href="\/docs\/view\?path=specs%2Flogin\.md&amp;line=9&amp;end=9#hl"/);
+    assert.match(revView, /共 2 条 · 已澄清\s+0\/2/);
+    assert.match(revView, /review\.md/);
+    assert.doesNotMatch(revView, /id="shortcuts-dialog"/);
+
+    // Triage list page still renders shortcuts dialog
+    const listPage = await (await app.request("/", { headers: { Cookie: pm } })).text();
+    assert.match(listPage, /id="shortcuts-dialog"/);
+  } finally {
+    client.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("UI audit regressions: stylesheet primitives, engineer workbench comment placement, and stale alert prefill trigger", async () => {
+  const siteCss = STYLESHEETS.map((sheet) => sheet.css).join("\n");
+  for (const selector of [
+    ".asset-ref",
+    ".asset-preview",
+    ".field__label-row",
+    '[data-variant="ghost"]',
+    '[data-size="sm"]',
+    "--text-reading",
+    "--text-base",
+    "--text-sm",
+    "--ink-body",
+    "--ink-4",
+    "--motion-fast",
+    "--ease-out",
+    "text-autospace: normal",
+    "text-wrap: balance",
+    "prefers-reduced-motion: reduce",
+    "[data-starting-style]",
+    "[data-ending-style]",
+  ]) {
+    assert.ok(siteCss.includes(selector), `expected site stylesheet to define ${selector}`);
+  }
+  assert.doesNotMatch(
+    siteCss,
+    /font-size:\s*14\.5px/,
+    "entry body must not invert prose hierarchy",
+  );
+  assert.doesNotMatch(siteCss, /font-weight:\s*650/, "avoid non-standard CJK font-weight 650");
+  assert.doesNotMatch(
+    siteCss,
+    /\bfont-size:\s*\d+\.5px\b/,
+    "use integer type scale tokens without 0.5px sizes",
+  );
+
+  await withSite(async ({ app, writeReview }) => {
+    const pm = await signIn(app, "pm");
+    const dev = await signIn(app, "dev");
+
+    // Engineer viewing an unclarified item sees both readonly-note and comment composer inside .detail-workbench
+    const devOpen = await (await app.request("/items/A2", { headers: { Cookie: dev } })).text();
+    const workbenchMatch = /<aside class="detail-scroll detail-workbench"[\s\S]*?<\/aside>/.exec(
+      devOpen,
+    );
+    assert.ok(workbenchMatch?.[0], "expected detail-workbench aside");
+    assert.match(workbenchMatch[0], /readonly-note/);
+    assert.match(workbenchMatch[0], /id="comment"/);
+    assert.doesNotMatch(
+      devOpen,
+      /class="detail-section discussion-group detail-block--discussion"/,
+      "engineer with no history should not render empty discussion-group in detail-context",
+    );
+
+    // Clarify A1, then modify A1 to trigger stale banner and verify data-prefill-trigger on the alert link
+    const a1 = await formValues(app, pm, "A1");
+    await post(app, pm, "/items/A1/clarifications", {
+      body: "锁定 15 分钟",
+      digest: a1.digest,
+      base: "0",
+    });
+    await writeReview(REVIEW.replace(":3 未写锁定时长。", ":3 未写锁定时长与解锁条件。"));
+    const staleHtml = await (await app.request("/items/A1", { headers: { Cookie: pm } })).text();
+    assert.match(
+      staleHtml,
+      /alert--danger[\s\S]*?data-prefill-trigger[\s\S]*?>\s*载入上一版正文\s*<\/a\s*>/,
+    );
+  });
+});
+
+test("color scheme cookie drives SSR attributes under strict CSP, and dark/print CSS contracts are present", async () => {
+  const siteCss = STYLESHEETS.map((sheet) => sheet.css).join("\n");
+  for (const snippet of [
+    "color-scheme: light dark",
+    '[data-color-scheme="dark"]',
+    '[data-color-scheme="light"]',
+    "light-dark(",
+    "@page",
+    "@media print",
+    "color-scheme: light",
+    "print-color-adjust: exact",
+    ".discussion-group__history ui-collapsible-panel",
+    ".doc-table-scroll",
+  ]) {
+    assert.ok(siteCss.includes(snippet), `expected stylesheet to contain ${snippet}`);
+  }
+
+  await withSite(async ({ app }) => {
+    const pm = await signIn(app, "pm");
+
+    // Default (no theme cookie): system scheme, strict CSP, no inline script
+    const defaultRes = await app.request("/", { headers: { Cookie: pm } });
+    assert.match(defaultRes.headers.get("Content-Security-Policy") ?? "", /script-src 'self'/);
+    const defaultHtml = await defaultRes.text();
+    assert.match(defaultHtml, /<html lang="zh-CN" data-color-scheme="system">/);
+    assert.match(defaultHtml, /<meta name="color-scheme" content="light dark" \/>/);
+    assert.match(defaultHtml, /data-theme-menu/);
+    assert.match(defaultHtml, /default-value="system"[\s\S]*?data-theme-menu/);
+    assert.doesNotMatch(defaultHtml, /<script(?![^>]*\bsrc=)[^>]*>/);
+
+    // Explicit dark cookie propagates across login, triage, item, docs, and account pages
+    const darkCookie = `${pm}; spec_clarify_theme=dark`;
+    for (const [path, cookie] of [
+      ["/login", "spec_clarify_theme=dark"],
+      ["/", darkCookie],
+      ["/items/A1", darkCookie],
+      ["/docs", darkCookie],
+      ["/account", darkCookie],
+    ] as const) {
+      const html = await (await app.request(path, { headers: { Cookie: cookie } })).text();
+      assert.match(html, /<html lang="zh-CN" data-color-scheme="dark">/, `dark attr on ${path}`);
+      assert.match(html, /<meta name="color-scheme" content="dark" \/>/, `dark meta on ${path}`);
+      assert.match(html, /default-value="dark"/, `dark default-value on ${path}`);
+    }
+
+    // Explicit light cookie
+    const lightHtml = await (
+      await app.request("/account", { headers: { Cookie: `${pm}; spec_clarify_theme=light` } })
+    ).text();
+    assert.match(lightHtml, /<html lang="zh-CN" data-color-scheme="light">/);
+    assert.match(lightHtml, /<meta name="color-scheme" content="light" \/>/);
+    assert.match(lightHtml, /data-theme-control/);
+
+    // Malformed / untrusted cookie value safely falls back to system
+    const invalidHtml = await (
+      await app.request("/", {
+        headers: { Cookie: `${pm}; spec_clarify_theme=neon" onclick="alert(1)` },
+      })
+    ).text();
+    assert.match(invalidHtml, /<html lang="zh-CN" data-color-scheme="system">/);
+    assert.match(invalidHtml, /<meta name="color-scheme" content="light dark" \/>/);
+    assert.doesNotMatch(invalidHtml, /onclick=/);
   });
 });

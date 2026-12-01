@@ -34,6 +34,7 @@ import {
   createReviewRenderer,
   docHref,
   type DocHeading,
+  type DocReviewItemMeta,
   type RefEnv,
 } from "../render/markdown.js";
 import {
@@ -60,10 +61,12 @@ import {
   awaitingChip,
   emptyState,
   layout,
+  parseColorScheme,
   progressBar,
   severityChip,
   staleChip,
   statusChip,
+  THEME_COOKIE,
   type Html,
   type NavSection,
 } from "./view.js";
@@ -428,6 +431,7 @@ ${value}</textarea>
           <div class="form-actions">
             <span class="field-hint">支持 Markdown 与 <code>文件:行号</code></span>
             <div class="form-actions__right">
+              <span class="char-count" data-inline-char-count aria-live="off"></span>
               <ui-button>
                 <button
                   type="button"
@@ -439,7 +443,9 @@ ${value}</textarea>
                 </button>
               </ui-button>
               <ui-button>
-                <button type="submit" data-variant="solid" data-size="sm">发表评论</button>
+                <button type="submit" data-variant="solid" data-size="sm">
+                  发表评论 <kbd class="kbd" data-mod-enter aria-hidden="true">⌘↵</kbd>
+                </button>
               </ui-button>
             </div>
           </div>
@@ -639,6 +645,7 @@ ${value}</textarea>
   const reviewMd = createReviewRenderer();
   const entryMd = createReviewRenderer({ breaks: true });
   const documentMd = createDocumentRenderer({ trustHtml: config.trustDocumentHtml });
+  const reviewDocumentMd = createDocumentRenderer({ trustHtml: false, linkRefs: true });
   const loginFailures = new Map<string, { count: number; lockedUntil: number }>();
   const receipts = new Map<
     string,
@@ -665,6 +672,7 @@ ${value}</textarea>
         hideHeader: opts?.hideHeader,
         pageKind: opts?.pageKind,
         headerProgress: opts?.headerProgress,
+        colorScheme: parseColorScheme(getCookie(c, THEME_COOKIE)),
         devReloadId: devReloadId && c.get("session")?.user ? devReloadId : undefined,
       },
       body,
@@ -778,7 +786,7 @@ ${value}</textarea>
             <span class="brand__mark" aria-hidden="true">SC</span>
             <span>${config.title}</span>
           </div>
-          <form method="post" action="/login" class="panel panel--padded form login-card">
+          <form method="post" action="/login" class="form login-card">
             <div class="login-head">
               <h1>登录</h1>
             </div>
@@ -866,32 +874,49 @@ ${value}</textarea>
     app.get("/__dev/events", (c) => {
       const encoder = new TextEncoder();
       let timer: ReturnType<typeof setInterval> | undefined;
+      let onAbort: (() => void) | undefined;
+      const clearTimer = () => {
+        if (timer) {
+          clearInterval(timer);
+          timer = undefined;
+        }
+      };
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
+          const cleanup = () => {
+            clearTimer();
+            if (onAbort) {
+              c.req.raw.signal.removeEventListener("abort", onAbort);
+              onAbort = undefined;
+            }
+            try {
+              controller.close();
+            } catch {
+              // Stream already closed.
+            }
+          };
+          if (c.req.raw.signal.aborted) {
+            cleanup();
+            return;
+          }
           controller.enqueue(encoder.encode(`retry: 300\ndata: ${devReloadId}\n\n`));
           timer = setInterval(() => {
             try {
               controller.enqueue(encoder.encode(": ping\n\n"));
             } catch {
-              if (timer) clearInterval(timer);
+              clearTimer();
             }
           }, 25_000);
           timer.unref?.();
-          c.req.raw.signal.addEventListener(
-            "abort",
-            () => {
-              if (timer) clearInterval(timer);
-              try {
-                controller.close();
-              } catch {
-                // Stream already closed.
-              }
-            },
-            { once: true },
-          );
+          onAbort = cleanup;
+          c.req.raw.signal.addEventListener("abort", cleanup, { once: true });
         },
         cancel() {
-          if (timer) clearInterval(timer);
+          clearTimer();
+          if (onAbort) {
+            c.req.raw.signal.removeEventListener("abort", onAbort);
+            onAbort = undefined;
+          }
         },
       });
       return new Response(stream, {
@@ -913,6 +938,7 @@ ${value}</textarea>
 
   const accountPage = (c: Context<Env>, notice?: Html, httpStatus: 200 | 422 = 200) => {
     const { user } = session(c);
+    const colorScheme = parseColorScheme(getCookie(c, THEME_COOKIE));
     return c.html(
       page(
         c,
@@ -940,6 +966,27 @@ ${value}</textarea>
                   >
                 </dd>
               </dl>
+            </div>
+          </section>
+          <section class="settings-section settings-section--appearance">
+            <div class="settings-section__info">
+              <h2 class="section-title">外观</h2>
+              <p class="muted">切换浅色、深色或跟随系统主题，偏好保存在当前浏览器。</p>
+            </div>
+            <div class="settings-section__content">
+              <ui-field>
+                <ui-field-label>主题模式</ui-field-label>
+                <ui-segmented-control
+                  name="color-scheme"
+                  default-value="${colorScheme}"
+                  data-theme-control
+                >
+                  <ui-segmented-control-indicator></ui-segmented-control-indicator>
+                  <ui-segmented-control-item value="system">跟随系统</ui-segmented-control-item>
+                  <ui-segmented-control-item value="light">浅色</ui-segmented-control-item>
+                  <ui-segmented-control-item value="dark">深色</ui-segmented-control-item>
+                </ui-segmented-control>
+              </ui-field>
             </div>
           </section>
           <section class="settings-section">
@@ -1037,6 +1084,20 @@ ${value}</textarea>
     const sourceDocs = workspace.documents.filter((doc) => !reviewPaths.has(doc.path));
     return sourceDocs.length === 1 ? sourceDocs[0]?.path : undefined;
   };
+  const docResolver =
+    (workspace: Workspace): RefEnv["resolve"] =>
+    (name) => {
+      const doc = workspace.resolve(name);
+      if (!doc) return undefined;
+      return {
+        path: doc.path,
+        lineCount: doc.lineCount,
+        title: documentLabel(workspace, name),
+        revision: doc.revision
+          ? { id: doc.revision.id, basePath: doc.revision.basePath }
+          : undefined,
+      };
+    };
   const refEnv = (workspace: Workspace, item: ReviewItem): RefEnv => {
     const defaultDocument = item.defaultDocument ?? item.group.defaultDocument;
     return {
@@ -1046,19 +1107,54 @@ ${value}</textarea>
       fallbackDocument: item.group.source,
       assets: workspace.assets,
       resolveAsset: workspace.resolveAsset,
-      resolve: (name) => {
-        const doc = workspace.resolve(name);
-        if (!doc) return undefined;
-        return {
-          path: doc.path,
-          lineCount: doc.lineCount,
-          title: documentLabel(workspace, name),
-          revision: doc.revision
-            ? { id: doc.revision.id, basePath: doc.revision.basePath }
-            : undefined,
-        };
-      },
+      resolve: docResolver(workspace),
     };
+  };
+  const findRelatedReviewItems = (
+    workspace: Workspace,
+    docPath: string,
+    activeDocPath: string,
+    activity: Map<string, ItemActivity>,
+  ): Array<{
+    item: ReviewItem;
+    state: ItemState;
+    ranges: Array<{ start: number; end: number }>;
+  }> => {
+    const matchesTarget = (refPath: string): boolean => {
+      if (refPath === activeDocPath || refPath === docPath) return true;
+      const resolved = workspace.resolve(refPath);
+      return resolved?.path === docPath || resolved?.revision?.basePath === docPath;
+    };
+    const results: Array<{
+      item: ReviewItem;
+      state: ItemState;
+      ranges: Array<{ start: number; end: number }>;
+    }> = [];
+    for (const item of workspace.review.items) {
+      const refs: DocRef[] = [];
+      const env: RefEnv = { ...refEnv(workspace, item), refs };
+      for (const field of item.fields) reviewMd.renderInline(field.value, env);
+      if (item.body) reviewMd.render(item.body, env);
+      const seen = new Set<string>();
+      const ranges: Array<{ start: number; end: number }> = [];
+      for (const ref of refs) {
+        if (!matchesTarget(ref.path)) continue;
+        const key = `${ref.start}-${ref.end}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        ranges.push({ start: ref.start, end: ref.end });
+      }
+      const defaultDocName = item.defaultDocument ?? item.group.defaultDocument;
+      const defaultDoc = defaultDocName ? workspace.resolve(defaultDocName) : undefined;
+      const defaultDocMatches =
+        defaultDoc?.path === docPath ||
+        defaultDoc?.path === activeDocPath ||
+        defaultDoc?.revision?.basePath === docPath;
+      if (ranges.length === 0 && !defaultDocMatches) continue;
+      ranges.sort((a, b) => a.start - b.start || a.end - b.end);
+      results.push({ item, state: itemState(item, activity.get(item.id)), ranges });
+    }
+    return results;
   };
   const severity = (value: string) => severityChip(value, config.severities);
 
@@ -1350,7 +1446,29 @@ ${value}</textarea>
         })
       : {
           skipLink: "" as Html,
-          stageHtml: html`<div class="detail-empty" aria-hidden="true"></div>`,
+          stageHtml: html`<div class="detail-empty">
+            <div class="detail-empty__inner">
+              <span class="detail-empty__mark mono" aria-hidden="true">0</span>
+              <p class="detail-empty__title">
+                ${
+                  activeFilter
+                    ? "当前筛选下暂无条目"
+                    : review.items.length
+                      ? "当前分类已全部处理"
+                      : "暂无审核条目"
+                }
+              </p>
+              <p class="detail-empty__hint muted">
+                ${
+                  activeFilter
+                    ? "调整分组、状态或关键词，或清除筛选以查看全部条目。"
+                    : review.items.length
+                      ? "可切换至「全部」回顾既有结论，或前往项目文档查看原文。"
+                      : "在配置关联的审核文档中添加条目后刷新页面即可。"
+                }
+              </p>
+            </div>
+          </div>`,
         };
 
     const triageHtml = html`${detail.skipLink}
@@ -1670,7 +1788,11 @@ ${value}</textarea>
                 : html`<span class="field__label-actions">
                     <span class="prefill-status field-hint" data-prefill-status hidden></span>
                     <ui-button>
-                      <a data-size="sm" href="${prefillHref}" data-prefill-trigger
+                      <a
+                        data-variant="ghost"
+                        data-size="sm"
+                        href="${prefillHref}"
+                        data-prefill-trigger
                         >载入上一版正文</a
                       >
                     </ui-button>
@@ -1764,6 +1886,65 @@ ${valueFor("clarification")}</textarea>
             <p class="readonly-note">待产品或管理员澄清</p>
           </section>`;
 
+    const commentFormInner = html`<form
+      method="post"
+      action="${action("comments")}"
+      class="form"
+      data-ajax-detail
+    >
+      ${commentError}
+      <input type="hidden" name="digest" value="${item.digest}" />
+      <ui-field name="body">
+        <ui-field-label class="sr-only">评论内容</ui-field-label>
+        <span class="draft-status field-hint" data-draft-status-for="comment-body" hidden></span>
+        <ui-textarea auto-resize submit-shortcut="mod+enter">
+          <textarea
+            id="comment-body"
+            name="body"
+            ${!canClarify(user.role) ? html`accesskey="c"` : ""}
+            rows="3"
+            required
+            maxlength="5000"
+            data-draft-key="comment:${item.id}"
+            data-server-value="${form?.kind === "comment" && !anchorMatchesExcerpt ? "1" : "0"}"
+            placeholder="输入评论或追问（提交后标记「待回复」）"
+          >
+${valueFor("comment")}</textarea>
+        </ui-textarea>
+        <ui-field-error></ui-field-error>
+      </ui-field>
+      <div class="form-actions">
+        <span class="field-hint">支持 Markdown 与 <code>文件:行号</code></span>
+        <div class="form-actions__right">
+          <span class="char-count" data-char-count-for="comment-body" aria-live="off"></span>
+          <ui-button>
+            <button type="submit">发表评论</button>
+          </ui-button>
+        </div>
+      </div>
+    </form>`;
+
+    const commentSectionHtml =
+      excerpts.length > 0
+        ? html`<ui-collapsible
+            id="comment"
+            class="discussion-group__composer discussion-group__composer--collapsible"
+            default-open
+          >
+            <ui-collapsible-trigger>
+              <button type="button" class="section-collapsible__trigger" aria-expanded="true">
+                整体评论
+              </button>
+            </ui-collapsible-trigger>
+            <ui-collapsible-panel keep-mounted>
+              <div class="section-collapsible__body">${commentFormInner}</div>
+            </ui-collapsible-panel>
+          </ui-collapsible>`
+        : html`<section id="comment" class="discussion-group__composer">
+            <h2 class="section-title">评论</h2>
+            ${commentFormInner}
+          </section>`;
+
     const skipLink =
       canClarify(user.role) && clarifyOpen
         ? html`<a class="skip-link" href="#clarify-body">跳至澄清输入框</a>`
@@ -1848,6 +2029,7 @@ ${valueFor("clarification")}</textarea>
                       ? clarification
                         ? html`审核文档已更新，请核对最新内容后重新提交澄清（可「<a
                               href="${prefillHref}"
+                              data-prefill-trigger
                               >载入上一版正文</a
                             >」对照修订）`
                         : "审核文档已更新，请核对最新内容后重新提交澄清"
@@ -1927,107 +2109,42 @@ ${valueFor("clarification")}</textarea>
                   })
                 : ""
             }
-            <div class="detail-section discussion-group detail-block--discussion">
-              ${
-                visibleHistory.length > 0
-                  ? html`<ui-collapsible
-                      class="discussion-group__history"
-                      ${historyOpen ? "default-open" : ""}
-                    >
-                      <ui-collapsible-trigger>
-                        <button
-                          type="button"
-                          class="section-collapsible__trigger"
-                          aria-expanded="${historyOpen ? "true" : "false"}"
-                        >
-                          处理记录（${visibleHistory.length}）
-                        </button>
-                      </ui-collapsible-trigger>
-                      <ui-collapsible-panel
-                        keep-mounted
-                        hidden-until-found
-                        ${historyOpen ? "" : html`hidden="until-found"`}
-                      >
-                        <div class="section-collapsible__body">
-                          <ol class="timeline">
-                            ${visibleHistory.map(entryView)}
-                          </ol>
-                        </div>
-                      </ui-collapsible-panel>
-                    </ui-collapsible>`
-                  : ""
-              }
-              ${(() => {
-                const commentFormInner = html`<form
-                  method="post"
-                  action="${action("comments")}"
-                  class="form"
-                  data-ajax-detail
-                >
-                  ${commentError}
-                  <input type="hidden" name="digest" value="${item.digest}" />
-                  <ui-field name="body">
-                    <ui-field-label class="sr-only">评论内容</ui-field-label>
-                    <span
-                      class="draft-status field-hint"
-                      data-draft-status-for="comment-body"
-                      hidden
-                    ></span>
-                    <ui-textarea auto-resize submit-shortcut="mod+enter">
-                      <textarea
-                        id="comment-body"
-                        name="body"
-                        ${!canClarify(user.role) ? html`accesskey="c"` : ""}
-                        rows="3"
-                        required
-                        maxlength="5000"
-                        data-draft-key="comment:${item.id}"
-                        data-server-value="${form?.kind === "comment" && !anchorMatchesExcerpt ? "1" : "0"}"
-                        placeholder="输入评论或追问（提交后标记「待回复」）"
-                      >
-${valueFor("comment")}</textarea>
-                    </ui-textarea>
-                    <ui-field-error></ui-field-error>
-                  </ui-field>
-                  <div class="form-actions">
-                    <span class="field-hint">支持 Markdown 与 <code>文件:行号</code></span>
-                    <div class="form-actions__right">
-                      <span
-                        class="char-count"
-                        data-char-count-for="comment-body"
-                        aria-live="off"
-                      ></span>
-                      <ui-button>
-                        <button type="submit">发表评论</button>
-                      </ui-button>
-                    </div>
-                  </div>
-                </form>`;
-                return excerpts.length > 0
-                  ? html`<ui-collapsible
-                      id="comment"
-                      class="discussion-group__composer discussion-group__composer--collapsible"
-                      default-open
-                    >
-                      <ui-collapsible-trigger>
-                        <button
-                          type="button"
-                          class="section-collapsible__trigger"
-                          aria-expanded="true"
-                        >
-                          整体评论
-                        </button>
-                      </ui-collapsible-trigger>
-                      <ui-collapsible-panel keep-mounted>
-                        <div class="section-collapsible__body">${commentFormInner}</div>
-                      </ui-collapsible-panel>
-                    </ui-collapsible>`
-                  : html`<section id="comment" class="discussion-group__composer">
-                      <h2 class="section-title">评论</h2>
-                      ${commentFormInner}
-                    </section>`;
-              })()}
-            </div>
+            ${
+              visibleHistory.length > 0 || canClarify(user.role)
+                ? html`<div class="detail-section discussion-group detail-block--discussion">
+                    ${
+                      visibleHistory.length > 0
+                        ? html`<ui-collapsible
+                            class="discussion-group__history"
+                            ${historyOpen ? "default-open" : ""}
+                          >
+                            <ui-collapsible-trigger>
+                              <button
+                                type="button"
+                                class="section-collapsible__trigger"
+                                aria-expanded="${historyOpen ? "true" : "false"}"
+                              >
+                                处理记录（${visibleHistory.length}）
+                              </button>
+                            </ui-collapsible-trigger>
+                            <ui-collapsible-panel
+                              keep-mounted
+                              hidden-until-found
+                              ${historyOpen ? "" : html`hidden="until-found"`}
+                            >
+                              <div class="section-collapsible__body">
+                                <ol class="timeline">
+                                  ${visibleHistory.map(entryView)}
+                                </ol>
+                              </div>
+                            </ui-collapsible-panel>
+                          </ui-collapsible>`
+                        : ""
+                    }
+                    ${canClarify(user.role) ? commentSectionHtml : ""}
+                  </div>`
+                : ""
+            }
           </article>
         </div>
         <aside class="detail-scroll detail-workbench" aria-label="澄清">
@@ -2048,7 +2165,7 @@ ${valueFor("comment")}</textarea>
                           <span class="tag tag--role"
                             >${ROLE_LABELS[clarification.author.role]}</span
                           >
-                          <span>· ${formatTime(clarification.createdAt)}</span>
+                          <span class="mono">${formatTime(clarification.createdAt)}</span>
                         </div>
                       </div>
                       <div class="prose conclusion__body">
@@ -2128,6 +2245,13 @@ ${valueFor("comment")}</textarea>
               }
               ${clarifyForm}
             </div>
+            ${
+              !canClarify(user.role)
+                ? html`<div class="detail-section detail-workbench__comment">
+                    ${commentSectionHtml}
+                  </div>`
+                : ""
+            }
           </div>
         </aside>
       </div>`;
@@ -2314,14 +2438,14 @@ ${valueFor("comment")}</textarea>
             ? html`<span class="doc-row__revs">
                 ${doc.revisions.map((rev) =>
                   doc.addedInRevision === rev.id
-                    ? html`<span class="tag tag--awaiting"
+                    ? html`<span class="rev-chip rev-chip--changed"
                         >${rev.label} 新增 · +${rev.stats.added}</span
                       >`
                     : rev.changed
-                      ? html`<span class="tag tag--awaiting"
+                      ? html`<span class="rev-chip rev-chip--changed"
                           >${rev.label} · +${rev.stats.added} / -${rev.stats.removed}</span
                         >`
-                      : html`<span class="tag tag--applied">${rev.label} · 无变更</span>`,
+                      : html`<span class="rev-chip">${rev.label} · 无变更</span>`,
                 )}
               </span>`
             : ""
@@ -2337,8 +2461,11 @@ ${valueFor("comment")}</textarea>
         "项目文档",
         "docs",
         html`<div class="page-sheet">
-          <div class="sheet-head">
+          <div class="sheet-head sheet-head--row">
             <h1>项目文档</h1>
+            <ui-button>
+              <a data-size="sm" href="/export.md">导出 Markdown</a>
+            </ui-button>
           </div>
           ${
             sourceDocs.length > 0 && reviewDocs.length > 0
@@ -2511,8 +2638,8 @@ ${valueFor("comment")}</textarea>
   });
 
   app.get("/docs/view", async (c) => {
-    const workspace = await loadWorkspace(config);
-    const { documents } = workspace;
+    const [workspace, activity] = await Promise.all([loadWorkspace(config), entries.activity()]);
+    const { documents, assets } = workspace;
     const reqPath = c.req.query("path") ?? "";
     let doc = documents.find((candidate) => candidate.path === reqPath);
     let revParam = c.req.query("rev");
@@ -2571,6 +2698,7 @@ ${valueFor("comment")}</textarea>
       : inheritedRev
         ? inheritedRev.source
         : doc.source;
+    const lineCount = displaySource.split("\n").length;
 
     const start = Number(c.req.query("line"));
     const end = Number(c.req.query("end") ?? start);
@@ -2605,33 +2733,112 @@ ${valueFor("comment")}</textarea>
     const reviewPaths = new Set(config.reviews.map((review) => review.path));
     const navSourceDocs = documents.filter((other) => !reviewPaths.has(other.path));
     const navReviewDocs = documents.filter((other) => reviewPaths.has(other.path));
-    const renderDocNavLink = (other: (typeof documents)[number]) =>
-      html`<a
+    const renderDocNavLink = (other: (typeof documents)[number]) => {
+      const hasChangedRev = Boolean(other.revisions?.some((rev) => rev.changed));
+      return html`<a
         class="group-nav__link"
         href="${other.addedInRevision ? docHref(other.path, undefined, undefined, other.addedInRevision) : docHref(other.path)}"
+        title="${other.path}"
         ${other.path === doc.path ? html`aria-current="true"` : ""}
-        ><span>${documentLabel(workspace, other.path)}</span></a
+        ><span class="group-nav__text">${documentLabel(workspace, other.path)}</span
+        >${hasChangedRev ? html`<span class="rev-dot" aria-hidden="true"></span>` : ""}</a
       >`;
-    const docNavLinks =
+    };
+    const renderAssetNavLink = (asset: (typeof assets)[number]) => {
+      const name = basename(asset.path);
+      const href = asset.inline ? assetHref(asset.path) : assetHref(asset.path, { download: true });
+      return html`<a
+        class="group-nav__link group-nav__link--asset"
+        href="${href}"
+        title="${asset.path}"
+        ${asset.inline ? html`target="_blank" rel="noopener noreferrer"` : ""}
+        ><span class="group-nav__text">${name}</span
+        ><span class="group-nav__badge">${asset.inline ? "打开" : "下载"}</span></a
+      >`;
+    };
+    const docNavLinks = html`${
       navSourceDocs.length > 0 && navReviewDocs.length > 0
         ? html`<div class="group-nav__section">源文档</div>
             ${navSourceDocs.map(renderDocNavLink)}
             <div class="group-nav__section">审核文档</div>
             ${navReviewDocs.map(renderDocNavLink)}`
-        : documents.map(renderDocNavLink);
+        : documents.map(renderDocNavLink)
+    }${
+      assets.length > 0
+        ? html`<div class="group-nav__section">文件资源</div>
+            ${assets.map(renderAssetNavLink)}`
+        : ""
+    }`;
+
+    const docReviewItems = isReviewDoc
+      ? workspace.review.items.filter((item) => item.group.source === doc.path)
+      : [];
+    const docReviewItemMetas: DocReviewItemMeta[] = docReviewItems.map((item) => {
+      const state = itemState(item, activity.get(item.id));
+      return {
+        id: item.id,
+        line: item.line,
+        endLine: item.endLine,
+        defaultDocument: item.defaultDocument ?? item.group.defaultDocument,
+        status: state.status,
+        statusLabel: STATUS_LABELS[state.status],
+        awaitingReply: state.awaitingReply,
+        applied: state.applied,
+      };
+    });
+    const clarifiedCount = docReviewItemMetas.filter((item) => item.status === "clarified").length;
+    const defaultDocumentForLine = (line: number): string | undefined => {
+      const matched = docReviewItems.find((item) => line >= item.line && line <= item.endLine);
+      return matched ? (matched.defaultDocument ?? matched.group.defaultDocument) : undefined;
+    };
 
     const headings: DocHeading[] = [];
     const renderedDocHtml =
       mode === "rendered"
-        ? documentMd.render(displaySource, {
-            highlight,
-            headings,
-            currentDocument: activeDocPath,
-            assets: workspace.assets,
-            resolveAsset: workspace.resolveAsset,
-          })
+        ? isReviewDoc
+          ? reviewDocumentMd.render(displaySource, {
+              highlight,
+              headings,
+              currentDocument: activeDocPath,
+              assets,
+              resolveAsset: workspace.resolveAsset,
+              resolve: docResolver(workspace),
+              defaultDocumentForLine,
+              compactDocumentForLine: defaultDocumentForLine,
+              reviewItems: docReviewItemMetas,
+              knownItemIds: new Set(workspace.review.items.map((item) => item.id)),
+            })
+          : documentMd.render(displaySource, {
+              highlight,
+              headings,
+              currentDocument: activeDocPath,
+              assets,
+              resolveAsset: workspace.resolveAsset,
+            })
         : "";
-    const showToc = mode === "rendered" && headings.length >= 2;
+    const relatedItems =
+      !isReviewDoc && mode === "rendered"
+        ? findRelatedReviewItems(workspace, doc.path, activeDocPath, activity)
+        : [];
+    const h1Count = headings.filter((heading) => heading.level === 1).length;
+    const subHeadingCount = headings.filter((heading) => heading.level > 1).length;
+    const tocHeadings =
+      h1Count === 1 && subHeadingCount >= 2
+        ? headings.filter((heading) => heading.level > 1)
+        : headings;
+    const showToc = mode === "rendered" && tocHeadings.length >= 2;
+    const minTocLevel =
+      tocHeadings.length > 0 ? Math.min(...tocHeadings.map((heading) => heading.level)) : 1;
+    const tocListHtml = html`<ol class="doc-toc__list">
+      ${tocHeadings.map((heading) => {
+        const depth = Math.min(2, Math.max(0, heading.level - minTocLevel));
+        return html`<li
+          class="doc-toc__item doc-toc__item--l${heading.level} doc-toc__item--d${depth}"
+        >
+          <a class="doc-toc__link" href="#${heading.id}">${heading.text}</a>
+        </li>`;
+      })}
+    </ol>`;
 
     return c.html(
       page(
@@ -2644,81 +2851,135 @@ ${valueFor("comment")}</textarea>
           </aside>
           <div class="doc-main">
             <div class="detail-strip doc-topbar">
-              <div class="doc-topbar__left">
-                <div class="mobile-doc-drawer">
-                  <ui-drawer side="left">
-                    <ui-drawer-trigger>
-                      <button type="button" data-size="sm" data-variant="ghost">文档列表</button>
-                    </ui-drawer-trigger>
-                    <ui-drawer-backdrop hidden></ui-drawer-backdrop>
-                    <ui-drawer-content hidden>
-                      <div class="drawer-head">
-                        <ui-drawer-title>项目文档</ui-drawer-title>
-                        <ui-drawer-close>
-                          <button type="button" data-variant="ghost" data-size="sm">关闭</button>
-                        </ui-drawer-close>
-                      </div>
-                      <nav class="drawer-scroll" aria-label="项目文档">${docNavLinks}</nav>
-                    </ui-drawer-content>
-                  </ui-drawer>
-                </div>
-                <nav class="breadcrumbs" aria-label="面包屑导航">
-                  <span class="breadcrumbs__item"
-                    ><a class="breadcrumbs__link" href="/docs">项目文档</a></span
+              <div class="doc-topbar__inner">
+                <div class="doc-topbar__left">
+                  <div class="mobile-doc-drawer">
+                    <ui-drawer side="left">
+                      <ui-drawer-trigger>
+                        <button type="button" data-size="sm" data-variant="ghost">文档列表</button>
+                      </ui-drawer-trigger>
+                      <ui-drawer-backdrop hidden></ui-drawer-backdrop>
+                      <ui-drawer-content hidden>
+                        <div class="drawer-head">
+                          <ui-drawer-title>项目文档</ui-drawer-title>
+                          <ui-drawer-close>
+                            <button type="button" data-variant="ghost" data-size="sm">关闭</button>
+                          </ui-drawer-close>
+                        </div>
+                        <nav class="drawer-scroll" aria-label="项目文档">${docNavLinks}</nav>
+                      </ui-drawer-content>
+                    </ui-drawer>
+                  </div>
+                  <nav class="breadcrumbs" aria-label="面包屑导航">
+                    <span class="breadcrumbs__item"
+                      ><a class="breadcrumbs__link" href="/docs">项目文档</a></span
+                    >
+                    <span class="breadcrumbs__separator" aria-hidden="true">/</span>
+                    <span class="breadcrumbs__item">${documentLabel(workspace, doc.path)}</span>
+                  </nav>
+                  <span class="doc-kind-tag">${isReviewDoc ? "审核文档" : "源文档"}</span>
+                  <span class="doc-topbar__path mono" title="${activeDocPath}"
+                    >${activeDocPath}</span
                   >
-                  <span class="breadcrumbs__separator" aria-hidden="true">/</span>
-                  <span class="breadcrumbs__item">${documentLabel(workspace, doc.path)}</span>
-                </nav>
+                  <span class="doc-topbar__meta mono">${lineCount} 行</span>
+                </div>
+                <div class="doc-toolbar">
+                  ${
+                    isReviewDoc && docReviewItems.length > 0
+                      ? html`<a class="doc-topbar__stat" href="/?status=all"
+                          >共 ${docReviewItems.length} 条 · 已澄清
+                          ${clarifiedCount}/${docReviewItems.length}</a
+                        >`
+                      : ""
+                  }
+                  ${
+                    !isReviewDoc && relatedItems.length > 0
+                      ? html`<a class="doc-topbar__stat" href="#doc-related-items"
+                          >关联审核条目 ${relatedItems.length}</a
+                        >`
+                      : ""
+                  }
+                  ${
+                    showRevSwitcher
+                      ? html`<nav class="rev-switcher" aria-label="文档版本">
+                            ${
+                              doc.addedInRevision
+                                ? ""
+                                : html`<a
+                                    class="rev-switcher__link"
+                                    href="${revTabHref(undefined)}"
+                                    ${!activeRevConfig ? html`aria-current="true"` : ""}
+                                    >基线</a
+                                  >`
+                            }
+                            ${config.revisions.map((revCfg, idx) => {
+                              if (addedIdx > idx) return "";
+                              const revEntry = revs.find((rev) => rev.id === revCfg.id);
+                              const isThisRev = activeRevConfig?.id === revCfg.id;
+                              return html`<a
+                                class="rev-switcher__link"
+                                href="${revTabHref(revCfg.id, "rendered")}"
+                                ${isThisRev ? html`aria-current="true"` : ""}
+                                >${revCfg.label}${revEntry?.changed ? html`<span class="rev-dot" aria-hidden="true"></span>` : ""}</a
+                              >`;
+                            })}
+                          </nav>
+                          ${
+                            activeRev
+                              ? html`<nav
+                                  class="rev-switcher rev-switcher--mode"
+                                  aria-label="视图模式"
+                                >
+                                  <a
+                                    class="rev-switcher__link"
+                                    href="${revTabHref(activeRev.id, "rendered")}"
+                                    ${mode === "rendered" ? html`aria-current="true"` : ""}
+                                    >完整正文</a
+                                  >
+                                  <a
+                                    class="rev-switcher__link"
+                                    href="${revTabHref(activeRev.id, "diff")}"
+                                    ${mode === "diff" ? html`aria-current="true"` : ""}
+                                    >变更对比</a
+                                  >
+                                </nav>`
+                              : ""
+                          }`
+                      : ""
+                  }
+                  ${
+                    showToc
+                      ? html`<div class="mobile-toc-drawer">
+                          <ui-drawer side="right" data-doc-toc-drawer>
+                            <ui-drawer-trigger>
+                              <button type="button" data-size="sm" data-variant="ghost">
+                                本页目录
+                              </button>
+                            </ui-drawer-trigger>
+                            <ui-drawer-backdrop hidden></ui-drawer-backdrop>
+                            <ui-drawer-content hidden>
+                              <div class="drawer-head">
+                                <ui-drawer-title>本页目录</ui-drawer-title>
+                                <ui-drawer-close>
+                                  <button type="button" data-variant="ghost" data-size="sm">
+                                    关闭
+                                  </button>
+                                </ui-drawer-close>
+                              </div>
+                              <nav class="drawer-scroll doc-toc__drawer-nav" aria-label="本页目录">
+                                ${tocListHtml}
+                              </nav>
+                            </ui-drawer-content>
+                          </ui-drawer>
+                        </div>`
+                      : ""
+                  }
+                </div>
               </div>
-              ${
-                showRevSwitcher
-                  ? html`<div class="doc-toolbar">
-                      <nav class="rev-switcher" aria-label="文档版本">
-                        ${
-                          doc.addedInRevision
-                            ? ""
-                            : html`<a
-                                class="rev-switcher__link"
-                                href="${revTabHref(undefined)}"
-                                ${!activeRevConfig ? html`aria-current="true"` : ""}
-                                >基线</a
-                              >`
-                        }
-                        ${config.revisions.map((revCfg, idx) => {
-                          if (addedIdx > idx) return "";
-                          const revEntry = revs.find((rev) => rev.id === revCfg.id);
-                          const isThisRev = activeRevConfig?.id === revCfg.id;
-                          return html`<a
-                            class="rev-switcher__link"
-                            href="${revTabHref(revCfg.id, "rendered")}"
-                            ${isThisRev ? html`aria-current="true"` : ""}
-                            >${revCfg.label}${revEntry?.changed ? html`<span class="rev-dot" aria-hidden="true"></span>` : ""}</a
-                          >`;
-                        })}
-                      </nav>
-                      ${
-                        activeRev
-                          ? html`<nav class="rev-switcher rev-switcher--mode" aria-label="视图模式">
-                              <a
-                                class="rev-switcher__link"
-                                href="${revTabHref(activeRev.id, "rendered")}"
-                                ${mode === "rendered" ? html`aria-current="true"` : ""}
-                                >完整正文</a
-                              >
-                              <a
-                                class="rev-switcher__link"
-                                href="${revTabHref(activeRev.id, "diff")}"
-                                ${mode === "diff" ? html`aria-current="true"` : ""}
-                                >变更对比</a
-                              >
-                            </nav>`
-                          : ""
-                      }
-                    </div>`
-                  : ""
-              }
             </div>
-            <div class="doc-workspace${showToc ? " docs-layout--with-toc" : ""}">
+            <div
+              class="doc-workspace${showToc ? " docs-layout--with-toc" : ""}${mode === "diff" ? " doc-workspace--diff" : ""}"
+            >
               <div class="doc-canvas">
                 ${
                   activeRevConfig && !activeRev
@@ -2757,28 +3018,58 @@ ${valueFor("comment")}</textarea>
                                 ${alert(
                                   "accent",
                                   `已定位至第 ${highlight.start}${highlight.end > highlight.start ? `–${highlight.end}` : ""} 行`,
-                                  displaySource.split("\n").length > 30 || highlight.start > 20
+                                  lineCount > 30 || highlight.start > 20
                                     ? html`<a href="#hl">跳转至高亮行</a>`
                                     : undefined,
                                 )}
                               </div>`
                             : ""
                         }
-                        <article class="prose doc">${raw(renderedDocHtml)}</article>`
+                        <article class="prose doc">${raw(renderedDocHtml)}</article>
+                        ${
+                          relatedItems.length > 0
+                            ? html`<section id="doc-related-items" class="doc-related">
+                                <div class="section-head">
+                                  <h2 class="section-title">
+                                    关联审核条目（${relatedItems.length}）
+                                  </h2>
+                                </div>
+                                <div class="doc-related__list">
+                                  ${relatedItems.map(({ item, state, ranges }) => {
+                                    const href = `/items/${encodeURIComponent(item.id)}`;
+                                    return html`<div class="doc-related__row">
+                                      <a class="tag tag--id" href="${href}">${item.id}</a>
+                                      <a class="doc-related__title" href="${href}">${item.title}</a>
+                                      <div class="doc-related__meta">
+                                        ${ranges.map((range) => {
+                                          const label =
+                                            range.end > range.start
+                                              ? `:${range.start}–${range.end}`
+                                              : `:${range.start}`;
+                                          return html`<a
+                                            class="ref"
+                                            href="${docHref(doc.path, range.start, range.end, activeRevConfig?.id)}"
+                                            title="定位至第 ${range.start}${range.end > range.start ? `–${range.end}` : ""} 行"
+                                            >${label}</a
+                                          >`;
+                                        })}
+                                        ${statusChip(state.status)}
+                                        ${state.awaitingReply ? awaitingChip() : ""}
+                                        ${state.applied ? appliedChip() : ""}
+                                      </div>
+                                    </div>`;
+                                  })}
+                                </div>
+                              </section>`
+                            : ""
+                        }`
                 }
               </div>
               ${
                 showToc
                   ? html`<aside class="doc-toc" aria-label="本页目录">
                       <div class="doc-toc__title">本页目录</div>
-                      <ol class="doc-toc__list">
-                        ${headings.map(
-                          (heading) =>
-                            html`<li class="doc-toc__item doc-toc__item--l${heading.level}">
-                              <a class="doc-toc__link" href="#${heading.id}">${heading.text}</a>
-                            </li>`,
-                        )}
-                      </ol>
+                      ${tocListHtml}
                     </aside>`
                   : ""
               }

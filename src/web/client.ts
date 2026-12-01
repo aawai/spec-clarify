@@ -5,12 +5,16 @@ import "@ui-sdk/web/dialog";
 import "@ui-sdk/web/drawer";
 import "@ui-sdk/web/field";
 import "@ui-sdk/web/input";
+import "@ui-sdk/web/menu";
 import "@ui-sdk/web/password-input";
+import "@ui-sdk/web/preferences";
 import "@ui-sdk/web/progress";
+import "@ui-sdk/web/segmented-control";
 import "@ui-sdk/web/select";
 import "@ui-sdk/web/separator";
 import "@ui-sdk/web/textarea";
 import "@ui-sdk/web/tooltip";
+import { createColorScheme, createCookieStorage, type ColorSchemeValue } from "@ui-sdk/core";
 import { registerShortcut } from "@ui-sdk/web";
 import { createAgent, registerTools } from "@ui-sdk/web/agent";
 
@@ -22,10 +26,73 @@ interface ChangeDetail {
 
 interface OpenableElement extends HTMLElement {
   open?: boolean;
-  api?: { open(): void };
+  api?: { open(): void; close?(): void };
+}
+
+interface PreferencesHostElement extends HTMLElement {
+  preferences?: readonly unknown[];
+}
+
+interface ValueControlElement extends HTMLElement {
+  value?: string | null;
 }
 
 const DRAFT_PREFIX = "spec-clarify:draft:";
+const THEME_COOKIE = "spec_clarify_theme";
+
+function parseColorSchemeValue(value: unknown): ColorSchemeValue | undefined {
+  return value === "system" || value === "light" || value === "dark" ? value : undefined;
+}
+
+function initColorScheme(doc: Document, win: Window | null, signal: AbortSignal): () => void {
+  const defaultValue = parseColorSchemeValue(doc.documentElement.dataset.colorScheme) ?? "system";
+  const colorScheme = createColorScheme({
+    defaultValue,
+    global: true,
+    storage: createCookieStorage(THEME_COOKIE, { path: "/", sameSite: "lax" }),
+    ...(win ? { view: win } : {}),
+  });
+
+  const prefsHost = doc.querySelector<PreferencesHostElement>(
+    "ui-preferences[data-color-scheme-host]",
+  );
+  if (prefsHost) prefsHost.preferences = [colorScheme];
+
+  const controls = [
+    ...doc.querySelectorAll<ValueControlElement>("[data-theme-menu], [data-theme-control]"),
+  ];
+
+  const syncThemeUi = (value: ColorSchemeValue) => {
+    if (!prefsHost) {
+      doc.documentElement.setAttribute("data-color-scheme", value);
+    }
+    doc
+      .querySelector('meta[name="color-scheme"]')
+      ?.setAttribute("content", value === "system" ? "light dark" : value);
+    for (const control of controls) {
+      if (control.value !== value) control.value = value;
+    }
+  };
+
+  const stopSub = colorScheme.subscribe((state) => syncThemeUi(state.value));
+  syncThemeUi(colorScheme.get().value);
+
+  for (const control of controls) {
+    control.addEventListener(
+      "valuechange",
+      (event) => {
+        const next = parseColorSchemeValue((event as CustomEvent<ChangeDetail>).detail?.value);
+        if (next) colorScheme.set(next, { reason: "item-press" });
+      },
+      { signal },
+    );
+  }
+
+  return () => {
+    stopSub();
+    if (prefsHost) prefsHost.preferences = [];
+  };
+}
 
 function readDraft(win: Window | null, key: string): string {
   try {
@@ -78,7 +145,7 @@ function isPlainLeftClick(event: MouseEvent): boolean {
   );
 }
 
-function syncSelectedRow(doc: Document, itemId: string | undefined) {
+function syncSelectedRow(doc: Document, itemId: string | undefined, scroll = false) {
   const rows = doc.querySelectorAll<HTMLElement>("[data-item-row]");
   for (const row of rows) {
     const matched = Boolean(itemId && row.dataset.itemId === itemId);
@@ -88,7 +155,23 @@ function syncSelectedRow(doc: Document, itemId: string | undefined) {
       if (matched) link.setAttribute("aria-current", "true");
       else link.removeAttribute("aria-current");
     }
+    if (scroll && matched) {
+      row.scrollIntoView?.({ block: "nearest" });
+    }
   }
+}
+
+function wireCharCounter(field: HTMLTextAreaElement, counter: HTMLElement, signal: AbortSignal) {
+  const max = field.maxLength > 0 ? field.maxLength : 0;
+  const updateCount = () => {
+    const len = field.value.length;
+    counter.textContent = max > 0 ? `${len} / ${max}` : String(len);
+    const near = max > 0 && len >= max * 0.9;
+    counter.classList.toggle("is-warn", near);
+    counter.classList.toggle("is-near-limit", near);
+  };
+  updateCount();
+  field.addEventListener("input", updateCount, { signal });
 }
 
 export function initPage(doc: Document = document): () => void {
@@ -96,6 +179,7 @@ export function initPage(doc: Document = document): () => void {
   const { signal } = events;
   const unregisters: Array<() => void> = [];
   const win = doc.defaultView;
+  const stopTheme = initColorScheme(doc, win, signal);
 
   let detailEvents: AbortController | null = null;
   let swapAbort: AbortController | null = null;
@@ -178,8 +262,10 @@ export function initPage(doc: Document = document): () => void {
       const nextGroupRail = nextDoc.getElementById("group-rail");
       if (currentGroupRail && nextGroupRail) {
         const prevScrollLeft = currentGroupRail.scrollLeft;
+        const prevScrollTop = currentGroupRail.scrollTop;
         currentGroupRail.innerHTML = nextGroupRail.innerHTML;
         currentGroupRail.scrollLeft = prevScrollLeft;
+        currentGroupRail.scrollTop = prevScrollTop;
       }
     }
 
@@ -194,7 +280,7 @@ export function initPage(doc: Document = document): () => void {
     if (nextDoc.title) doc.title = nextDoc.title;
 
     const activeItemId = currentStage.querySelector<HTMLElement>("[data-item-id]")?.dataset.itemId;
-    syncSelectedRow(doc, activeItemId);
+    syncSelectedRow(doc, activeItemId, true);
 
     if (win?.history) {
       if (opts.push) win.history.pushState({ url: targetUrl }, "", targetUrl);
@@ -213,6 +299,13 @@ export function initPage(doc: Document = document): () => void {
         ".detail-body, .detail-scroll",
       )) {
         scroller.scrollTop = 0;
+      }
+      if (win && win.scrollY > 0 && typeof win.scrollTo === "function") {
+        try {
+          win.scrollTo(0, 0);
+        } catch {
+          // Ignore non-browser environments (e.g. jsdom).
+        }
       }
     }
   };
@@ -334,16 +427,7 @@ export function initPage(doc: Document = document): () => void {
       const targetId = counter.dataset.charCountFor;
       const field = targetId ? doc.getElementById(targetId) : null;
       if (!(field instanceof HTMLTextAreaElement)) continue;
-      const max = field.maxLength > 0 ? field.maxLength : 0;
-      const updateCount = () => {
-        const len = field.value.length;
-        counter.textContent = max > 0 ? `${len} / ${max}` : String(len);
-        const near = max > 0 && len >= max * 0.9;
-        counter.classList.toggle("is-warn", near);
-        counter.classList.toggle("is-near-limit", near);
-      };
-      updateCount();
-      field.addEventListener("input", updateCount, { signal: scopeSignal });
+      wireCharCounter(field, counter, scopeSignal);
     }
 
     // Local draft persistence via sessionStorage.
@@ -486,6 +570,12 @@ export function initPage(doc: Document = document): () => void {
     };
 
     const wireInlineComposer = (composer: HTMLElement, returnFocusTo?: HTMLElement | null) => {
+      adaptModEnter(composer, win);
+      const inlineField = composer.querySelector<HTMLTextAreaElement>("textarea[name='body']");
+      const inlineCounter = composer.querySelector<HTMLElement>("[data-inline-char-count]");
+      if (inlineField && inlineCounter) {
+        wireCharCounter(inlineField, inlineCounter, scopeSignal);
+      }
       const close = () => {
         clearCommentingLines();
         const thread = composer.closest<HTMLElement>("[data-inline-thread]");
@@ -617,6 +707,7 @@ export function initPage(doc: Document = document): () => void {
     wireDetailScope(stage ?? doc, detailEvents.signal);
   };
 
+  adaptModEnter(doc, win);
   rebindMaster();
   rebindDetail();
 
@@ -629,7 +720,7 @@ export function initPage(doc: Document = document): () => void {
     activeGroup?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
   }
 
-  // Master-Detail instant item navigation on click (queue rows & detail pager).
+  // Master-Detail instant item navigation on click (queue rows, detail pager, related items & receipts).
   doc.addEventListener(
     "click",
     (event) => {
@@ -637,7 +728,7 @@ export function initPage(doc: Document = document): () => void {
       const target = event.target;
       if (!(target instanceof Element)) return;
       const anchor = target.closest<HTMLAnchorElement>(
-        "#master-queue a.item-link, #detail-stage .pager a[href^='/items/']",
+        "#master-queue a.item-link, #detail-stage .pager a[href^='/items/'], #detail-stage .links-row a[href^='/items/'], #detail-stage .alert a[href^='/items/']",
       );
       if (!anchor || anchor.target === "_blank") return;
       if (!win) return;
@@ -778,6 +869,7 @@ export function initPage(doc: Document = document): () => void {
 
   if (win) {
     initDevReload(doc, win, signal);
+    initDocToc(doc, win, signal);
     openCollapsibleForHash(doc, win.location.hash);
     win.addEventListener("hashchange", () => openCollapsibleForHash(doc, win.location.hash), {
       signal,
@@ -803,6 +895,7 @@ export function initPage(doc: Document = document): () => void {
   }
 
   return () => {
+    stopTheme();
     events.abort();
     masterEvents?.abort();
     detailEvents?.abort();
@@ -811,17 +904,289 @@ export function initPage(doc: Document = document): () => void {
   };
 }
 
+function initDocToc(doc: Document, win: Window, signal: AbortSignal): void {
+  const allLinks = [...doc.querySelectorAll<HTMLAnchorElement>('.doc-toc__link[href^="#"]')];
+  if (allLinks.length === 0) return;
+
+  const linksById = new Map<string, HTMLAnchorElement[]>();
+  const targets: Array<{ id: string; el: HTMLElement }> = [];
+  for (const link of allLinks) {
+    const rawHref = link.getAttribute("href") ?? "";
+    if (rawHref.length < 2) continue;
+    const id = decodeURIComponent(rawHref.slice(1));
+    let group = linksById.get(id);
+    if (!group) {
+      group = [];
+      linksById.set(id, group);
+      const target = doc.getElementById(id);
+      if (target) targets.push({ id, el: target });
+    }
+    group.push(link);
+  }
+  if (targets.length === 0) return;
+
+  let activeId = "";
+  const setActive = (nextId: string) => {
+    if (!nextId || nextId === activeId) return;
+    activeId = nextId;
+    for (const [id, group] of linksById) {
+      const matched = id === nextId;
+      for (const link of group) {
+        link.classList.toggle("is-active", matched);
+        if (matched) link.setAttribute("aria-current", "location");
+        else link.removeAttribute("aria-current");
+      }
+    }
+  };
+
+  const syncFromScroll = () => {
+    if ((win.scrollY ?? 0) <= 1) {
+      setActive(targets[0]?.id ?? "");
+      return;
+    }
+    const threshold = 128;
+    let current = targets[0]?.id ?? "";
+    for (const { id, el } of targets) {
+      if (el.getBoundingClientRect().top <= threshold) current = id;
+      else break;
+    }
+    setActive(current);
+  };
+
+  const syncFromHash = () => {
+    const hash = win.location.hash;
+    if (hash.length > 1) {
+      const id = decodeURIComponent(hash.slice(1));
+      if (linksById.has(id)) {
+        setActive(id);
+        return;
+      }
+    }
+    syncFromScroll();
+  };
+
+  let rafId: number | null = null;
+  const scheduleScrollSync = () => {
+    if (rafId !== null) return;
+    if (typeof win.requestAnimationFrame === "function") {
+      rafId = win.requestAnimationFrame(() => {
+        rafId = null;
+        if (!signal.aborted) syncFromScroll();
+      });
+    } else {
+      syncFromScroll();
+    }
+  };
+
+  win.addEventListener("scroll", scheduleScrollSync, { passive: true, signal });
+  win.addEventListener("hashchange", syncFromHash, { signal });
+  signal.addEventListener(
+    "abort",
+    () => {
+      if (rafId !== null && typeof win.cancelAnimationFrame === "function") {
+        win.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    },
+    { once: true },
+  );
+
+  const tocDrawer = doc.querySelector<OpenableElement>("[data-doc-toc-drawer]");
+  if (tocDrawer) {
+    tocDrawer.addEventListener(
+      "click",
+      (event) => {
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        const link = target.closest<HTMLAnchorElement>('.doc-toc__link[href^="#"]');
+        if (!link) return;
+        const rawHref = link.getAttribute("href") ?? "";
+        if (rawHref.length > 1) setActive(decodeURIComponent(rawHref.slice(1)));
+        tocDrawer.api?.close?.();
+      },
+      { signal },
+    );
+  }
+
+  syncFromHash();
+}
+
+const DEV_RELOAD_CHANNEL = "spec-clarify-dev-reload";
+const DEV_RELOAD_LOCK = "spec-clarify-dev-reload";
+const BEFOREUNLOAD_RECONNECT_MS = 2500;
+
+interface DevReloadWindow extends Window {
+  EventSource?: typeof EventSource;
+  BroadcastChannel?: typeof BroadcastChannel;
+}
+
 function initDevReload(doc: Document, win: Window, signal: AbortSignal): void {
   const bootId = doc.body?.dataset.devReload;
-  if (!bootId || typeof EventSource !== "function") return;
-  const source = new EventSource("/__dev/events");
-  source.addEventListener("message", (event) => {
-    if (typeof event.data === "string" && event.data && event.data !== bootId) {
-      source.close();
-      win.location.reload();
+  const devWin = win as DevReloadWindow;
+  const EventSourceCtor =
+    devWin.EventSource ?? (typeof EventSource === "function" ? EventSource : undefined);
+  if (!bootId || typeof EventSourceCtor !== "function") return;
+
+  const BroadcastChannelCtor =
+    devWin.BroadcastChannel ??
+    (typeof BroadcastChannel === "function" ? BroadcastChannel : undefined);
+  const locks = win.navigator?.locks;
+
+  let source: EventSource | null = null;
+  let channel: BroadcastChannel | null =
+    typeof BroadcastChannelCtor === "function"
+      ? new BroadcastChannelCtor(DEV_RELOAD_CHANNEL)
+      : null;
+  let lockAbort: AbortController | null = null;
+  let releaseLock: (() => void) | null = null;
+  let reconnectTimer: number | null = null;
+  let connecting = false;
+  let reloading = false;
+
+  const useLeaderLock = Boolean(locks && typeof locks.request === "function" && channel);
+
+  const clearReconnectTimer = () => {
+    if (reconnectTimer !== null) {
+      win.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
     }
-  });
-  signal.addEventListener("abort", () => source.close(), { once: true });
+  };
+
+  const closeSource = () => {
+    source?.close();
+    source = null;
+  };
+
+  const disconnect = () => {
+    clearReconnectTimer();
+    closeSource();
+    lockAbort?.abort();
+    lockAbort = null;
+    const release = releaseLock;
+    releaseLock = null;
+    release?.();
+    connecting = false;
+  };
+
+  const triggerReload = () => {
+    if (reloading || signal.aborted) return;
+    reloading = true;
+    disconnect();
+    win.location.reload();
+  };
+
+  const handleBootId = (incoming: unknown, broadcast: boolean) => {
+    if (typeof incoming !== "string" || !incoming) return;
+    if (broadcast && channel) {
+      try {
+        channel.postMessage({ bootId: incoming });
+      } catch {
+        // Ignore postMessage errors if channel is already closed.
+      }
+    }
+    if (incoming !== bootId) {
+      triggerReload();
+    }
+  };
+
+  const openSource = () => {
+    if (signal.aborted || reloading || source) return;
+    const next = new EventSourceCtor("/__dev/events");
+    source = next;
+    next.addEventListener("message", (event) => {
+      handleBootId((event as MessageEvent).data, true);
+    });
+  };
+
+  const connect = () => {
+    if (signal.aborted || reloading || connecting) return;
+    if (useLeaderLock && locks) {
+      connecting = true;
+      const abortCtrl = new AbortController();
+      lockAbort = abortCtrl;
+      void locks
+        .request(DEV_RELOAD_LOCK, { signal: abortCtrl.signal }, () => {
+          if (abortCtrl.signal.aborted || signal.aborted || reloading) return;
+          openSource();
+          return new Promise<void>((resolve) => {
+            releaseLock = resolve;
+          });
+        })
+        .catch(() => {
+          // Aborting a queued lock request rejects with AbortError.
+        });
+      return;
+    }
+    if (doc.visibilityState === "hidden") return;
+    connecting = true;
+    openSource();
+  };
+
+  if (channel) {
+    channel.addEventListener(
+      "message",
+      (event) => {
+        const data = (event as MessageEvent).data as { bootId?: unknown } | null;
+        handleBootId(data?.bootId, false);
+      },
+      { signal },
+    );
+  }
+
+  win.addEventListener(
+    "beforeunload",
+    () => {
+      disconnect();
+      if (!signal.aborted && !reloading) {
+        reconnectTimer = win.setTimeout(() => {
+          reconnectTimer = null;
+          if (!signal.aborted && !reloading) connect();
+        }, BEFOREUNLOAD_RECONNECT_MS);
+      }
+    },
+    { signal },
+  );
+
+  win.addEventListener(
+    "pagehide",
+    () => {
+      disconnect();
+    },
+    { signal },
+  );
+
+  win.addEventListener(
+    "pageshow",
+    (event) => {
+      if ((event as PageTransitionEvent).persisted) {
+        connect();
+      }
+    },
+    { signal },
+  );
+
+  if (!useLeaderLock) {
+    doc.addEventListener(
+      "visibilitychange",
+      () => {
+        if (doc.visibilityState === "hidden") disconnect();
+        else connect();
+      },
+      { signal },
+    );
+  }
+
+  signal.addEventListener(
+    "abort",
+    () => {
+      disconnect();
+      channel?.close();
+      channel = null;
+    },
+    { once: true },
+  );
+
+  connect();
 }
 
 if (typeof document !== "undefined" && document.querySelector("script[data-spec-clarify-client]")) {
