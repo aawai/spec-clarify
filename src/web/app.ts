@@ -2238,10 +2238,10 @@ ${valueFor("comment")}</textarea>
                                 </form>
                               </ui-collapsible-panel>
                             </ui-collapsible>`
-                          : ""
+                          : errorFor("resolution")
                       }
                     </section>`
-                  : ""
+                  : errorFor("resolution")
               }
               ${clarifyForm}
             </div>
@@ -2388,10 +2388,14 @@ ${valueFor("comment")}</textarea>
       actor: user.displayName,
       note: parsed.data.note,
       clarificationId: parsed.data.clarificationId,
+      itemDigest: item.digest,
     });
     if (!outcome.ok) {
       if (outcome.reason === "no_clarification") {
         return fail("条目尚未澄清，无法标记落地", 409);
+      }
+      if (outcome.reason === "stale_item") {
+        return fail("条目内容已变更（需复核），请待重新确认澄清后再操作", 409);
       }
       const { latest } = outcome;
       return fail(

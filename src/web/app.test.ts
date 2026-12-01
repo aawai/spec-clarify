@@ -820,7 +820,7 @@ test("detail scaffolding supports permanent initial panel, prefill=1, 409 latest
 });
 
 test("clarified items can be marked applied and reopened in Web UI with optimistic concurrency", async () => {
-  await withSite(async ({ app }) => {
+  await withSite(async ({ app, writeReview }) => {
     const pm = await signIn(app, "pm");
     const dev = await signIn(app, "dev");
     const initial = await formValues(app, pm, "A1");
@@ -866,6 +866,23 @@ test("clarified items can be marked applied and reopened in Web UI with optimist
     assert.match(conflictPage, /<ui-collapsible[^>]*class="resolution-box"[^>]*default-open/);
     assert.match(conflictPage, /更新澄清/);
     assert.match(conflictPage, /改为锁定 30 分钟/);
+
+    // When the review item itself changes on disk (status becomes stale), resolution POST is rejected with 409
+    const updatedDevPage = await (
+      await app.request("/items/A1", { headers: { Cookie: dev } })
+    ).text();
+    const secondClarificationId =
+      /name="clarificationId"\s+value="(\d+)"/.exec(updatedDevPage)?.[1] ?? "0";
+    await writeReview(
+      "# 审核\n\n## 登录\n\n### A1 锁定时长与管理员解锁未定义\n- 文档：specs/login.md\n\n:3 未写锁定时长。\n",
+    );
+    const staleItemRes = await post(app, dev, "/items/A1/resolutions", {
+      clarificationId: secondClarificationId,
+      action: "applied",
+      note: "尝试在需复核状态下落地",
+    });
+    assert.equal(staleItemRes.status, 409);
+    assert.match(await staleItemRes.text(), /需复核/);
   });
 });
 
