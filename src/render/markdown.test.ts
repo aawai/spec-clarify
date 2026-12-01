@@ -324,7 +324,7 @@ test("review document renderer links per-item refs, item headings, status chips 
   // Heading ID + status link
   assert.match(
     html,
-    /<h3 data-line="5" id="sec-5"><a href="\/items\/L1" class="tag tag--id doc-item-id" title="查看澄清条目 L1">L1<\/a> 锁定时长未定义<a href="\/items\/L1" class="doc-item-status" title="打开澄清条目 L1"><span class="tag tag--open"><span class="tag__dot" aria-hidden="true"><\/span>未澄清<\/span><\/a><\/h3>/,
+    /<h3 data-line="5" id="sec-5"><a href="\/items\/L1" class="tag tag--id doc-item-id" title="查看待澄清项 L1">L1<\/a> 锁定时长未定义<a href="\/items\/L1" class="doc-item-status" title="打开待澄清项 L1"><span class="tag tag--open"><span class="tag__dot" aria-hidden="true"><\/span>未澄清<\/span><\/a><\/h3>/,
   );
   // Document path, related item ID, and compact/explicit line refs are linked
   assert.match(
@@ -333,7 +333,7 @@ test("review document renderer links per-item refs, item headings, status chips 
   );
   assert.match(
     html,
-    /相关：<a href="\/items\/L2" class="tag tag--id" title="查看澄清条目 L2">L2<\/a>、UNKNOWN/,
+    /相关：<a href="\/items\/L2" class="tag tag--id" title="查看待澄清项 L2">L2<\/a>、UNKNOWN/,
   );
   assert.match(
     html,

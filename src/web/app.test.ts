@@ -557,20 +557,22 @@ test("default view omits filter-reset chrome, empty pending queue links to all, 
 
     const pmHome = await (await app.request("/", { headers: { Cookie: pm } })).text();
     assert.doesNotMatch(pmHome, /清除筛选/);
+    assert.match(pmHome, /<title>待澄清项 · /);
+    assert.match(pmHome, /class="top-nav__link"[^>]*>待澄清项<\/a\s*>/);
     const devHome = await (await app.request("/", { headers: { Cookie: dev } })).text();
     assert.doesNotMatch(devHome, /清除筛选/);
 
     const defaultDetail = await (
       await app.request("/items/A1?status=pending", { headers: { Cookie: pm } })
     ).text();
-    assert.match(defaultDetail, /class="breadcrumbs__link"[^>]*>澄清条目<\/a>/);
+    assert.match(defaultDetail, /class="breadcrumbs__link"[^>]*>待澄清项<\/a>/);
 
     const allList = await (await app.request("/?status=all", { headers: { Cookie: pm } })).text();
     assert.doesNotMatch(allList, /清除筛选/);
     const allDetail = await (
       await app.request("/items/A1?status=all", { headers: { Cookie: pm } })
     ).text();
-    assert.match(allDetail, /class="breadcrumbs__link"[^>]*>澄清条目<\/a>/);
+    assert.match(allDetail, /class="breadcrumbs__link"[^>]*>待澄清项<\/a>/);
 
     const filteredList = await (
       await app.request("/?status=open", { headers: { Cookie: pm } })
@@ -579,7 +581,7 @@ test("default view omits filter-reset chrome, empty pending queue links to all, 
     const filteredDetail = await (
       await app.request("/items/A1?status=open", { headers: { Cookie: pm } })
     ).text();
-    assert.match(filteredDetail, /class="breadcrumbs__link"[^>]*>澄清条目<\/a>/);
+    assert.match(filteredDetail, /class="breadcrumbs__link"[^>]*>待澄清项<\/a>/);
     // One clarification without comments keeps 处理记录 collapsed; adding a comment opens it.
     const a1 = await formValues(app, pm, "A1");
     await post(app, pm, "/items/A1/clarifications", {
