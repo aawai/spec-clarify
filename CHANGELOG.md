@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-01
+
 ### Added
 
 - 支持深色模式（跟随系统 / 浅色 / 深色）：基于 `@ui-sdk/core` `createColorScheme` + Cookie 持久化与 CSS `light-dark()` 语义色板实现零闪烁首屏渲染（保持 `script-src 'self'` 严格 CSP，无内联脚本）；在顶栏与登录页提供主题切换菜单，并在「账号」页新增「外观」分段切换控件。
