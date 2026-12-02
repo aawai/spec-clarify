@@ -16,7 +16,7 @@ description: 用于执行 spec-clarify 全套工作流：配置当前 AI 工具�
 | `revise`（需求升版或修订集变更后的增量复审）                                       | [references/audit.md](./references/audit.md) + [references/format.md](./references/format.md)   | 按「需求升版增量复审（revise）」节基于 Diff 增量复审，严守不改号       |
 | `verify`（检查已生成的澄清文档是否存在结构、引用或内容问题）                       | [references/verify.md](./references/verify.md) + [references/format.md](./references/format.md) | 三层质检（硬校验、行号真实性、内容质量），默认只读诊断                 |
 | `status` / `list` / `show`（查询全局进度、筛选列表或查看单条详情）                 | [references/query.md](./references/query.md)                                                    | MCP 优先、本地库存在时 CLI 降级的只读查询，禁止编造计数                |
-| `apply`（拉取已澄清条目回填文档/代码并标记已落地；亦含单独 `ack` / `reopen` 回执） | [references/apply.md](./references/apply.md) + [references/format.md](./references/format.md)   | 歧义门禁 + 爆炸半径控制 + 区分本地/远程数据源记录 `applied`/`reopened` |
+| `apply`（拉取已澄清条目回填文档/代码并标记已落地；亦含单独 `ack` / `reopen` 回执） | [references/apply.md](./references/apply.md) + [references/format.md](./references/format.md)   | 歧义门禁 + 控制改动范围 + 区分本地/远程数据源记录 `applied`/`reopened` |
 | `help` / `-h` / `--help` / 无参数或错误用法                                        | 无参 `help` 仅用本文件；`help <子命令>` 按需读对应 `references/`                                | 输出完整速查表或指定子命令用法；拦截未知子命令与缺参调用               |
 | 仅编写、修订审核文档（`review.md`）与 `spec-clarify.config.json`，或查阅 MCP 规范  | [references/format.md](./references/format.md)                                                  | 严格遵循格式、编号、行号引用、配置与 MCP 回执契约                      |
 
@@ -24,7 +24,7 @@ description: 用于执行 spec-clarify 全套工作流：配置当前 AI 工具�
 
 - `spec-clarify help` / `spec-clarify help audit`：查看全套子命令速查表或指定子命令用法
 - `spec-clarify mcp`：按当前 AI 工具（Claude Code / Codex / Cursor / Antigravity / VS Code 等）自动配置 `spec-clarify` MCP
-- `spec-clarify audit @docs/prd.md @src/auth/`：审阅需求文档并对照现网代码生成或增量追加澄清文档
+- `spec-clarify audit @docs/prd.md @src/auth/`：审阅需求文档并对照现有代码生成或增量追加澄清文档
 - `spec-clarify revise v2` / `spec-clarify revise @docs/spec-v2.md`：针对修订版差异做增量复审
 - `spec-clarify verify` / `spec-clarify verify @docs/review.md --fix`：对审核文档执行三层质检（默认只读，`--fix` 按安全底线修复）
 - `spec-clarify status`：查看全局澄清进度、分组分布与下一步建议
@@ -51,12 +51,12 @@ description: 用于执行 spec-clarify 全套工作流：配置当前 AI 工具�
 
 用户输入通常形如 `spec-clarify audit @target1 @target2 ...`：
 
-1. **显式指定优先**：若用户明确区分了“待审文档”与“参考文件/代码”（例如“审核 `@a.md`，参考 `@b.md` 与 `@src/auth/`”），严格按用户指定执行。
-2. **未显式区分时的默认判定**：
-   - 需求 / PRD / 技术规格 / RFC / 原型类文档归为 **Target（待审对象）**；
-   - 源代码目录、已有 API 契约、架构文档、历史规格归为 **Context（对照基准，仅用于发现与现状的冲突或实现缺口，不单独作为待审对象）**；
-   - 若多份文档均属于本次待审需求，全部纳入 Target 并执行跨文档一致性检查；
-   - 若角色存在明显歧义，先用 1–2 句话向用户确认 Target 与 Context 的分工再开始审核。
+1. **显式指定优先（守住一手溯源红线）**：若用户明确区分了“待审文档”与“参考文件/代码”（例如“审核 `@a.md`，参考 `@b.md` 与 `@src/auth/`”），按用户指定分工执行；但无论是否显式指定为参考，**其他 AI 审核文件、未定稿实施计划、架构/历史文档等辅助材料均严禁直接采信照搬**（若用户明确仅要求将既有审核报告按格式迁移为 `spec-clarify` 语法而不重新审阅，应改走 [references/format.md](./references/format.md) 并在写文件前确认）。
+2. **未显式区分时的默认判定与信源分级**：
+   - **Target（待审对象 · 需求一手源）**：需求 / PRD / 技术规格 / RFC / 原型类文档，属于本次真正交付归属方澄清的一手文档；若多份文档均属于本次待审需求，全部纳入 Target 并执行跨文档一致性检查；
+   - **项目代码库（现状一手源，有代码必溯源）**：真实源码、Schema、配置与测试（无论用户是否显式 `@src/`，只要当前工作区存在对应业务代码，凡涉及现有实现、既有行为、字段/接口/权限与兼容性的判断都**必须从代码溯源**，不单独作为待审对象）；
+   - **辅助参考（待核验线索，严禁直接采信）**：**其他 AI 已审核的文件/评审报告、实施计划/技术方案、既有架构文档、历史规格、会议纪要与草稿批注等**——仅用于启发排查方向与暴露计划中的隐性假设，**任何采信（无论是采纳问题点还是认可现状/已有定义）都必须回到 Target 原文、真实源码或 spec-clarify 已确认澄清记录拿到充分一手证据**；
+   - 若某份文件（如实施计划、技术方案或 RFC）究竟属于本次正式 Target 还是辅助参考存在明显歧义，先用 1–2 句话向用户确认分工再开始审核。
 
 ## 核心硬约束
 

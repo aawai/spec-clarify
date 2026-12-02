@@ -8,6 +8,7 @@ import { verifyPassword } from "./auth.js";
 import type { SkillInstallResult } from "./cli/skill.js";
 import {
   defaultInitAnswers,
+  deriveDefaultAssets,
   executeInit,
   InitUsageError,
   parseDocumentsInput,
@@ -49,6 +50,14 @@ test("prepareInitContext validates flags, detects local schema and existing .git
       "api/*.md",
     ]);
     assert.deepEqual(parseDocumentsInput("   "), ["docs/**/*.md"]);
+    assert.deepEqual(deriveDefaultAssets(["docs/**/*.md"]), ["docs/**/*"]);
+    assert.deepEqual(deriveDefaultAssets(["specs/**/*.md", "prd/*.md"]), [
+      "prd/**/*",
+      "specs/**/*",
+    ]);
+    assert.deepEqual(deriveDefaultAssets(["docs/**/*.md", "docs/sub/*.md"]), ["docs/**/*"]);
+    assert.deepEqual(deriveDefaultAssets(["specs/login.md"]), ["specs/**/*"]);
+    assert.deepEqual(deriveDefaultAssets(["**/*.md", "*.md", "prd.md"]), []);
 
     await writeFile(join(dir, ".gitignore"), "data/spec-clarify.db*\n");
     const ctx = await prepareInitContext({
@@ -94,6 +103,7 @@ test("executeInit writes config with $schema, starter review, .gitignore, skill,
     assert.equal(config.$schema, "./node_modules/spec-clarify/dist/config.schema.json");
     assert.equal(config.title, "支付澄清");
     assert.deepEqual(config.documents, ["specs/**/*.md", "prd/*.md"]);
+    assert.deepEqual(config.assets, ["prd/**/*", "specs/**/*"]);
     assert.deepEqual(config.reviews, [{ path: "docs/review.md" }]);
     assert.equal(result.reviewStatus, "created");
     assert.equal(result.gitignoreStatus, "created");

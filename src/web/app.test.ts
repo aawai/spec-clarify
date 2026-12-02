@@ -971,7 +971,7 @@ test("serves configured assets with auth, safe CSP/disposition headers, docs lis
     });
     assert.equal(traversal.status, 404);
 
-    // Inline PNG
+    // Inline PNG with ETag conditional caching (304 on match, 200 after modification)
     const pngRes = await app.request("/docs/asset?path=specs%2Freports%2Fimage%201.png", {
       headers: { Cookie: cookie },
     });
@@ -979,7 +979,25 @@ test("serves configured assets with auth, safe CSP/disposition headers, docs lis
     assert.equal(pngRes.headers.get("Content-Type"), "image/png");
     assert.match(pngRes.headers.get("Content-Disposition") ?? "", /^inline;/);
     assert.equal(pngRes.headers.get("Cache-Control"), "private, no-cache");
+    const pngEtag = pngRes.headers.get("ETag");
+    assert.ok(pngEtag && pngEtag.startsWith('W/"'));
     assert.deepEqual(Buffer.from(await pngRes.arrayBuffer()), pngBytes);
+
+    const pngNotModified = await app.request("/docs/asset?path=specs%2Freports%2Fimage%201.png", {
+      headers: { Cookie: cookie, "If-None-Match": pngEtag },
+    });
+    assert.equal(pngNotModified.status, 304);
+    assert.equal(pngNotModified.headers.get("ETag"), pngEtag);
+    assert.equal(pngNotModified.headers.get("Cache-Control"), "private, no-cache");
+
+    const updatedPng = Buffer.concat([pngBytes, Buffer.from([0x99])]);
+    await writeFile(join(dir, "specs/reports/image 1.png"), updatedPng);
+    const pngModified = await app.request("/docs/asset?path=specs%2Freports%2Fimage%201.png", {
+      headers: { Cookie: cookie, "If-None-Match": pngEtag },
+    });
+    assert.equal(pngModified.status, 200);
+    assert.notEqual(pngModified.headers.get("ETag"), pngEtag);
+    assert.deepEqual(Buffer.from(await pngModified.arrayBuffer()), updatedPng);
 
     // Inline PDF with Chinese filename
     const pdfRes = await app.request(
@@ -1040,6 +1058,75 @@ test("serves configured assets with auth, safe CSP/disposition headers, docs lis
     assert.match(itemView, /class="asset-preview"/);
     assert.match(itemView, /src="\/docs\/asset\?path=specs%2Freports%2Fimage\+1\.png"/);
     assert.match(itemView, /月度汇总报表\.pdf<\/code><span class="asset-ref__badge">打开/);
+  } finally {
+    client.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("renders and serves document-referenced local images via runtime fallback when assets config is omitted", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-fallback-assets-"));
+  await mkdir(join(dir, "docs/小包客户预报及余额监控/图片和附件"), { recursive: true });
+  const png1 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]);
+  const png2 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x02]);
+  await writeFile(join(dir, "docs/小包客户预报及余额监控/图片和附件/001.png"), png1);
+  await writeFile(join(dir, "docs/小包客户预报及余额监控/图片和附件/002.png"), png2);
+  await writeFile(
+    join(dir, "docs/小包客户预报及余额监控/spec.md"),
+    [
+      "# 小包客户预报及余额监控",
+      "",
+      "| 功能点 | 功能说明 |",
+      "| --- | --- |",
+      "| 客户标识 | ![image.png](图片和附件/001.png) ![win](图片和附件\\002.png?v=1) |",
+    ].join("\n"),
+  );
+  await writeFile(
+    join(dir, "docs/review.md"),
+    "# 审核\n\n## 客户\n\n### C1 字段确认\n- 文档：spec.md\n\n见 :5。\n",
+  );
+  await writeFile(
+    join(dir, "spec-clarify.config.json"),
+    JSON.stringify({
+      documents: ["docs/**/*.md"],
+      reviews: [{ path: "docs/review.md" }],
+      database: "db.sqlite",
+    }),
+  );
+  const config = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
+  const client = await openDatabase(config.databasePath);
+  try {
+    const users = new UserStore(client);
+    const passwordHash = await hashPassword("password-1");
+    await users.create({ username: "pm", displayName: "产品", role: "product", passwordHash });
+    const app = createApp({ config, entries: new EntryStore(client), users });
+
+    const path1 = "docs/小包客户预报及余额监控/图片和附件/001.png";
+    const path2 = "docs/小包客户预报及余额监控/图片和附件/002.png";
+    const unauth = await app.request(`/docs/asset?path=${encodeURIComponent(path1)}`);
+    assert.equal(unauth.status, 303);
+
+    const cookie = await signIn(app, "pm");
+    const docView = await (
+      await app.request(
+        `/docs/view?path=${encodeURIComponent("docs/小包客户预报及余额监控/spec.md")}`,
+        { headers: { Cookie: cookie } },
+      )
+    ).text();
+    assert.ok(docView.includes(`src="/docs/asset?path=${encodeURIComponent(path1)}"`));
+    assert.ok(docView.includes(`src="/docs/asset?path=${encodeURIComponent(path2)}"`));
+
+    const res1 = await app.request(`/docs/asset?path=${encodeURIComponent(path1)}`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(res1.status, 200);
+    assert.deepEqual(Buffer.from(await res1.arrayBuffer()), png1);
+
+    const res2 = await app.request(`/docs/asset?path=${encodeURIComponent(path2)}`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(res2.status, 200);
+    assert.deepEqual(Buffer.from(await res2.arrayBuffer()), png2);
   } finally {
     client.close();
     await rm(dir, { recursive: true, force: true });

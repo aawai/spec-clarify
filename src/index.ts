@@ -14,6 +14,7 @@ export {
   loadWorkspace,
   SourceError,
   type AssetFile,
+  type AssetSource,
   type DocumentRevision,
   type ProjectConfig,
   type ReviewSource,

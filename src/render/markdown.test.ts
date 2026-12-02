@@ -196,17 +196,17 @@ test("rewrites standard Markdown asset images/links and auto-recognizes backtick
     resolveAsset,
   });
 
-  // Backtick PDF -> open link with badge
+  // Backtick PDF -> open link with badge (not image viewer)
   assert.match(
     html,
     /<a href="\/docs\/asset\?path=specs%2Freports%2F%E6%9C%88%E5%BA%A6%E6%B1%87%E6%80%BB%E6%8A%A5%E8%A1%A8\.pdf" class="asset-ref" target="_blank" rel="noopener noreferrer"><code>specs\/reports\/月度汇总报表\.pdf<\/code><span class="asset-ref__badge">打开<\/span><\/a>/,
   );
-  // Backtick PNG -> open link + inline image preview at end of paragraph (after closing paren)
+  // Backtick PNG -> open link (with image viewer marker) + inline image preview at end of paragraph
   assert.match(
     html,
-    /<code>specs\/reports\/image 1\.png<\/code><span class="asset-ref__badge">打开<\/span><\/a>）<span class="asset-preview"><a class="asset-image-link" href="\/docs\/asset\?path=specs%2Freports%2Fimage\+1\.png" target="_blank" rel="noopener noreferrer" title="在新标签页查看原图"><img src="\/docs\/asset\?path=specs%2Freports%2Fimage\+1\.png" alt="image 1\.png" loading="lazy"><\/a><\/span>/,
+    /<a href="\/docs\/asset\?path=specs%2Freports%2Fimage\+1\.png" class="asset-ref" target="_blank" rel="noopener noreferrer" data-image-viewer=""><code>specs\/reports\/image 1\.png<\/code><span class="asset-ref__badge">打开<\/span><\/a>）<span class="asset-preview"><a class="asset-image-link" href="\/docs\/asset\?path=specs%2Freports%2Fimage\+1\.png" target="_blank" rel="noopener noreferrer" title="查看大图" data-image-viewer=""><img src="\/docs\/asset\?path=specs%2Freports%2Fimage\+1\.png" alt="image 1\.png" loading="lazy"><\/a><\/span>/,
   );
-  // Backtick XLSX -> download link without target=_blank
+  // Backtick XLSX -> download link without target=_blank or image viewer
   assert.match(
     html,
     /<a href="\/docs\/asset\?path=specs%2Freports%2F%E6%98%8E%E7%BB%86%E6%A8%A1%E6%9D%BF\.xlsx" class="asset-ref"><code>specs\/reports\/明细模板\.xlsx<\/code><span class="asset-ref__badge">下载<\/span><\/a>/,
@@ -219,7 +219,7 @@ test("rewrites standard Markdown asset images/links and auto-recognizes backtick
   // Standard Markdown image & link rewritten
   assert.match(
     html,
-    /<a class="asset-image-link" href="\/docs\/asset\?path=specs%2Freports%2Fimage\+1\.png" target="_blank" rel="noopener noreferrer" title="在新标签页查看原图"><img src="\/docs\/asset\?path=specs%2Freports%2Fimage\+1\.png" alt="流程图" loading="lazy"><\/a>/,
+    /<a class="asset-image-link" href="\/docs\/asset\?path=specs%2Freports%2Fimage\+1\.png" target="_blank" rel="noopener noreferrer" title="查看大图" data-image-viewer=""><img src="\/docs\/asset\?path=specs%2Freports%2Fimage\+1\.png" alt="流程图" loading="lazy"><\/a>/,
   );
   assert.match(
     html,
@@ -247,6 +247,43 @@ test("rewrites standard Markdown asset images/links and auto-recognizes backtick
   });
   assert.match(reviewHtml, /class="ref" title="prd\/login\.md 第 3 行">login\.md:3<\/a>/);
   assert.match(reviewHtml, /class="asset-preview"/);
+
+  // Supports Windows backslashes, query strings, and query + fragment combinations
+  const compatHtml = docRenderer.render(
+    [
+      "![反斜杠](specs\\reports\\image.png)",
+      "![带空格和查询串](<specs\\reports\\image 1.png?v=2>)",
+      "![仅查询串](specs/reports/image.png?x-oss-process=resize)",
+      "[带查询和页码](specs/reports/月度汇总报表.pdf?dl=1#page=3)",
+      "行内代码：`specs\\reports\\image.png?v=1`",
+    ].join("\n\n"),
+    {
+      currentDocument: "specs/reports/report.md",
+      assets: [
+        ...assets,
+        { path: "specs/reports/image.png", kind: "image" as const, inline: true },
+      ],
+      resolveAsset: (name: string) => {
+        const decoded = decodeURIComponent(name.replace(/^@\//, ""));
+        return [
+          ...assets,
+          { path: "specs/reports/image.png", kind: "image" as const, inline: true },
+        ].find((a) => a.path === decoded || a.path.endsWith(`/${decoded}`));
+      },
+    },
+  );
+  assert.equal(
+    compatHtml.match(/src="\/docs\/asset\?path=specs%2Freports%2Fimage\.png"/g)?.length,
+    3,
+  );
+  assert.match(
+    compatHtml,
+    /src="\/docs\/asset\?path=specs%2Freports%2Fimage\+1\.png" alt="带空格和查询串"/,
+  );
+  assert.match(
+    compatHtml,
+    /href="\/docs\/asset\?path=specs%2Freports%2F%E6%9C%88%E5%BA%A6%E6%B1%87%E6%80%BB%E6%8A%A5%E8%A1%A8\.pdf#page=3" target="_blank" rel="noopener noreferrer">带查询和页码<\/a>/,
+  );
 });
 
 test("extracts h1-h3 headings for document TOC and keeps stable heading id alongside #hl anchor", () => {
@@ -276,6 +313,14 @@ test("wraps tables in horizontal scroll container while preserving data-line and
     /<div class="doc-table-block" data-line="1"><div class="doc-table-scroll"><table data-line="1">/,
   );
   assert.match(html, /<tr data-line="3" class="hl" id="hl">/);
+  assert.match(html, /<\/table><\/div><\/div>/);
+});
+
+test("review renderer wraps tables in horizontal scroll container", () => {
+  const renderer = createReviewRenderer();
+  const source = "| 方案 | 说明 |\n| --- | --- |\n| A | 扩展现有表 |\n";
+  const html = renderer.render(source, { resolve });
+  assert.match(html, /<div class="doc-table-block"><div class="doc-table-scroll"><table>/);
   assert.match(html, /<\/table><\/div><\/div>/);
 });
 

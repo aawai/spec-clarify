@@ -1,6 +1,7 @@
 import { Box, Text } from "ink";
+import { suggestAssetGlobs } from "../../assets.js";
 import type { ProjectConfig, Workspace } from "../../project.js";
-import { DataTable } from "../ui/primitives.js";
+import { Callout, DataTable } from "../ui/primitives.js";
 import { COLORS, SYMBOLS } from "../ui/theme.js";
 
 export interface CheckViewProps {
@@ -24,7 +25,19 @@ export function CheckView({ config, configPath, workspace }: CheckViewProps) {
   const revisionNote = config.revisions.length
     ? `、${config.revisions.length} 个修订集（${revisionFiles} 份修订文件）`
     : "";
-  const assetNote = assets.length ? `、${assets.length} 份文件资源` : "";
+  const configuredAssets = assets.filter((asset) => asset.source !== "referenced");
+  const fallbackAssets = assets.filter((asset) => asset.source === "referenced");
+  const assetNote =
+    assets.length === 0
+      ? ""
+      : fallbackAssets.length === 0
+        ? `、${assets.length} 份文件资源`
+        : configuredAssets.length === 0
+          ? `、${fallbackAssets.length} 份引用兜底资源`
+          : `、${assets.length} 份文件资源（含 ${fallbackAssets.length} 份引用兜底）`;
+  const suggestedGlobs =
+    fallbackAssets.length > 0 ? suggestAssetGlobs(fallbackAssets.map((asset) => asset.path)) : [];
+  const sampleFallbackPaths = fallbackAssets.slice(0, 5);
 
   const groupRows = review.groups.map((group) => {
     const count = review.items.filter((item) => item.group === group).length;
@@ -95,6 +108,27 @@ export function CheckView({ config, configPath, workspace }: CheckViewProps) {
           {`共 ${review.items.length} 个条目、${review.groups.length} 个分组；${reviews.length} 份审核文档、${sourceDocCount} 份源文档${revisionNote}${assetNote}`}
         </Text>
       </Box>
+
+      {fallbackAssets.length > 0 ? (
+        <Callout variant="warning" title="存在未在配置 assets 中声明的引用资源" marginTop={1}>
+          <Text>
+            {`以下 ${fallbackAssets.length} 份文档引用的本地附件当前由运行时自动兜底加载，建议补充至 spec-clarify.config.json 的 assets（同时覆盖同目录未链接附件）：`}
+          </Text>
+          {sampleFallbackPaths.map((asset) => (
+            <Text key={asset.path} dimColor>{`  ${SYMBOLS.info} ${asset.path}`}</Text>
+          ))}
+          {fallbackAssets.length > sampleFallbackPaths.length ? (
+            <Text dimColor>{`  … 等共 ${fallbackAssets.length} 份`}</Text>
+          ) : null}
+          {suggestedGlobs.length > 0 ? (
+            <Box marginTop={1}>
+              <Text bold color={COLORS.accent}>
+                {`建议配置："assets": ${JSON.stringify(suggestedGlobs)}`}
+              </Text>
+            </Box>
+          ) : null}
+        </Callout>
+      ) : null}
     </Box>
   );
 }

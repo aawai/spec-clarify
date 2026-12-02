@@ -112,6 +112,32 @@ test("CheckView renders group breakdown, severity distribution, and exact summar
   assert.match(out, /严重度分布/);
   assert.match(out, /高 1/);
   assert.match(out, /共 1 个条目、1 个分组；1 份审核文档、1 份源文档/);
+
+  const fallbackWorkspace: Workspace = {
+    ...workspace,
+    assets: [
+      {
+        path: "docs/小包客户预报及余额监控/图片和附件/001.png",
+        size: 128,
+        mime: "image/png",
+        kind: "image",
+        inline: true,
+        source: "referenced",
+      },
+    ],
+  };
+  const fallbackOut = renderToPlainOrAnsi(
+    <CheckView
+      config={config}
+      configPath="spec-clarify.config.json"
+      workspace={fallbackWorkspace}
+    />,
+    { columns: 100, color: false },
+  );
+  assert.match(fallbackOut, /1 份引用兜底资源/);
+  assert.match(fallbackOut, /存在未在配置 assets 中声明的引用资源/);
+  assert.match(fallbackOut, /docs\/小包客户预报及余额监控\/图片和附件\/001\.png/);
+  assert.match(fallbackOut, /"assets": \["docs\/小包客户预报及余额监控\/图片和附件\/\*\*\/\*"\]/);
 });
 
 test("ServeBannerView renders local/LAN URLs, MCP mode, and zero-user warning", () => {

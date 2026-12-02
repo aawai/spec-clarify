@@ -24,7 +24,7 @@
 
 - spec-clarify 是自托管的审核意见澄清站点：把一个项目的一份或多份 Markdown 审核文档拆成条目，产品方逐条澄清，工程方评论追问，记录只追加、可导出为 Markdown。界面为中文。
 - 运行形态：单个 Node.js 进程加一个 SQLite 文件，一个配置文件 / 数据库对应一个项目；页面服务端渲染，并加载本地打包的自托管 `@ui-sdk/web` 客户端模块做渐进增强（零外部 CDN 依赖）。
-- 分发方式：Apache-2.0 公开仓库，使用方以 git 依赖安装并固定到发布 tag 或具体提交（安装时由 `prepare` 构建 `dist/`）；未发布到 npm，版本以 GitHub Release（tag `v<package.json 版本>`）发布，当前为 `v0.5.0`。
+- 分发方式：Apache-2.0 公开仓库，使用方以 git 依赖安装并固定到发布 tag 或具体提交（安装时由 `prepare` 构建 `dist/`）；未发布到 npm，版本以 GitHub Release（tag `v<package.json 版本>`）发布，当前为 `v0.6.0`。
 - 技术栈：TypeScript、Hono（`@hono/node-server`）、Zod、markdown-it、`@libsql/client`（SQLite）、`@ui-sdk/core` + `@ui-sdk/web`（Web Components 与 `web.css`）、`@modelcontextprotocol/sdk`、Ink + React（仅用于终端 CLI 界面，不进入 Web 前端与库入口）；Oxc 工具链使用 Oxlint、Oxfmt 和基于 Rolldown 的 tsdown，类型检查用 TypeScript `tsc`。
 - 使用 `ui-sdk` 前先遵循已安装的 `ui-sdk` skill 并查阅 `node_modules/@ui-sdk/web/docs/llms.txt`（及对应组件文档）。
 
@@ -50,7 +50,7 @@
 - `src/cli.ts` 与 `src/cli/`：命令行入口（`init`、`serve`、`check`、`export`、`ack`、`reopen`、`mcp`、`skill`、`user`、`help` 及 `-v`/`--version`），其中机器可读与协议路径（`--version`、`skill path`、`mcp`、`export` 标准输出）直接快速执行，其余交互与展示视图按需加载 Ink（`src/cli/run.tsx`、`src/cli/views/`、`src/cli/ui/`）。
 - `src/init.ts`：`spec-clarify init` 的纯领域逻辑（配置/审核文档/路径校验、`.gitignore` 探测与原子落盘执行）以及共享的 MCP 配置片段构造。
 - `src/version.ts`：统一解析当前 `spec-clarify` 包版本号（兼容源码与 `dist/`），供 CLI 与 MCP 共享。
-- `src/project.ts`：用 Zod 校验 `spec-clarify.config.json`（路径相对配置文件）；`loadWorkspace` 每次调用都重新读取 `documents` glob、`assets` 资源白名单、`revisions` 稀疏修订目录与全部 `reviews`，按配置的适配器解析，多份审核文档时把分组归到各自文档标题下，再交给 `buildReview` 合并；提供按精确路径或基线唯一文件名解析文档的 `resolve` 与解析本地资源的 `resolveAsset`。
+- `src/project.ts`：用 Zod 校验 `spec-clarify.config.json`（路径相对配置文件）；`loadWorkspace` 每次调用都重新读取 `documents` glob、`assets` 资源白名单（并对已加载文档中标准 Markdown 显式引用的安全本地图片/附件提供运行时自动兜底）、`revisions` 稀疏修订目录与全部 `reviews`，按配置的适配器解析，多份审核文档时把分组归到各自文档标题下，再交给 `buildReview` 合并；提供按精确路径或基线唯一文件名解析文档的 `resolve` 与解析本地资源的 `resolveAsset`。
 - `src/assets.ts`：资源 MIME 与打开策略分类（图片、浏览器可内联打开类型、强制下载类型及 SVG `sandbox` 标记）、RFC 5987 `Content-Disposition` 编码、资源 URL 与文件大小格式化。
 - `src/review/model.ts`：`ReviewGroup` / `ReviewItem` 模型；`buildReview` 校验跨文档编号与分组键唯一、解析相关条目、计算 digest。
 - `src/review/adapters/`：`markdown.ts`（默认格式）、`prd-review.ts`（中文 PRD 审核报告版式），在 `index.ts` 中以 Zod 选项 schema 注册；适配器只产出 `ParsedReview`，不做跨文档逻辑。

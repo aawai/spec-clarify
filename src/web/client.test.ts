@@ -58,6 +58,7 @@ for (const key of [
   "Element",
   "Node",
   "DocumentFragment",
+  "ShadowRoot",
   "MutationObserver",
   "NodeFilter",
   "Event",
@@ -948,5 +949,256 @@ test("theme menu and account segmented control stay agent-ready, persist cookie,
     win.fetch = originalFetch;
     win.DOMParser = originalDOMParser;
     unmountList();
+  }
+});
+
+test("in-window image viewer opens local & external images, navigates gallery, zooms, and isolates shortcuts", async () => {
+  const imgDir = await mkdtemp(join(tmpdir(), "spec-clarify-viewer-"));
+  let imgCleanup: (() => void) | undefined;
+  try {
+    await mkdir(join(imgDir, "specs/images"), { recursive: true });
+    await writeFile(
+      join(imgDir, "specs/images/flow.png"),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
+    await writeFile(
+      join(imgDir, "specs/images/arch.svg"),
+      '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"></svg>',
+    );
+    await writeFile(
+      join(imgDir, "specs/design.md"),
+      [
+        "# 系统设计",
+        "",
+        "流程见 `specs/images/flow.png` 与 ![系统流程图](images/flow.png)。",
+        "",
+        "架构见 ![系统架构图](images/arch.svg)。",
+        "",
+        "外链图：![外链示意](https://example.com/demo.png)",
+        "",
+        "带链接图片：[![跳外链](https://example.com/banner.png)](https://example.com/target)",
+      ].join("\n"),
+    );
+    await writeFile(
+      join(imgDir, "review.md"),
+      "# 审核\n\n## 设计\n\n### D1 图示核对\n- 文档：specs/design.md\n\n见 :3 与 `specs/images/flow.png`。\n",
+    );
+    await writeFile(
+      join(imgDir, "spec-clarify.config.json"),
+      JSON.stringify({
+        documents: ["specs/*.md"],
+        assets: ["specs/images/**/*"],
+        reviews: [{ path: "review.md" }],
+        database: "db.sqlite",
+        allowExternalImages: true,
+      }),
+    );
+
+    const imgConfig = await loadProjectConfig(join(imgDir, "spec-clarify.config.json"));
+    const imgClient = await openDatabase(imgConfig.databasePath);
+    imgCleanup = () => imgClient.close();
+    const imgUsers = new UserStore(imgClient);
+    await imgUsers.create({
+      username: "pm",
+      displayName: "产品",
+      role: "product",
+      passwordHash: await hashPassword("password-1"),
+    });
+    const imgApp = createApp({
+      config: imgConfig,
+      entries: new EntryStore(imgClient),
+      users: imgUsers,
+    });
+    const loginRes = await imgApp.request("/login", {
+      method: "POST",
+      headers: { Origin: "http://localhost", "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ username: "pm", password: "password-1", next: "/" }),
+    });
+    const imgCookie =
+      /spec_clarify_session=[^;]+/.exec(loginRes.headers.get("Set-Cookie") ?? "")?.[0] ?? "";
+    assert.ok(imgCookie);
+
+    const mountImgRoute = async (route: string) => {
+      const res = await imgApp.request(route, { headers: { Cookie: imgCookie } });
+      assert.equal(res.status, 200);
+      const html = await res.text();
+      const bodyMatch = /<body[^>]*>([\s\S]*)<\/body>/.exec(html);
+      assert.ok(bodyMatch?.[1]);
+      win.document.body.innerHTML = bodyMatch[1];
+      await tick();
+      const dispose = initPage(win.document);
+      await tick();
+      return () => {
+        dispose();
+        win.document.body.innerHTML = "";
+      };
+    };
+
+    // 1. Document view: click image link, verify deduplicated gallery, zoom, bg toggle, keyboard navigation & Escape
+    const unmountDoc = await mountImgRoute("/docs/view?path=specs%2Fdesign.md");
+    try {
+      assertAllLabeled();
+      const dialog = win.document.querySelector<HTMLElement & { open?: boolean }>(
+        "#image-viewer-dialog",
+      )!;
+      const viewerImg = dialog.querySelector<HTMLImageElement>("[data-viewer-img]")!;
+      const titleEl = dialog.querySelector<HTMLElement>("[data-viewer-title]")!;
+      const pathEl = dialog.querySelector<HTMLElement>("[data-viewer-path]")!;
+      const counterEl = dialog.querySelector<HTMLElement>("[data-viewer-counter]")!;
+      const downloadLink = dialog.querySelector<HTMLAnchorElement>("[data-viewer-download]")!;
+      const openLink = dialog.querySelector<HTMLAnchorElement>("[data-viewer-open]")!;
+      const prevBtn = dialog.querySelector<HTMLButtonElement>("[data-viewer-prev]")!;
+      const nextBtn = dialog.querySelector<HTMLButtonElement>("[data-viewer-next]")!;
+      const zoomResetBtn = dialog.querySelector<HTMLButtonElement>("[data-viewer-zoom-reset]")!;
+      const bgToggleBtn = dialog.querySelector<HTMLButtonElement>("[data-viewer-bg-toggle]")!;
+      const stageEl = dialog.querySelector<HTMLElement>("[data-viewer-stage]")!;
+
+      const flowLink = win.document.querySelector<HTMLAnchorElement>(
+        ".prose.doc a.asset-image-link[data-image-viewer]",
+      )!;
+      assert.ok(flowLink);
+
+      // Ctrl/Meta/middle click must NOT be intercepted
+      const ctrlClick = new win.MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        ctrlKey: true,
+      });
+      flowLink.dispatchEvent(ctrlClick);
+      assert.equal(ctrlClick.defaultPrevented, false);
+      assert.equal(Boolean(dialog.open), false);
+
+      // Plain left click opens in-window viewer
+      const leftClick = new win.MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+      });
+      flowLink.dispatchEvent(leftClick);
+      assert.equal(leftClick.defaultPrevented, true);
+      await tick();
+      assert.equal(dialog.open, true);
+      assertAllLabeled();
+
+      // Deduplicated gallery: flow.png + arch.svg + external demo.png = 3 items (linked banner.png excluded)
+      assert.equal(counterEl.hidden, false);
+      assert.equal(counterEl.textContent, "1 / 3");
+      assert.equal(titleEl.textContent, "系统流程图");
+      assert.equal(pathEl.textContent, "specs/images/flow.png");
+      assert.match(
+        viewerImg.getAttribute("src") ?? "",
+        /\/docs\/asset\?path=specs%2Fimages%2Fflow\.png/,
+      );
+      assert.equal(downloadLink.hidden, false);
+      assert.match(downloadLink.getAttribute("href") ?? "", /download=1/);
+      assert.equal(prevBtn.disabled, true);
+      assert.equal(nextBtn.disabled, false);
+
+      // Zoom in via button & keyboard, toggle background, then reset
+      dialog.querySelector<HTMLButtonElement>("[data-viewer-zoom-in]")!.click();
+      assert.equal(zoomResetBtn.textContent, "125%");
+      dialog.querySelector<HTMLButtonElement>("[data-viewer-fit-toggle]")!.click();
+      assert.equal(zoomResetBtn.textContent, "100%");
+      dialog.querySelector<HTMLButtonElement>("[data-viewer-fit-toggle]")!.click();
+      assert.equal(zoomResetBtn.textContent, "200%");
+      bgToggleBtn.click();
+      assert.equal(stageEl.dataset.canvasBg, "dark");
+
+      // Navigate with ArrowRight -> SVG image (resets zoom to 100%)
+      win.document.body.dispatchEvent(
+        new win.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }),
+      );
+      assert.equal(counterEl.textContent, "2 / 3");
+      assert.equal(titleEl.textContent, "系统架构图");
+      assert.equal(zoomResetBtn.textContent, "100%");
+      assert.equal(prevBtn.disabled, false);
+      assert.equal(nextBtn.disabled, false);
+
+      // Navigate to 3rd item (external image) -> download hidden, open link points to external URL
+      nextBtn.click();
+      assert.equal(counterEl.textContent, "3 / 3");
+      assert.equal(titleEl.textContent, "外链示意");
+      assert.equal(downloadLink.hidden, true);
+      assert.equal(openLink.getAttribute("href"), "https://example.com/demo.png");
+      assert.equal(nextBtn.disabled, true);
+
+      // Escape closes the dialog
+      win.document.body.dispatchEvent(
+        new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      await tick();
+      assert.equal(dialog.open, false);
+
+      // Clicking image inside a normal external link does NOT open viewer
+      const linkedBannerImg = win.document.querySelector<HTMLImageElement>(
+        '.prose.doc a[href="https://example.com/target"] img',
+      )!;
+      assert.ok(linkedBannerImg);
+      const linkedClick = new win.MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+      });
+      const preventDefaultForJsdom = (e: Event) => {
+        if (!e.defaultPrevented) e.preventDefault();
+      };
+      linkedBannerImg.closest("a")!.addEventListener("click", preventDefaultForJsdom, {
+        once: true,
+      });
+      linkedBannerImg.dispatchEvent(linkedClick);
+      // Viewer must stay closed (preventDefaultForJsdom only silences jsdom's unimplemented navigation warning)
+      assert.equal(Boolean(dialog.open), false);
+    } finally {
+      unmountDoc();
+    }
+
+    // 2. /docs page thumbnail opens viewer, and item page isolates global shortcuts while open
+    const unmountDocs = await mountImgRoute("/docs");
+    try {
+      const thumbLink = win.document.querySelector<HTMLAnchorElement>(
+        "a.asset-tile__preview[data-image-viewer]",
+      )!;
+      assert.ok(thumbLink);
+      const click = new win.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+      thumbLink.dispatchEvent(click);
+      assert.equal(click.defaultPrevented, true);
+      await tick();
+      const dialog = win.document.querySelector<HTMLElement & { open?: boolean }>(
+        "#image-viewer-dialog",
+      )!;
+      assert.equal(dialog.open, true);
+    } finally {
+      unmountDocs();
+    }
+
+    const unmountItem = await mountImgRoute("/items/D1");
+    try {
+      const refLink = win.document.querySelector<HTMLAnchorElement>(
+        "a.asset-ref[data-image-viewer]",
+      )!;
+      assert.ok(refLink);
+      refLink.dispatchEvent(
+        new win.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
+      );
+      await tick();
+      const dialog = win.document.querySelector<HTMLElement & { open?: boolean }>(
+        "#image-viewer-dialog",
+      )!;
+      assert.equal(dialog.open, true);
+
+      // Pressing "c" while viewer modal is open must NOT focus clarify textarea behind it
+      const clarifyBody = win.document.querySelector<HTMLTextAreaElement>("#clarify-body");
+      assert.ok(clarifyBody);
+      win.document.body.dispatchEvent(
+        new win.KeyboardEvent("keydown", { key: "c", bubbles: true, cancelable: true }),
+      );
+      assert.notEqual(win.document.activeElement, clarifyBody);
+    } finally {
+      unmountItem();
+    }
+  } finally {
+    imgCleanup?.();
+    await rm(imgDir, { recursive: true, force: true });
   }
 });
