@@ -206,6 +206,145 @@ function themeMenu(colorScheme: ColorSchemePreference): Html {
   </ui-menu>`;
 }
 
+function imageViewerDialog(): Html {
+  return html`<ui-dialog id="image-viewer-dialog" class="image-viewer-dialog">
+    <ui-dialog-backdrop hidden></ui-dialog-backdrop>
+    <ui-dialog-content class="image-viewer" initial-focus="content" hidden>
+      <div class="image-viewer__bar">
+        <div class="image-viewer__meta">
+          <ui-dialog-title class="image-viewer__title" data-viewer-title>图片预览</ui-dialog-title>
+          <span class="image-viewer__path mono" data-viewer-path hidden></span>
+          <span class="image-viewer__counter mono" data-viewer-counter hidden></span>
+        </div>
+        <div class="image-viewer__tools">
+          <div class="image-viewer__zoom-group" role="group" aria-label="缩放控制">
+            <button
+              type="button"
+              class="icon-btn image-viewer__btn"
+              data-variant="ghost"
+              data-viewer-zoom-out
+              aria-label="缩小"
+              title="缩小（-）"
+            >
+              −
+            </button>
+            <button
+              type="button"
+              class="image-viewer__text-btn mono"
+              data-viewer-zoom-reset
+              aria-label="重置缩放"
+              title="适应窗口（0）"
+            >
+              100%
+            </button>
+            <button
+              type="button"
+              class="icon-btn image-viewer__btn"
+              data-variant="ghost"
+              data-viewer-zoom-in
+              aria-label="放大"
+              title="放大（+）"
+            >
+              +
+            </button>
+          </div>
+          <button
+            type="button"
+            class="image-viewer__text-btn"
+            data-viewer-fit-toggle
+            aria-label="切换原始尺寸与适应窗口"
+            title="切换 1:1 原始尺寸 / 适应窗口（1）"
+          >
+            1:1
+          </button>
+          <button
+            type="button"
+            class="image-viewer__text-btn"
+            data-viewer-bg-toggle
+            aria-label="切换图片背景衬底"
+            title="切换浅色 / 深色衬底"
+          >
+            浅色衬底
+          </button>
+          <a
+            class="image-viewer__text-btn image-viewer__link"
+            data-viewer-open
+            href="#"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="在新标签页打开原图"
+            title="在新标签页打开原图"
+            >新标签页</a
+          >
+          <a
+            class="image-viewer__text-btn image-viewer__link"
+            data-viewer-download
+            href="#"
+            aria-label="下载原图"
+            title="下载原图"
+            hidden
+            >下载</a
+          >
+          <ui-dialog-close>
+            <button
+              type="button"
+              class="icon-btn image-viewer__close"
+              data-variant="ghost"
+              aria-label="关闭图片查看器"
+              title="关闭（Esc）"
+            >
+              ×
+            </button>
+          </ui-dialog-close>
+        </div>
+      </div>
+      <div class="image-viewer__stage" data-viewer-stage data-canvas-bg="light">
+        <button
+          type="button"
+          class="image-viewer__nav image-viewer__nav--prev"
+          data-viewer-prev
+          aria-label="上一张"
+          title="上一张（←）"
+          hidden
+        >
+          ‹
+        </button>
+        <div class="image-viewer__canvas">
+          <img class="image-viewer__img" data-viewer-img alt="" draggable="false" />
+        </div>
+        <div class="image-viewer__status" data-viewer-loading hidden>正在加载图片…</div>
+        <div class="image-viewer__status image-viewer__status--error" data-viewer-error hidden>
+          <span>图片加载失败</span>
+          <a
+            class="image-viewer__error-link"
+            data-viewer-error-open
+            href="#"
+            target="_blank"
+            rel="noopener noreferrer"
+            >在新标签页尝试打开</a
+          >
+        </div>
+        <button
+          type="button"
+          class="image-viewer__nav image-viewer__nav--next"
+          data-viewer-next
+          aria-label="下一张"
+          title="下一张（→）"
+          hidden
+        >
+          ›
+        </button>
+      </div>
+      <div class="image-viewer__hint" aria-hidden="true">
+        <span
+          >滚轮缩放 · 拖拽平移 · 双击切换 1:1 · <kbd class="kbd">←</kbd
+          ><kbd class="kbd">→</kbd> 切换 · <kbd class="kbd">Esc</kbd> 关闭</span
+        >
+      </div>
+    </ui-dialog-content>
+  </ui-dialog>`;
+}
+
 export function layout(options: LayoutOptions, body: Html): Html {
   const {
     siteTitle,
@@ -370,7 +509,8 @@ export function layout(options: LayoutOptions, body: Html): Html {
                         : html`<div class="top-rail__right">${themeMenu(colorScheme)}</div>`
                     }
                   </header>
-                  <main class="app-stage">${body}</main>`
+                  <main class="app-stage">${body}</main>
+                  ${user ? imageViewerDialog() : ""}`
           }
         </ui-preferences>
       </body>

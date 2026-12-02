@@ -2,7 +2,7 @@ import { posix } from "node:path";
 import MarkdownIt from "markdown-it";
 import type StateCore from "markdown-it/lib/rules_core/state_core.mjs";
 import type Token from "markdown-it/lib/token.mjs";
-import { assetHref, type AssetKind } from "../assets.js";
+import { assetHref, parseLocalAssetRef, type AssetKind } from "../assets.js";
 import type { DocRef } from "./excerpt.js";
 
 export interface AssetTarget {
@@ -246,20 +246,8 @@ function linkRefs(state: StateCore) {
   }
 }
 
-const EXTERNAL_OR_ABSOLUTE_URL = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|\/\/|#|\/)/;
-
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function splitAssetFragment(raw: string): { path: string; fragment?: string } {
-  const trimmed = raw.trim();
-  if (!trimmed || EXTERNAL_OR_ABSOLUTE_URL.test(trimmed)) return { path: "" };
-  const hashIndex = trimmed.indexOf("#");
-  if (hashIndex < 0) return { path: trimmed };
-  const path = trimmed.slice(0, hashIndex);
-  const fragment = trimmed.slice(hashIndex + 1) || undefined;
-  return { path, fragment };
 }
 
 function resolveAssetRef(
@@ -267,8 +255,9 @@ function resolveAssetRef(
   env: AssetEnv,
 ): { asset: AssetTarget; fragment?: string } | undefined {
   if (!env.resolveAsset) return undefined;
-  const { path, fragment } = splitAssetFragment(raw);
-  if (!path) return undefined;
+  const parsed = parseLocalAssetRef(raw);
+  if (!parsed) return undefined;
+  const { path, fragment } = parsed;
   const direct = env.resolveAsset(path, env.currentDocument);
   if (direct) return { asset: direct, fragment };
   if (env.fallbackDocument && env.fallbackDocument !== env.currentDocument) {
@@ -320,6 +309,9 @@ function pushAssetRefTokens(
     open.attrSet("target", "_blank");
     open.attrSet("rel", "noopener noreferrer");
   }
+  if (asset.kind === "image") {
+    open.attrSet("data-image-viewer", "");
+  }
   out.push(open, ...inner);
   const badgeOpen = new state.Token("asset_badge_open", "span", 1);
   badgeOpen.attrSet("class", "asset-ref__badge");
@@ -339,7 +331,8 @@ function pushAssetImagePreview(state: StateCore, out: Token[], asset: AssetTarge
   linkOpen.attrSet("href", href);
   linkOpen.attrSet("target", "_blank");
   linkOpen.attrSet("rel", "noopener noreferrer");
-  linkOpen.attrSet("title", "在新标签页查看原图");
+  linkOpen.attrSet("title", "查看大图");
+  linkOpen.attrSet("data-image-viewer", "");
   const img = new state.Token("image", "img", 0);
   img.attrSet("src", href);
   img.attrSet("alt", "");
@@ -384,6 +377,9 @@ function linkAssets(state: StateCore) {
             child.attrSet("target", "_blank");
             child.attrSet("rel", "noopener noreferrer");
           }
+          if (resolved.asset.kind === "image") {
+            child.attrSet("data-image-viewer", "");
+          }
         }
         linkDepth++;
         children.push(child);
@@ -408,7 +404,8 @@ function linkAssets(state: StateCore) {
             linkOpen.attrSet("href", href);
             linkOpen.attrSet("target", "_blank");
             linkOpen.attrSet("rel", "noopener noreferrer");
-            linkOpen.attrSet("title", "在新标签页查看原图");
+            linkOpen.attrSet("title", "查看大图");
+            linkOpen.attrSet("data-image-viewer", "");
             children.push(linkOpen, child, new state.Token("link_close", "a", -1));
             continue;
           }
@@ -461,11 +458,23 @@ function linkAssets(state: StateCore) {
   }
 }
 
+function wrapTables(md: MarkdownIt) {
+  md.renderer.rules.table_open = (tokens, index, _options, _env, self) => {
+    const token = tokens[index];
+    if (!token) return '<div class="doc-table-block"><div class="doc-table-scroll"><table>\n';
+    const line = token.attrGet("data-line");
+    const lineAttr = line ? ` data-line="${line}"` : "";
+    return `<div class="doc-table-block"${lineAttr}><div class="doc-table-scroll"><table${self.renderAttrs(token)}>\n`;
+  };
+  md.renderer.rules.table_close = () => "</table></div></div>\n";
+}
+
 /** Review text: no raw HTML; line, document and asset references become links/previews. */
 export function createReviewRenderer(options?: { breaks?: boolean }) {
   const md = new MarkdownIt({ html: false, linkify: false, breaks: options?.breaks ?? false });
   md.core.ruler.push("doc_refs", linkRefs);
   md.core.ruler.push("asset_refs", linkAssets);
+  wrapTables(md);
   return md;
 }
 
@@ -724,13 +733,6 @@ export function createDocumentRenderer(options: { trustHtml: boolean; linkRefs?:
     if (!token) return "";
     return `<div${self.renderAttrs(token)}>${token.content}</div>\n`;
   };
-  md.renderer.rules.table_open = (tokens, index, _options, _env, self) => {
-    const token = tokens[index];
-    if (!token) return "<table>\n";
-    const line = token.attrGet("data-line");
-    const lineAttr = line ? ` data-line="${line}"` : "";
-    return `<div class="doc-table-block"${lineAttr}><div class="doc-table-scroll"><table${self.renderAttrs(token)}>\n`;
-  };
-  md.renderer.rules.table_close = () => "</table></div></div>\n";
+  wrapTables(md);
   return md;
 }

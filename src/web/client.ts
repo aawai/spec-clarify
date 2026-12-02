@@ -17,6 +17,7 @@ import "@ui-sdk/web/tooltip";
 import { createColorScheme, createCookieStorage, type ColorSchemeValue } from "@ui-sdk/core";
 import { registerShortcut } from "@ui-sdk/web";
 import { createAgent, registerTools } from "@ui-sdk/web/agent";
+import { initImageViewer, isPlainLeftClick } from "./image-viewer.js";
 
 interface ChangeDetail {
   value?: unknown;
@@ -134,17 +135,6 @@ function adaptModEnter(root: ParentNode, win: Window | null) {
   }
 }
 
-function isPlainLeftClick(event: MouseEvent): boolean {
-  return (
-    event.button === 0 &&
-    !event.metaKey &&
-    !event.ctrlKey &&
-    !event.shiftKey &&
-    !event.altKey &&
-    !event.defaultPrevented
-  );
-}
-
 function syncSelectedRow(doc: Document, itemId: string | undefined, scroll = false) {
   const rows = doc.querySelectorAll<HTMLElement>("[data-item-row]");
   for (const row of rows) {
@@ -180,6 +170,8 @@ export function initPage(doc: Document = document): () => void {
   const unregisters: Array<() => void> = [];
   const win = doc.defaultView;
   const stopTheme = initColorScheme(doc, win, signal);
+  const imageViewer = initImageViewer(doc, win, signal);
+  unregisters.push(() => imageViewer.dispose());
 
   let detailEvents: AbortController | null = null;
   let swapAbort: AbortController | null = null;
@@ -320,6 +312,7 @@ export function initPage(doc: Document = document): () => void {
     );
 
   const swapFromUrl = async (url: string, opts: { push: boolean; optimisticId?: string }) => {
+    imageViewer.close();
     if (!win || !canAjaxSwap()) {
       if (win) win.location.href = url;
       return;
@@ -877,6 +870,7 @@ export function initPage(doc: Document = document): () => void {
     win.addEventListener(
       "popstate",
       () => {
+        imageViewer.close();
         if (canAjaxSwap()) {
           void swapFromUrl(win.location.href, { push: false });
         }

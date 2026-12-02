@@ -1,5 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFile, realpath } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, relative, resolve } from "node:path";
 import { Hono, type Context } from "hono";
 import { compress } from "hono/compress";
@@ -93,6 +93,19 @@ interface Session {
 
 /** `session` is set by the sign-in guard; routes registered before it run without one. */
 type Env = { Variables: { session?: Session } };
+
+function normalizeWeakEtag(tag: string): string {
+  const trimmed = tag.trim();
+  return trimmed.startsWith("W/") ? trimmed.slice(2).trim() : trimmed;
+}
+
+function matchesIfNoneMatch(header: string, etag: string): boolean {
+  const target = normalizeWeakEtag(etag);
+  return header.split(",").some((part) => {
+    const candidate = part.trim();
+    return candidate === "*" || normalizeWeakEtag(candidate) === target;
+  });
+}
 
 function session(c: Context<Env>): Session {
   const current = c.get("session");
@@ -1100,10 +1113,13 @@ ${value}</textarea>
     };
   const refEnv = (workspace: Workspace, item: ReviewItem): RefEnv => {
     const defaultDocument = item.defaultDocument ?? item.group.defaultDocument;
+    const resolvedDefaultDoc = defaultDocument
+      ? (workspace.resolve(defaultDocument)?.path ?? defaultDocument)
+      : undefined;
     return {
       defaultDocument,
       compactDocument: compactDocumentFor(workspace, item),
-      currentDocument: defaultDocument,
+      currentDocument: resolvedDefaultDoc,
       fallbackDocument: item.group.source,
       assets: workspace.assets,
       resolveAsset: workspace.resolveAsset,
@@ -2500,7 +2516,9 @@ ${valueFor("comment")}</textarea>
                                 href="${openHref}"
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                title="在新标签页查看原图"
+                                title="查看大图"
+                                data-image-viewer
+                                data-image-title="${name}"
                               >
                                 <img
                                   class="asset-tile__thumb"
@@ -2524,6 +2542,7 @@ ${valueFor("comment")}</textarea>
                                     href="${openHref}"
                                     target="_blank"
                                     rel="noopener noreferrer"
+                                    title="在新标签页打开"
                                     >打开</a
                                   >
                                 </ui-button>
@@ -2623,8 +2642,17 @@ ${valueFor("comment")}</textarea>
         label: "返回文档列表",
       });
     }
-    const bytes = await readFile(realAbs);
+    const fileStat = await stat(realAbs);
+    const etag = `W/"${fileStat.size}-${Math.trunc(fileStat.mtimeMs)}"`;
     const forceDownload = c.req.query("download") === "1";
+    const ifNoneMatch = c.req.header("if-none-match");
+    if (!forceDownload && ifNoneMatch && matchesIfNoneMatch(ifNoneMatch, etag)) {
+      return c.body(null, 304, {
+        ETag: etag,
+        "Cache-Control": "private, no-cache",
+      });
+    }
+    const bytes = await readFile(realAbs);
     const inline = asset.inline && !forceDownload;
     const csp =
       !inline || asset.sandbox
@@ -2636,6 +2664,7 @@ ${valueFor("comment")}</textarea>
         inline ? "inline" : "attachment",
         basename(asset.path),
       ),
+      ETag: etag,
       "Cache-Control": "private, no-cache",
       "Content-Security-Policy": csp,
     });
@@ -2756,6 +2785,7 @@ ${valueFor("comment")}</textarea>
         href="${href}"
         title="${asset.path}"
         ${asset.inline ? html`target="_blank" rel="noopener noreferrer"` : ""}
+        ${asset.kind === "image" ? html`data-image-viewer data-image-title="${name}"` : ""}
         ><span class="group-nav__text">${name}</span
         ><span class="group-nav__badge">${asset.inline ? "打开" : "下载"}</span></a
       >`;

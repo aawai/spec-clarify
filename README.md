@@ -127,9 +127,10 @@ revisions/v1/specs/login.md
 
 ### 本地图片与文件资源（`assets`）
 
-配置 `assets` glob 后（如 `["needs/**/*"]` 或 `["specs/**/*.{png,jpg,pdf,xlsx}"]`），站点通过需登录鉴权的 `/docs/asset` 路由提供项目内静态资源，自动排除配置文件、SQLite 数据库与已加载的 Markdown 文档，并拦截项目外路径及符号链接逃逸：
+配置 `assets` glob 后（如 `["needs/**/*"]` 或 `["specs/**/*.{png,jpg,pdf,xlsx}"]`；`spec-clarify init` 会自动按 `documents` 的非根目录前缀推导默认 `assets`，如 `docs/**/*.md` → `docs/**/*`），站点通过需登录鉴权的 `/docs/asset` 路由提供项目内静态资源，自动排除配置文件、SQLite 数据库与已加载的 Markdown 文档，并拦截项目外路径及符号链接逃逸：
 
-- **页面内联图片**：源文档、审核意见及澄清/评论中的标准 Markdown 图片（`![说明](<needs/image 1.png>)`）会自动改写为站内同源地址并直接渲染，点击可在新标签页查看原图。
+- **页面内联图片与站内查看器**：源文档、审核意见及澄清/评论中的标准 Markdown 图片（`![说明](<needs/image 1.png>)`）会自动改写为站内同源地址并直接渲染，点击在当前窗口内打开图片查看器（支持滚轮/按钮缩放、1:1 原始尺寸切换、拖拽平移、深浅衬底切换、同文档多图左右切换，以及新标签页打开与下载；按住 `Ctrl`/`⌘` 点击、中键点击或无 JS 时自动退化为新标签页打开）；路径解析兼容相对当前文档路径、`@/` 项目根路径、URL 编码、Windows 反斜杠 `\` 与 `?query` 查询串。
+- **文档引用自动兜底**：即便暂未配置 `assets`，只要已加载的源文档、修订文档或审核文档正文通过标准 Markdown 图片/链接显式引用了项目内真实存在的图片或常见附件（PDF、Office、CSV、压缩包、音视频、XMind/Draw.io 等），站点也会在通过项目边界、防符号链接逃逸及排除隐藏文件 / `node_modules` / 配置文件 / 数据库 / 未加载 `.md` / 源码校验后自动放行渲染；`spec-clarify check` 会同时提示这些未在 `assets` 中显式声明的资源及建议 glob，便于补齐配置以覆盖同目录未链接的独立附件。
 - **浏览器打开与强制下载**：PDF、常见图片（PNG/JPG/GIF/WebP/AVIF/SVG，其中 SVG 强制附带 `Content-Security-Policy: sandbox` 隔离）、纯文本、JSON 及常见音视频以 `Content-Disposition: inline` 响应，支持新标签页直接打开（兼容 `#page=N` 等锚点）；Office 文档、压缩包及 HTML 等不适合同源内联的文件以 `attachment` 触发下载。
 - **路径自动识别**：「项目文档」页（`/docs`）会展示「文件资源」列表并提供「打开 / 下载」入口；同时，文档与审核意见中命中 `assets` 的标准 Markdown 链接、反引号行内路径（如 `` `specs/reports/月度汇总报表.pdf` ``、`` `specs/reports/image 1.png` ``）及纯文本路径均会自动附加「打开 / 下载」链接，命中图片路径还会在当前段落末尾渲染内联预览图。
 
