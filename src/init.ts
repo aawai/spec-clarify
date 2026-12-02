@@ -126,6 +126,39 @@ export function parseDocumentsInput(raw: string): string[] {
   return parsed.length ? parsed : [...DEFAULT_DOCUMENTS];
 }
 
+const GLOB_META = /[*?[{]/;
+
+/**
+ * Derives default `assets` globs from concrete non-root directory prefixes of `documents`.
+ * Never emits a project-root wildcard for root-level patterns like `*.md` or `prd.md`.
+ */
+export function deriveDefaultAssets(documents: readonly string[]): string[] {
+  const dirs = new Set<string>();
+  for (const rawPattern of documents) {
+    const normalized = rawPattern.trim().replaceAll("\\", "/").replace(/^\.\//, "");
+    if (!normalized || normalized.startsWith("/")) continue;
+    let dir: string;
+    if (!GLOB_META.test(normalized)) {
+      dir = posix.dirname(posix.normalize(normalized));
+    } else {
+      const segments = normalized.split("/");
+      const staticPrefix: string[] = [];
+      for (const segment of segments) {
+        if (!segment || segment === ".") continue;
+        if (GLOB_META.test(segment)) break;
+        staticPrefix.push(segment);
+      }
+      dir = staticPrefix.length ? posix.normalize(staticPrefix.join("/")) : ".";
+    }
+    if (!dir || dir === "." || dir === ".." || dir.startsWith("../")) continue;
+    dirs.add(dir);
+  }
+  const sorted = [...dirs].sort();
+  return sorted
+    .filter((dir) => !sorted.some((parent) => parent !== dir && dir.startsWith(`${parent}/`)))
+    .map((dir) => `${dir}/**/*`);
+}
+
 function gitignoreCoversDatabase(content: string): boolean {
   return content
     .split(/\r?\n/)
@@ -175,6 +208,7 @@ export interface InitResult {
   configFile: string;
   title: string;
   documents: string[];
+  assets?: string[];
   reviewPath: string;
   reviewStatus: "created" | "preserved";
   gitignorePath: string;
@@ -246,10 +280,12 @@ export async function executeInit(
   installSkillFn: (rawTarget?: string) => Promise<SkillInstallResult>,
 ): Promise<InitResult> {
   const schemaRef = findLocalConfigSchema(ctx.root);
+  const assets = deriveDefaultAssets(answers.documents);
   const configData: Record<string, unknown> = {
     ...(schemaRef ? { $schema: schemaRef } : {}),
     title: answers.title,
     documents: answers.documents,
+    ...(assets.length ? { assets } : {}),
     reviews: [{ path: answers.review.rel }],
     severities: ["阻塞", "高", "中", "低"],
     database: "data/spec-clarify.db",
@@ -325,6 +361,7 @@ export async function executeInit(
     configFile: ctx.configFile,
     title: answers.title,
     documents: answers.documents,
+    ...(assets.length ? { assets } : {}),
     reviewPath: answers.review.full,
     reviewStatus,
     gitignorePath: ctx.gitignorePath,

@@ -298,3 +298,129 @@ test("accepts $schema in config while keeping strict mode and builds a Draft 202
   const reviewsProp = properties.reviews as { items?: { anyOf?: Array<Record<string, unknown>> } };
   assert.equal(reviewsProp.items?.anyOf?.length, 2);
 });
+
+test("auto-discovers document-referenced local attachments as runtime fallback while enforcing security boundaries", async () => {
+  const outer = await mkdtemp(join(tmpdir(), "spec-clarify-fallback-outside-"));
+  try {
+    const outsidePng = join(outer, "outside.png");
+    await writeFile(outsidePng, "outside-secret");
+    const projectDir = join(outer, "project");
+    await mkdir(join(projectDir, "docs/小包客户预报及余额监控/图片和附件"), { recursive: true });
+    await mkdir(join(projectDir, "node_modules/pkg"), { recursive: true });
+    await mkdir(join(projectDir, "src"), { recursive: true });
+
+    await writeFile(join(projectDir, "docs/小包客户预报及余额监控/图片和附件/001.png"), "png-1");
+    await writeFile(join(projectDir, "docs/小包客户预报及余额监控/图片和附件/002.png"), "png-2");
+    await writeFile(join(projectDir, "docs/小包客户预报及余额监控/图片和附件/模板.xlsx"), "xlsx-1");
+    await writeFile(
+      join(projectDir, "docs/小包客户预报及余额监控/图片和附件/unlinked.pdf"),
+      "%PDF-1.4",
+    );
+    await writeFile(
+      join(projectDir, "docs/小包客户预报及余额监控/图片和附件/review-only.png"),
+      "png-review",
+    );
+    await symlink(
+      outsidePng,
+      join(projectDir, "docs/小包客户预报及余额监控/图片和附件/escape.png"),
+    );
+    await writeFile(join(projectDir, ".env"), "SECRET=1");
+    await writeFile(join(projectDir, "node_modules/pkg/a.png"), "pkg-png");
+    await writeFile(join(projectDir, "README.md"), "# readme\n");
+    await writeFile(join(projectDir, "package.json"), "{}");
+    await writeFile(join(projectDir, "src/app.ts"), "export const x = 1;\n");
+
+    await writeFile(
+      join(projectDir, "docs/小包客户预报及余额监控/spec.md"),
+      [
+        "# 小包客户预报及余额监控",
+        "",
+        "![image.png](图片和附件/001.png)",
+        "![win](图片和附件\\002.png?v=1)",
+        "[附件](图片和附件/模板.xlsx#sheet=1)",
+        "![missing](图片和附件/not-found.png)",
+        "![outside](../../../outside.png)",
+        "![symlink](图片和附件/escape.png)",
+        "[env](../../.env)",
+        "[nm](../../node_modules/pkg/a.png)",
+        "[readme](../../README.md)",
+        "[pkg](../../package.json)",
+        "[code](../../src/app.ts)",
+      ].join("\n"),
+    );
+    await writeFile(
+      join(projectDir, "docs/review.md"),
+      [
+        "# 审核",
+        "",
+        "## 余额",
+        "",
+        "### B1 核对示意图",
+        "- 文档：spec.md",
+        "",
+        "见 ![图](图片和附件/review-only.png?v=2)。",
+      ].join("\n"),
+    );
+    await writeFile(
+      join(projectDir, "spec-clarify.config.json"),
+      JSON.stringify({
+        documents: ["docs/**/*.md"],
+        reviews: [{ path: "docs/review.md" }],
+      }),
+    );
+
+    const workspace = await loadWorkspace(
+      await loadProjectConfig(join(projectDir, "spec-clarify.config.json")),
+    );
+    assert.deepEqual(
+      workspace.assets.map((asset) => [asset.path, asset.source]),
+      [
+        ["docs/小包客户预报及余额监控/图片和附件/001.png", "referenced"],
+        ["docs/小包客户预报及余额监控/图片和附件/002.png", "referenced"],
+        ["docs/小包客户预报及余额监控/图片和附件/review-only.png", "referenced"],
+        ["docs/小包客户预报及余额监控/图片和附件/模板.xlsx", "referenced"],
+      ],
+    );
+
+    // resolveAsset also normalizes backslashes, percent-encoded backslashes, query strings, and fragments
+    assert.equal(
+      workspace.resolveAsset("图片和附件\\002.png?v=1#top", "docs/小包客户预报及余额监控/spec.md")
+        ?.path,
+      "docs/小包客户预报及余额监控/图片和附件/002.png",
+    );
+    assert.equal(
+      workspace.resolveAsset(
+        "%E5%9B%BE%E7%89%87%E5%92%8C%E9%99%84%E4%BB%B6%5C002.png?v=1",
+        "docs/小包客户预报及余额监控/spec.md",
+      )?.path,
+      "docs/小包客户预报及余额监控/图片和附件/002.png",
+    );
+
+    // Explicit assets config takes precedence (`source: "config"`) and also includes unlinked siblings
+    await writeFile(
+      join(projectDir, "spec-clarify.config.json"),
+      JSON.stringify({
+        documents: ["docs/**/*.md"],
+        assets: ["docs/**/图片和附件/*.{png,xlsx,pdf}"],
+        reviews: [{ path: "docs/review.md" }],
+      }),
+    );
+    // Remove escape symlink before testing explicit glob (explicit glob rejects symlinks outside root)
+    await rm(join(projectDir, "docs/小包客户预报及余额监控/图片和附件/escape.png"));
+    const configured = await loadWorkspace(
+      await loadProjectConfig(join(projectDir, "spec-clarify.config.json")),
+    );
+    assert.deepEqual(
+      configured.assets.map((asset) => [asset.path, asset.source]),
+      [
+        ["docs/小包客户预报及余额监控/图片和附件/001.png", "config"],
+        ["docs/小包客户预报及余额监控/图片和附件/002.png", "config"],
+        ["docs/小包客户预报及余额监控/图片和附件/review-only.png", "config"],
+        ["docs/小包客户预报及余额监控/图片和附件/unlinked.pdf", "config"],
+        ["docs/小包客户预报及余额监控/图片和附件/模板.xlsx", "config"],
+      ],
+    );
+  } finally {
+    await rm(outer, { recursive: true, force: true });
+  }
+});

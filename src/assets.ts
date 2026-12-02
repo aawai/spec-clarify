@@ -1,4 +1,4 @@
-import { extname } from "node:path";
+import { extname, posix } from "node:path";
 
 export type AssetKind = "image" | "browser" | "download";
 
@@ -48,6 +48,73 @@ const DOWNLOAD_MIMES: Record<string, string> = {
   ".tar": "application/x-tar",
   ".7z": "application/x-7z-compressed",
 };
+
+const AUTO_DISCOVER_LINK_EXTRA_EXTS = new Set([
+  ".pdf",
+  ".mp4",
+  ".webm",
+  ".mp3",
+  ".wav",
+  ".ogg",
+  ".rar",
+  ".xmind",
+  ".drawio",
+]);
+
+const EXTERNAL_OR_ABSOLUTE_URL = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|\/\/|#|\/)/;
+
+/**
+ * Normalizes a local Markdown/code asset reference:
+ * - converts Windows backslashes (`\` and percent-encoded `%5C`) to `/`
+ * - rejects external URLs, scheme-prefixed paths (including Windows drive letters), and root-absolute paths
+ * - strips `#fragment` (preserved separately) and `?query`
+ */
+export function parseLocalAssetRef(raw: string): { path: string; fragment?: string } | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const slashNormalized = trimmed.replace(/\\|%5c/gi, "/");
+  if (EXTERNAL_OR_ABSOLUTE_URL.test(slashNormalized)) return undefined;
+  const hashIndex = slashNormalized.indexOf("#");
+  const withoutHash = hashIndex < 0 ? slashNormalized : slashNormalized.slice(0, hashIndex);
+  const fragment = hashIndex < 0 ? undefined : slashNormalized.slice(hashIndex + 1) || undefined;
+  const queryIndex = withoutHash.indexOf("?");
+  const path = (queryIndex < 0 ? withoutHash : withoutHash.slice(0, queryIndex)).trim();
+  if (!path) return undefined;
+  return { path, fragment };
+}
+
+/**
+ * Returns whether a file extension is safe to auto-discover as a runtime fallback when explicitly
+ * referenced from a loaded Markdown document (excludes source code, config JSONs, `.md`, `.html`, etc.).
+ */
+export function isAutoDiscoverableAsset(filePath: string, refKind: "image" | "link"): boolean {
+  const ext = extname(filePath).toLowerCase();
+  if (refKind === "image") return ext in IMAGE_TYPES;
+  return ext in IMAGE_TYPES || ext in DOWNLOAD_MIMES || AUTO_DISCOVER_LINK_EXTRA_EXTS.has(ext);
+}
+
+/**
+ * Suggests minimal `assets` glob patterns covering the given project-relative asset paths.
+ * Keeps root-level files explicit rather than emitting an overly broad root wildcard.
+ */
+export function suggestAssetGlobs(assetPaths: readonly string[]): string[] {
+  const dirs = new Set<string>();
+  const rootFiles = new Set<string>();
+  for (const assetPath of assetPaths) {
+    const normalized = posix.normalize(assetPath);
+    const dir = posix.dirname(normalized);
+    if (dir === "." || !dir) {
+      rootFiles.add(normalized);
+    } else {
+      dirs.add(dir);
+    }
+  }
+  const sortedDirs = [...dirs].sort();
+  const topDirs = sortedDirs.filter(
+    (dir) => !sortedDirs.some((parent) => parent !== dir && dir.startsWith(`${parent}/`)),
+  );
+  return [...topDirs.map((dir) => `${dir}/**/*`), ...[...rootFiles].sort()];
+}
 
 /** Classifies a project asset by extension for safe inline viewing vs. download. */
 export function classifyAsset(filePath: string): AssetType {

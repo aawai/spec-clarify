@@ -1,7 +1,13 @@
 import { glob, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, posix, relative, resolve, sep } from "node:path";
+import MarkdownIt from "markdown-it";
 import { z } from "zod";
-import { classifyAsset, type AssetKind } from "./assets.js";
+import {
+  classifyAsset,
+  isAutoDiscoverableAsset,
+  parseLocalAssetRef,
+  type AssetKind,
+} from "./assets.js";
 import { diffStats } from "./render/diff.js";
 import {
   ADAPTER_NAMES,
@@ -295,6 +301,8 @@ export interface SourceDocument {
   revision?: { id: string; label: string; basePath: string };
 }
 
+export type AssetSource = "config" | "referenced";
+
 export interface AssetFile {
   /** Path relative to the project root, with `/` separators; used in URLs. */
   path: string;
@@ -306,6 +314,12 @@ export interface AssetFile {
   inline: boolean;
   /** Whether inline rendering requires a sandbox CSP (e.g. SVG). */
   sandbox?: boolean;
+  /**
+   * How this asset entered the workspace:
+   * - `"config"`: matched by configured `assets` globs.
+   * - `"referenced"`: auto-discovered runtime fallback from explicit Markdown links/images in loaded documents.
+   */
+  source?: AssetSource;
 }
 
 export interface Workspace {
@@ -331,6 +345,76 @@ export interface Workspace {
 
 function toPosix(path: string): string {
   return path.split(sep).join("/");
+}
+
+const EXTERNAL_OR_ABSOLUTE_PATH = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|\/\/|#|\/)/;
+
+function extractMarkdownAssetRefs(
+  md: MarkdownIt,
+  source: string,
+): Array<{ raw: string; kind: "image" | "link" }> {
+  const refs: Array<{ raw: string; kind: "image" | "link" }> = [];
+  for (const block of md.parse(source, {})) {
+    if (block.type !== "inline" || !block.children) continue;
+    for (const child of block.children) {
+      if (child.type === "image") {
+        const src = child.attrGet("src");
+        if (src) refs.push({ raw: src, kind: "image" });
+      } else if (child.type === "link_open") {
+        const href = child.attrGet("href");
+        if (href) refs.push({ raw: href, kind: "link" });
+      }
+    }
+  }
+  return refs;
+}
+
+function resolveReferencedAssetCandidates(raw: string, fromDocPath: string): string[] {
+  const parsed = parseLocalAssetRef(raw);
+  if (!parsed) return [];
+  const rooted = parsed.path.startsWith("@/");
+  const stripped = rooted ? parsed.path.slice(2) : parsed.path;
+  if (!stripped || EXTERNAL_OR_ABSOLUTE_PATH.test(stripped)) return [];
+
+  const variants = [stripped];
+  if (stripped.includes("%")) {
+    try {
+      const decoded = decodeURIComponent(stripped).replaceAll("\\", "/");
+      if (decoded && decoded !== stripped && !EXTERNAL_OR_ABSOLUTE_PATH.test(decoded)) {
+        variants.push(decoded);
+      }
+    } catch {
+      // Malformed percent-encoding stays skipped.
+    }
+  }
+
+  const docDir = posix.dirname(fromDocPath);
+  const candidates = new Set<string>();
+  const addCandidate = (candidate: string) => {
+    const normalized = posix.normalize(candidate);
+    if (
+      !normalized ||
+      normalized === "." ||
+      normalized.startsWith("../") ||
+      isAbsolute(normalized)
+    ) {
+      return;
+    }
+    if (
+      normalized.split("/").some((segment) => segment.startsWith(".") || segment === "node_modules")
+    ) {
+      return;
+    }
+    candidates.add(normalized);
+  };
+
+  for (const variant of variants) {
+    if (!rooted) {
+      addCandidate(docDir === "." ? variant : `${docDir}/${variant}`);
+    }
+    addCandidate(variant);
+  }
+  return [...candidates];
 }
 
 async function readDocument(root: string, path: string): Promise<SourceDocument> {
@@ -501,6 +585,13 @@ export async function loadWorkspace(config: ProjectConfig): Promise<Workspace> {
       byName.set(name, [...(byName.get(name) ?? []), doc]);
     }
 
+    const resolveDoc = (name: string): SourceDocument | undefined => {
+      const exact = byPath.get(name);
+      if (exact) return exact;
+      const candidates = byName.get(name);
+      return candidates?.length === 1 ? candidates[0] : undefined;
+    };
+
     const loadedDocPaths = new Set<string>(documents.map((doc) => doc.path));
     for (const doc of documents) {
       for (const rev of doc.revisions ?? []) loadedDocPaths.add(rev.path);
@@ -513,9 +604,9 @@ export async function loadWorkspace(config: ProjectConfig): Promise<Workspace> {
       `${resolve(config.databasePath)}-journal`,
     ]);
     const assetMap = new Map<string, AssetFile>();
+    const realRoot = await realpath(config.root);
     const assetPatterns = config.assetPatterns ?? [];
     if (assetPatterns.length > 0) {
-      const realRoot = await realpath(config.root);
       for (const pattern of assetPatterns) {
         for await (const match of glob(pattern, { cwd: config.root })) {
           const abs = resolve(config.root, match);
@@ -534,11 +625,71 @@ export async function loadWorkspace(config: ProjectConfig): Promise<Workspace> {
             continue;
           }
           if (!assetMap.has(rel)) {
-            assetMap.set(rel, { path: rel, size: info.size, ...classifyAsset(rel) });
+            assetMap.set(rel, {
+              path: rel,
+              size: info.size,
+              ...classifyAsset(rel),
+              source: "config",
+            });
           }
         }
       }
     }
+
+    // Fallback: auto-discover safe local attachments explicitly referenced in loaded Markdown docs.
+    const refMd = new MarkdownIt({ html: false, linkify: false });
+    const scanTargets: Array<{ docPath: string; source: string }> = [];
+    for (const doc of documents) {
+      scanTargets.push({ docPath: doc.path, source: doc.source });
+      for (const rev of doc.revisions ?? []) {
+        scanTargets.push({ docPath: rev.path, source: rev.source });
+      }
+    }
+    for (const item of review.items) {
+      const rawDefaultDoc = item.defaultDocument ?? item.group.defaultDocument;
+      if (!rawDefaultDoc) continue;
+      const targetDocPath = resolveDoc(rawDefaultDoc)?.path ?? rawDefaultDoc;
+      if (targetDocPath === item.group.source) continue;
+      if (item.body) scanTargets.push({ docPath: targetDocPath, source: item.body });
+      for (const field of item.fields) {
+        if (field.value) scanTargets.push({ docPath: targetDocPath, source: field.value });
+      }
+    }
+
+    for (const { docPath, source } of scanTargets) {
+      for (const ref of extractMarkdownAssetRefs(refMd, source)) {
+        const candidates = resolveReferencedAssetCandidates(ref.raw, docPath);
+        for (const rel of candidates) {
+          if (assetMap.has(rel)) break;
+          if (loadedDocPaths.has(rel) || !isAutoDiscoverableAsset(rel, ref.kind)) continue;
+          const abs = resolve(config.root, rel);
+          let info;
+          try {
+            info = await stat(abs);
+          } catch {
+            continue;
+          }
+          if (!info.isFile()) continue;
+          let realAbs: string;
+          try {
+            realAbs = await realpath(abs);
+          } catch {
+            continue;
+          }
+          const realRel = toPosix(relative(realRoot, realAbs));
+          if (!realRel || realRel.startsWith("../") || isAbsolute(realRel)) continue;
+          if (excludedAbs.has(abs) || excludedAbs.has(realAbs)) continue;
+          assetMap.set(rel, {
+            path: rel,
+            size: info.size,
+            ...classifyAsset(rel),
+            source: "referenced",
+          });
+          break;
+        }
+      }
+    }
+
     const assets = [...assetMap.values()].sort((a, b) => a.path.localeCompare(b.path));
     const assetByPath = new Map(assets.map((asset) => [asset.path, asset]));
     const assetByName = new Map<string, AssetFile[]>();
@@ -571,16 +722,19 @@ export async function loadWorkspace(config: ProjectConfig): Promise<Workspace> {
     };
 
     const resolveAsset = (name: string, fromDocumentPath?: string): AssetFile | undefined => {
-      const trimmed = name.trim();
-      if (!trimmed) return undefined;
-      const rooted = trimmed.startsWith("@/");
-      const stripped = rooted ? trimmed.slice(2) : trimmed;
+      const parsed = parseLocalAssetRef(name);
+      if (!parsed) return undefined;
+      const rooted = parsed.path.startsWith("@/");
+      const stripped = rooted ? parsed.path.slice(2) : parsed.path;
+      if (!stripped || EXTERNAL_OR_ABSOLUTE_PATH.test(stripped)) return undefined;
       const direct = lookupAsset(stripped, fromDocumentPath, rooted);
       if (direct) return direct;
       if (stripped.includes("%")) {
         try {
-          const decoded = decodeURIComponent(stripped);
-          if (decoded !== stripped) return lookupAsset(decoded, fromDocumentPath, rooted);
+          const decoded = decodeURIComponent(stripped).replaceAll("\\", "/");
+          if (decoded && decoded !== stripped && !EXTERNAL_OR_ABSOLUTE_PATH.test(decoded)) {
+            return lookupAsset(decoded, fromDocumentPath, rooted);
+          }
         } catch {
           // Malformed percent-encoding stays unresolved.
         }
@@ -593,12 +747,7 @@ export async function loadWorkspace(config: ProjectConfig): Promise<Workspace> {
       reviews: reviews.map(({ doc }) => doc),
       documents,
       assets,
-      resolve: (name) => {
-        const exact = byPath.get(name);
-        if (exact) return exact;
-        const candidates = byName.get(name);
-        return candidates?.length === 1 ? candidates[0] : undefined;
-      },
+      resolve: resolveDoc,
       resolveAsset,
     };
   } catch (error) {
