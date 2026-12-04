@@ -23,7 +23,7 @@ A self-hosted site that turns one or more Markdown reviews of your specs into st
 npm install --save-dev github:aawai/spec-clarify
 ```
 
-> **提示**：npm 12 默认禁止 git 依赖，需先在项目的 `.npmrc` 中添加 `allow-git=root`；使用 pnpm v10+ 时需在 `package.json` 的 `pnpm.onlyBuiltDependencies` 中放行 `spec-clarify`，以确保安装时通过 `prepare` 自动构建 `dist/`。建议在 `package.json` 中将依赖固定到发布 tag 或具体提交，例如 `github:aawai/spec-clarify#v0.7.0`。
+> **提示**：npm 12 默认禁止 git 依赖，需先在项目的 `.npmrc` 中添加 `allow-git=root`；使用 pnpm v10+ 时需在 `package.json` 的 `pnpm.onlyBuiltDependencies` 中放行 `spec-clarify`，以确保安装时通过 `prepare` 自动构建 `dist/`。建议在 `package.json` 中将依赖固定到发布 tag 或具体提交，例如 `github:aawai/spec-clarify#v0.7.1`。
 
 ### 在项目中启动
 
@@ -69,17 +69,18 @@ npm run dev
 | `reviews`             | 必填，至少一项         | 本站点纳入澄清的审核文档列表，每项字段见下表                                                                                                                                                   |
 | `severities`          | `[]`                   | 严重度从高到低排列，例如 `["阻塞", "高", "中", "低"]`；决定标识配色与待处理排序                                                                                                                |
 | `database`            | `data/spec-clarify.db` | SQLite 文件路径（支持相对或绝对路径）；一个数据库对应一个项目                                                                                                                                  |
+| `documentTitle`       | `"filename"`           | 文档默认标题来源：`"filename"`（去扩展名的文件名，默认）或 `"heading"`（第一个 `#` 一级标题，无一级标题时回退文件名）；审核文档配置了 `reviews[].title` 时始终优先取配置值                     |
 | `trustDocumentHtml`   | `false`                | 是否渲染源文档中的任意原始 HTML；默认仅安全渲染白名单内联排版标记（如 `<font>`/`<span>` 颜色与背景、`<u>`、`<br>`、`<sub>`、`<sup>`、`<mark>` 等）并对其余 HTML 转义，仅对完全可信的源文档开启 |
 | `allowExternalImages` | `false`                | 是否允许源文档加载外链图片；默认仅允许同源与 `data:` 图片（受 CSP 限制）                                                                                                                       |
 
 `reviews` 数组每项字段说明：
 
-| 字段      | 默认值              | 说明                                                            |
-| --------- | ------------------- | --------------------------------------------------------------- |
-| `path`    | 必填                | 审核文档路径，须位于项目目录内且不可重复                        |
-| `title`   | 文档的 `#` 一级标题 | 配置多份审核文档时，导航与导出按该标题将分组归类至各自文档下    |
-| `adapter` | `markdown`          | 审核文档格式适配器：`markdown`（默认）或 `prd-review`（见下文） |
-| `options` | —                   | 适配器选项（使用 `prd-review` 适配器时必填）                    |
+| 字段      | 默认值                                       | 说明                                                                                       |
+| --------- | -------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `path`    | 必填                                         | 审核文档路径，须位于项目目录内且不可重复                                                   |
+| `title`   | 跟随 `documentTitle`（默认去扩展名的文件名） | 配置多份审核文档时，导航与导出按该标题将分组归类至各自文档下；设置后优先于 `documentTitle` |
+| `adapter` | `markdown`                                   | 审核文档格式适配器：`markdown`（默认）或 `prd-review`（见下文）                            |
+| `options` | —                                            | 适配器选项（使用 `prd-review` 适配器时必填）                                               |
 
 多份审核文档配置示例：
 
@@ -175,7 +176,7 @@ docs/v1/login.md
 | `:12、15、20–22`     | 同一文件的多处位置                                                                                                                                               |
 | `图@:12`             | 带 1–4 字符标签的引用（也可写 `图@login.md:12`）                                                                                                                 |
 
-`；`、`;` 或段落结束会重置当前分句的文件上下文，之后的 `:行号` 回到条目默认文档。文档链接优先展示目标文档的一级标题（审核文档配置了 `title` 时取配置标题，无标题时显示路径，同类文档标题重复时附加路径区分）；指向当前条目默认文档（或单源文档项目）的基线行号引用以紧凑微标（如 `:12`、`图@:12`）渲染并附带完整悬浮提示，跨文档与修订版引用保留文档标题。
+`；`、`;` 或段落结束会重置当前分句的文件上下文，之后的 `:行号` 回到条目默认文档。文档链接优先展示目标文档的标题（默认取去扩展名的文件名，可通过 `documentTitle: "heading"` 改为第一个 `#` 一级标题；审核文档配置了 `title` 时始终取配置标题，`heading` 模式下无标题时显示路径，同类文档标题重复时附加路径区分）；指向当前条目默认文档（或单源文档项目）的基线行号引用以紧凑微标（如 `:12`、`图@:12`）渲染并附带完整悬浮提示，跨文档与修订版引用保留文档标题。
 
 完整编写规范与 AI 审阅工作流请参阅[内置 Agent Skill](#内置-agent-skill)（[`skills/spec-clarify/references/format.md`](skills/spec-clarify/references/format.md)）。
 

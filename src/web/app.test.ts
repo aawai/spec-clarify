@@ -42,6 +42,7 @@ async function withSite(
     trustedOrigins?: string[];
     mcpToken?: string;
     mcpWrite?: boolean;
+    documentTitle?: "filename" | "heading";
   },
 ) {
   const dir = await mkdtemp(join(tmpdir(), "spec-clarify-"));
@@ -56,6 +57,7 @@ async function withSite(
       reviews: [{ path: "review.md" }],
       database: "db.sqlite",
       severities: ["高", "低"],
+      ...(appOptions?.documentTitle ? { documentTitle: appOptions.documentTitle } : {}),
     }),
   );
   const config = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
@@ -120,22 +122,44 @@ test("document links show titles while retaining their path and line targets", a
   await withSite(async ({ app }) => {
     const cookie = await signIn(app, "pm");
     const detail = await (await app.request("/items/A1", { headers: { Cookie: cookie } })).text();
-    assert.match(detail, /review\.md&amp;line=5&amp;end=8#hl"[^>]*>\s*审核 第 5 行/);
+    assert.match(detail, /review\.md&amp;line=5&amp;end=8#hl"[^>]*>\s*review 第 5 行/);
     assert.match(
       detail,
-      /specs%2Flogin\.md&amp;line=3&amp;end=3#hl" class="ref" title="登录（specs\/login\.md） 第 3 行">:3<\/a>/,
+      /specs%2Flogin\.md&amp;line=3&amp;end=3#hl" class="ref" title="login（specs\/login\.md） 第 3 行">:3<\/a>/,
     );
     assert.match(
       detail,
-      /class="section-head__doc"\s+href="\/docs\/view\?path=specs%2Flogin\.md"\s+title="specs\/login\.md"\s*>登录<\/a\s*>/,
+      /class="section-head__doc"\s+href="\/docs\/view\?path=specs%2Flogin\.md"\s+title="specs\/login\.md"\s*>login<\/a\s*>/,
     );
-    assert.match(detail, /href="\/docs\/view\?path=specs%2Flogin\.md"\s*>登录<\/a\s*>/);
+    assert.match(detail, /href="\/docs\/view\?path=specs%2Flogin\.md"\s*>login<\/a\s*>/);
     const docs = await (await app.request("/docs", { headers: { Cookie: cookie } })).text();
     assert.match(
       docs,
-      /href="\/docs\/view\?path=review\.md"[\s\S]*?<span class="doc-tile__title">审核<\/span>/,
+      /href="\/docs\/view\?path=review\.md"[\s\S]*?<span class="doc-tile__title">review<\/span>/,
     );
   });
+
+  await withSite(
+    async ({ app }) => {
+      const cookie = await signIn(app, "pm");
+      const detail = await (await app.request("/items/A1", { headers: { Cookie: cookie } })).text();
+      assert.match(detail, /review\.md&amp;line=5&amp;end=8#hl"[^>]*>\s*审核 第 5 行/);
+      assert.match(
+        detail,
+        /specs%2Flogin\.md&amp;line=3&amp;end=3#hl" class="ref" title="登录（specs\/login\.md） 第 3 行">:3<\/a>/,
+      );
+      assert.match(
+        detail,
+        /class="section-head__doc"\s+href="\/docs\/view\?path=specs%2Flogin\.md"\s+title="specs\/login\.md"\s*>登录<\/a\s*>/,
+      );
+      const docs = await (await app.request("/docs", { headers: { Cookie: cookie } })).text();
+      assert.match(
+        docs,
+        /href="\/docs\/view\?path=review\.md"[\s\S]*?<span class="doc-tile__title">审核<\/span>/,
+      );
+    },
+    { documentTitle: "heading" },
+  );
 });
 
 test("duplicate and missing document titles retain paths to distinguish references", async () => {
@@ -145,17 +169,33 @@ test("duplicate and missing document titles retain paths to distinguish referenc
     await writeReview(REVIEW.replace(":3 未写锁定时长。", "login.md:3、other.md:3、untitled.md:1"));
     const cookie = await signIn(app, "pm");
     const page = await (await app.request("/items/A1", { headers: { Cookie: cookie } })).text();
-    assert.match(page, /class="ref" title="登录（specs\/login\.md） 第 3 行">:3<\/a>/);
-    assert.match(page, /登录（specs\/other\.md）:3/);
-    assert.match(page, /specs\/untitled\.md:1/);
-
-    // A source doc sharing its H1 title with review.md keeps a clean title without redundant filename suffix.
-    await writeReview(REVIEW.replace("# 审核", "# 登录"));
-    const sameTitlePage = await (
-      await app.request("/items/A2", { headers: { Cookie: cookie } })
-    ).text();
-    assert.match(sameTitlePage, /class="item-head__source"[^>]*>\s*登录（review\.md） 第 /);
+    assert.match(page, /class="ref" title="login（specs\/login\.md） 第 3 行">:3<\/a>/);
+    assert.match(page, /other:3/);
+    assert.match(page, /untitled:1/);
   });
+
+  await withSite(
+    async ({ app, writeDocument, writeReview }) => {
+      await writeDocument("other.md", "# 登录\n\n另一份文档\n");
+      await writeDocument("untitled.md", "无标题\n");
+      await writeReview(
+        REVIEW.replace(":3 未写锁定时长。", "login.md:3、other.md:3、untitled.md:1"),
+      );
+      const cookie = await signIn(app, "pm");
+      const page = await (await app.request("/items/A1", { headers: { Cookie: cookie } })).text();
+      assert.match(page, /class="ref" title="登录（specs\/login\.md） 第 3 行">:3<\/a>/);
+      assert.match(page, /登录（specs\/other\.md）:3/);
+      assert.match(page, /specs\/untitled\.md:1/);
+
+      // A source doc sharing its H1 title with review.md keeps a clean title without redundant filename suffix.
+      await writeReview(REVIEW.replace("# 审核", "# 登录"));
+      const sameTitlePage = await (
+        await app.request("/items/A2", { headers: { Cookie: cookie } })
+      ).text();
+      assert.match(sameTitlePage, /class="item-head__source"[^>]*>\s*登录（review\.md） 第 /);
+    },
+    { documentTitle: "heading" },
+  );
 });
 
 test("pages require signing in and return to the requested page afterwards", async () => {
@@ -562,11 +602,11 @@ test("docs list, diff viewer, excerpt diff shortcuts, and entry body ref links w
     );
     assert.match(
       itemHtml,
-      /href="\/docs\/view\?path=specs%2Flogin\.md&amp;rev=v1" class="ref" title="specs\/v1\/login\.md">登录（V1）<\/a>/,
+      /href="\/docs\/view\?path=specs%2Flogin\.md&amp;rev=v1" class="ref" title="specs\/v1\/login\.md">login（V1）<\/a>/,
     );
     assert.match(
       itemHtml,
-      /href="\/docs\/view\?path=specs%2Flogin\.md&amp;line=3&amp;end=3#hl" class="ref" title="登录（specs\/login\.md） 第 3 行">:3<\/a>/,
+      /href="\/docs\/view\?path=specs%2Flogin\.md&amp;line=3&amp;end=3#hl" class="ref" title="login（specs\/login\.md） 第 3 行">:3<\/a>/,
     );
     assert.doesNotMatch(itemHtml, /<script>x<\/script>/);
   } finally {

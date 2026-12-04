@@ -570,8 +570,14 @@ export function createAppServices(options: AppOptions) {
     const filename = doc.path.split("/").at(-1);
     const isReview = reviewPathSet.has(doc.path);
     const configured = configuredReviewTitles.has(doc.path);
+    const titleMode = config.documentTitle ?? "filename";
     let computed: string;
-    if (!configured && doc.title === filename && !/^# (.+)$/m.test(doc.source)) {
+    if (
+      titleMode === "heading" &&
+      !configured &&
+      doc.title === filename &&
+      !/^# (.+)$/m.test(doc.source)
+    ) {
       computed = doc.path;
     } else if (doc.revision) {
       const dupes = workspace.documents.filter(

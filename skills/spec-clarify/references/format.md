@@ -100,11 +100,12 @@
 ```
 
 - `$schema`：可选 JSON Schema 路径或 URL，运行时忽略。
-- `reviews`（必填，≥1 项）：`path`、`title`（默认取一级标题；多份审核文档时用于导航与导出分组）、`adapter`（默认 `markdown`；另有 `prd-review` 须配 `options.modules`）。
+- `reviews`（必填，≥1 项）：`path`、`title`（可选，优先于 `documentTitle`；多份审核文档时用于导航与导出分组）、`adapter`（默认 `markdown`；另有 `prd-review` 须配 `options.modules`）。
 - `documents`：源文档 glob（自动排除 `revisions[].dir`；审核文档自动纳入）。限定在需求文档目录，勿用过宽的 `**/*.md`。
 - `assets`：本地资源（图片、PDF、Office 等）glob，自动排除配置文件、SQLite 数据库与已加载 `.md`。
   - **兜底边界**：未配置 `assets` 时，站点仅对已加载文档中**标准 Markdown 图片/链接（`![...](...)`、`[...](...)`）**引用的安全本地附件提供运行时自动兜底，并在 `check` 中发出警告提示补配；**反引号或纯文本资源路径（如 `` `specs/prototype.pdf#page=3` ``）不会触发兜底且 `check` 不告警**，必须配置对应 `assets` glob 才能变为可点击链接/预览图。
 - `revisions`：有序稀疏覆盖修订集（`id` 匹配 `^[A-Za-z0-9_-]+$` 且唯一，`label`、`dir` 须在项目内且不与 `reviews` 或其他修订目录重叠；可选 `baseDir` 用于平行基线目录，可选 `removed` 声明在当前修订移除的基线文档）；短文件名始终只匹配基线与审核文档，未改动的稀疏修订路径会自动继承有效版本。
+- `documentTitle`（默认 `"filename"`）：源文档与审核文档的默认标题来源，可选 `"filename"`（去扩展名的文件名）或 `"heading"`（第一个 `#` 一级标题）；审核文档显式配置 `reviews[].title` 时始终优先。
 - `trustDocumentHtml`（默认 `false`）：仅源文档可信且需渲染原始 HTML 时开启；审核文本永不渲染原始 HTML。
 - `allowExternalImages`（默认 `false`）：源文档需加载外链图片时开启。
 
