@@ -116,3 +116,42 @@ test("rejects tables that cannot yield stable IDs or titles, and unknown modules
     /Duplicate item ID C1/,
   );
 });
+
+test("tracks code fences in shared rules, keeps pipes in code spans, and resets module on unmatched appendix heading", () => {
+  const withFenceAndPipes = `## 4. 未定义的共享规则
+
+### G1 含代码块的规则
+
+\`\`\`md
+---
+## 2. 不应切分章节
+\`\`\`
+
+继续正文。
+
+## 附录
+
+### A.1 login.md
+
+#### 问题清单
+
+| ID | 严重度 | 位置 | 问题 | 说明 |
+| --- | --- | --- | --- | --- |
+| L01 | 高 | :1 | 状态 \`a|b\` 冲突 | 见说明 |
+
+### A.2 register.md（带额外说明不匹配）
+
+#### 需产品决策的问题
+
+1. 这条不应串入 login.md
+`;
+  const { items } = parsePrdReview(withFenceAndPipes, { modules: { "login.md": "L" } });
+  const g1 = items.find((item) => item.id === "G1");
+  assert.match(g1?.body ?? "", /继续正文/);
+  const l01 = items.find((item) => item.id === "L01");
+  assert.equal(l01?.title, "状态 `a|b` 冲突");
+  assert.equal(
+    items.find((item) => item.id.startsWith("L-Q")),
+    undefined,
+  );
+});

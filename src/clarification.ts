@@ -18,7 +18,10 @@ export const STATUSES = Object.keys(STATUS_LABELS) as ItemStatus[];
 
 export interface ItemState {
   status: ItemStatus;
-  /** A comment arrived after the latest clarification (or before any), so someone awaits an answer. */
+  /**
+   * A question from a non-clarifier role arrived after the latest clarification and latest
+   * discussion acknowledgement, so someone awaits an answer.
+   */
   awaitingReply: boolean;
   /** Whether the latest clarification has an active applied resolution against the current item text. */
   applied: boolean;
@@ -34,8 +37,15 @@ export function itemState(
     : clarification.itemDigest === item.digest
       ? "clarified"
       : "stale";
-  const awaitingReply =
-    activity?.latestCommentId !== undefined && activity.latestCommentId > (clarification?.id ?? 0);
+  const questionId =
+    activity?.latestQuestionCommentId !== undefined
+      ? activity.latestQuestionCommentId
+      : (activity?.latestCommentId ?? 0);
+  const answeredThrough = Math.max(
+    clarification?.id ?? 0,
+    activity?.latestDiscussionAck?.afterEntryId ?? 0,
+  );
+  const awaitingReply = questionId > 0 && questionId > answeredThrough;
   const resolution = activity?.latestResolution;
   const applied =
     status === "clarified" &&

@@ -8,6 +8,7 @@ import { hashPassword } from "../auth.js";
 import { loadProjectConfig } from "../project.js";
 import { openDatabase } from "../store/database.js";
 import { EntryStore } from "../store/entries.js";
+import { TokenStore } from "../store/tokens.js";
 import { UserStore } from "../store/users.js";
 import { createApp } from "./app.js";
 import { STYLESHEETS } from "./style.js";
@@ -35,7 +36,13 @@ async function withSite(
     writeDocument: (name: string, source: string) => Promise<void>;
     entries: EntryStore;
   }) => Promise<void>,
-  appOptions?: { devReload?: boolean },
+  appOptions?: {
+    devReload?: boolean;
+    trustProxy?: boolean;
+    trustedOrigins?: string[];
+    mcpToken?: string;
+    mcpWrite?: boolean;
+  },
 ) {
   const dir = await mkdtemp(join(tmpdir(), "spec-clarify-"));
   await mkdir(join(dir, "specs"));
@@ -193,7 +200,7 @@ test("clarifying while browsing 未澄清 keeps the filter and pages on to the n
     });
     assert.equal(submitted.status, 303);
     const location = submitted.headers.get("Location") ?? "";
-    assert.match(location, /^\/items\/A1\?status=open#entry-\d+$/);
+    assert.equal(location, "/items/A1?status=open#current-clarification");
 
     const after = await (
       await app.request(location.replace(/#.*$/, ""), { headers: { Cookie: pm } })
@@ -335,15 +342,32 @@ test("提交并下一条 records the clarification and moves on to the next item
     assert.doesNotMatch(forged, /澄清已保存/);
     assert.equal((await entries.entriesFor("A1")).length, 1);
 
+    // Submitting A3 while A2 is still open wraps around to A2 with wrap-around notice.
     const last = await formValues(app, pm, "A3");
-    const atEnd = await post(app, pm, "/items/A3/clarifications?status=open", {
+    const wrapped = await post(app, pm, "/items/A3/clarifications?status=open", {
       body: "需要",
       digest: last.digest,
       base: "0",
       after: "next",
     });
+    const wrappedLocation = wrapped.headers.get("Location") ?? "";
+    assert.match(wrappedLocation, /^\/items\/A2\?status=open&receipt=/);
+    const wrappedPage = await (
+      await app.request(wrappedLocation, { headers: { Cookie: pm } })
+    ).text();
+    assert.match(wrappedPage, /已回到队列开头继续处理/);
+    assert.match(wrappedPage, /查看上一条/);
+
+    // Now clarify the last remaining open item A2 -> stays on A2 with queue-exhausted notice.
+    const finalForm = await formValues(app, pm, "A2");
+    const atEnd = await post(app, pm, "/items/A2/clarifications?status=open", {
+      body: "7 天自动续期",
+      digest: finalForm.digest,
+      base: "0",
+      after: "next",
+    });
     const endLocation = atEnd.headers.get("Location") ?? "";
-    assert.match(endLocation, /^\/items\/A3\?status=open&receipt=/);
+    assert.match(endLocation, /^\/items\/A2\?status=open&receipt=/);
     const endPage = await (await app.request(endLocation, { headers: { Cookie: pm } })).text();
     assert.match(endPage, /当前筛选已无后续条目/);
     assert.match(endPage, /查看记录/);
@@ -778,7 +802,9 @@ test("detail scaffolding supports permanent initial panel, prefill=1, 409 latest
     });
     assert.equal(conflict.status, 409);
     const conflictHtml = await conflict.text();
-    assert.match(conflictHtml, /class="conflict-latest__label">\s*产品（产品）最新澄清：/);
+    assert.match(conflictHtml, /class="conflict-latest__label">\s*最新结论 #\d+ ·\s+产品（产品）/);
+    assert.match(conflictHtml, /data-conflict-copy="append"/);
+    assert.match(conflictHtml, /class="conflict-merge__draft">我的并发草稿<\/pre>/);
     assert.match(
       conflictHtml,
       /class="prose conflict-latest__body">[\s\S]*已定稿：输错 5 次锁定 15 分钟。/,
@@ -1452,6 +1478,15 @@ test("UI audit regressions: stylesheet primitives, engineer workbench comment pl
     ".asset-ref",
     ".asset-preview",
     ".field__label-row",
+    ".filter-bar__controls",
+    ".master-active-bar",
+    ".sheet-header",
+    ".page-tabs",
+    ".page-tab",
+    ".panel-title",
+    ".tag--activity",
+    "--strip-height: 42px",
+    '[hidden]:not([hidden="until-found"])',
     '[data-variant="ghost"]',
     '[data-size="sm"]',
     "--text-reading",
@@ -1498,6 +1533,47 @@ test("UI audit regressions: stylesheet primitives, engineer workbench comment pl
       /class="detail-section discussion-group detail-block--discussion"/,
       "engineer with no history should not render empty discussion-group in detail-context",
     );
+
+    // Unclarified composer keeps accessible sr-only label without duplicating the section heading
+    const pmOpen = await (
+      await app.request("/items/A1?applied=unapplied", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(pmOpen, /<h2 class="section-title">提交澄清<\/h2>/);
+    assert.match(pmOpen, /<ui-field-label class="sr-only">澄清内容<\/ui-field-label>/);
+    assert.match(pmOpen, /class="filter-bar__controls"/);
+    assert.match(pmOpen, /<ui-select name="applied"/);
+    assert.match(pmOpen, /<ui-select name="assignee"/);
+    assert.match(pmOpen, /class="master-active-bar"/);
+
+    // Activity page uses unified sheet-header + page-tabs and strips Markdown syntax from snippets
+    const a2 = await formValues(app, pm, "A2");
+    await post(app, dev, "/items/A2/comments", {
+      body: "# 标题\n> 这是一段评价",
+      digest: a2.digest,
+    });
+    const activityHtml = await (await app.request("/activity", { headers: { Cookie: pm } })).text();
+    assert.match(activityHtml, /<header class="sheet-header">/);
+    assert.match(activityHtml, /class="page-tabs"/);
+    assert.match(activityHtml, /标题 这是一段评价/);
+    assert.doesNotMatch(activityHtml, /# 标题/);
+
+    // Scoped tab counts on /activity follow actor/role filters
+    const activityPmOnly = await (
+      await app.request("/activity?role=product", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(activityPmOnly, /class="page-tab"[^>]*>全部<span class="tab-count">0<\/span>/);
+
+    // Admin users page uses unified sheet-header + page-tabs, panel-title, ui-select, status dot, and disabled ui-button
+    const adminCookie = await signIn(app, "admin");
+    const adminHtml = await (
+      await app.request("/admin/users", { headers: { Cookie: adminCookie } })
+    ).text();
+    assert.match(adminHtml, /<header class="sheet-header">/);
+    assert.match(adminHtml, /class="page-tabs"/);
+    assert.match(adminHtml, /<h2 class="panel-title">新建成员账号<\/h2>/);
+    assert.match(adminHtml, /<ui-select name="role" default-value="engineer">/);
+    assert.match(adminHtml, /<span class="tag__dot" aria-hidden="true"><\/span>正常/);
+    assert.match(adminHtml, /<ui-button disabled>/);
 
     // Clarify A1, then modify A1 to trigger stale banner and verify data-prefill-trigger on the alert link
     const a1 = await formValues(app, pm, "A1");
@@ -1715,4 +1791,829 @@ test("comment retraction, admin force-retract, and reply directionality work acr
     assert.match(export2, new RegExp(`回复 开发 #${inlineCommentId}，原评论已撤回`));
     assert.match(export2, new RegExp(`回复 产品 #${clarificationId}`));
   });
+});
+
+test("security hardening: proxy CSRF origins, login/password/MCP rate limits, MCP size cap, and agent confirm marks", async () => {
+  await withSite(
+    async ({ app }) => {
+      const pm = await signIn(app, "pm");
+      // 1. Login rate limit locks with 429 + Retry-After after 5 failed attempts
+      for (let i = 0; i < 5; i++) {
+        const res = await app.request("/login", {
+          method: "POST",
+          headers: { Origin: ORIGIN, "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ username: "pm", password: "wrong-password" }),
+        });
+        assert.equal(res.status, 401);
+      }
+      const locked = await app.request("/login", {
+        method: "POST",
+        headers: { Origin: ORIGIN, "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ username: "pm", password: "wrong-password" }),
+      });
+      assert.equal(locked.status, 429);
+      assert.ok(Number(locked.headers.get("retry-after")) >= 1);
+
+      // 2. Password change rate limit locks with 429 after 5 failed attempts
+      for (let i = 0; i < 5; i++) {
+        const res = await app.request("/account/password", {
+          method: "POST",
+          headers: {
+            Cookie: pm,
+            Origin: ORIGIN,
+            "Content-Type": "application/x-www-form-urlencoded",
+          },
+          body: new URLSearchParams({
+            current: "not-my-password",
+            password: "new-password-123",
+            confirm: "new-password-123",
+          }),
+        });
+        assert.equal(res.status, 422);
+      }
+      const pwdLocked = await app.request("/account/password", {
+        method: "POST",
+        headers: {
+          Cookie: pm,
+          Origin: ORIGIN,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          current: "not-my-password",
+          password: "new-password-123",
+          confirm: "new-password-123",
+        }),
+      });
+      assert.equal(pwdLocked.status, 429);
+
+      // 3. Trusted proxy origin passes CSRF check while untrusted cross-origin stays 403
+      const proxiedLogout = await app.request("/logout", {
+        method: "POST",
+        headers: {
+          Cookie: pm,
+          Origin: "https://clarify.example.com",
+          "X-Forwarded-Proto": "https",
+          "X-Forwarded-Host": "clarify.example.com",
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams(),
+      });
+      assert.equal(proxiedLogout.status, 303);
+
+      const badOrigin = await app.request("/login", {
+        method: "POST",
+        headers: {
+          Origin: "https://evil.example.com",
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({ username: "pm", password: "x" }),
+      });
+      assert.equal(badOrigin.status, 403);
+
+      // 4. MCP OPTIONS -> 204, oversized body -> 413, repeated bad tokens -> 429
+      const optRes = await app.request("/mcp", { method: "OPTIONS" });
+      assert.equal(optRes.status, 204);
+
+      const bigBody = "a".repeat(1024 * 1024 + 16);
+      const tooBig = await app.request("/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test-mcp-token",
+          "Content-Type": "application/json",
+        },
+        body: bigBody,
+      });
+      assert.equal(tooBig.status, 413);
+
+      for (let i = 0; i < 20; i++) {
+        const res = await app.request("/mcp", {
+          method: "POST",
+          headers: { Authorization: "Bearer wrong", "X-Forwarded-For": "198.51.100.7" },
+          body: "{}",
+        });
+        assert.equal(res.status, 401);
+      }
+      const mcpBlocked = await app.request("/mcp", {
+        method: "POST",
+        headers: { Authorization: "Bearer wrong", "X-Forwarded-For": "198.51.100.7" },
+        body: "{}",
+      });
+      assert.equal(mcpBlocked.status, 429);
+    },
+    { trustProxy: true, mcpToken: "test-mcp-token" },
+  );
+
+  // 5. High-risk buttons carry data-agent-confirm so WebMCP allow guard is active
+  await withSite(async ({ app }) => {
+    const pm = await signIn(app, "pm");
+    const itemHtml = await (await app.request("/items/A1", { headers: { Cookie: pm } })).text();
+    assert.match(itemHtml, /data-agent-confirm="提交澄清记录（不可撤回）"/);
+    assert.match(itemHtml, /data-agent-confirm="退出当前登录会话"/);
+    const accountHtml = await (await app.request("/account", { headers: { Cookie: pm } })).text();
+    assert.match(accountHtml, /data-agent-confirm="修改账号密码并注销其他设备会话"/);
+  });
+});
+
+test("asset route supports streaming byte ranges (206/416) without gzip corruption", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-range-"));
+  try {
+    await mkdir(join(dir, "specs"), { recursive: true });
+    await writeFile(join(dir, "specs/spec.md"), "# 规格\n\n见附件。\n");
+    await writeFile(join(dir, "specs/clip.mp4"), Buffer.from("0123456789abcdef"));
+    await writeFile(join(dir, "review.md"), "# 审核\n\n## 组\n\n### R1 条目\n\n正文。\n");
+    await writeFile(
+      join(dir, "spec-clarify.config.json"),
+      JSON.stringify({
+        documents: ["specs/*.md"],
+        assets: ["specs/*.mp4"],
+        reviews: [{ path: "review.md" }],
+        database: "db.sqlite",
+      }),
+    );
+    const config = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
+    const client = await openDatabase(config.databasePath);
+    try {
+      const users = new UserStore(client);
+      await users.create({
+        username: "pm",
+        displayName: "产品",
+        role: "product",
+        passwordHash: await hashPassword("password-1"),
+      });
+      const app = createApp({ config, entries: new EntryStore(client), users });
+      const pm = await signIn(app, "pm");
+
+      const full = await app.request("/docs/asset?path=specs/clip.mp4", {
+        headers: { Cookie: pm, "Accept-Encoding": "gzip" },
+      });
+      assert.equal(full.status, 200);
+      assert.equal(full.headers.get("accept-ranges"), "bytes");
+      assert.equal(full.headers.get("content-encoding"), null);
+      assert.equal(await full.text(), "0123456789abcdef");
+
+      const partial = await app.request("/docs/asset?path=specs/clip.mp4", {
+        headers: { Cookie: pm, Range: "bytes=2-7" },
+      });
+      assert.equal(partial.status, 206);
+      assert.equal(partial.headers.get("content-range"), "bytes 2-7/16");
+      assert.equal(partial.headers.get("content-length"), "6");
+      assert.equal(await partial.text(), "234567");
+
+      const suffix = await app.request("/docs/asset?path=specs/clip.mp4", {
+        headers: { Cookie: pm, Range: "bytes=-4" },
+      });
+      assert.equal(suffix.status, 206);
+      assert.equal(suffix.headers.get("content-range"), "bytes 12-15/16");
+      assert.equal(await suffix.text(), "cdef");
+
+      const oob = await app.request("/docs/asset?path=specs/clip.mp4", {
+        headers: { Cookie: pm, Range: "bytes=99-120" },
+      });
+      assert.equal(oob.status, 416);
+      assert.equal(oob.headers.get("content-range"), "bytes */16");
+    } finally {
+      client.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("M0.3 regressions: /healthz, inline comment anchor redirect, export applied column & orphaned resolutions", async () => {
+  await withSite(async ({ app, entries, writeReview }) => {
+    // 1. /healthz works without login
+    const health = await app.request("/healthz");
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { ok: true });
+
+    const pm = await signIn(app, "pm");
+    const { digest } = await formValues(app, pm, "A1");
+
+    // 2. Inline comment redirects to #inline-entry-<id>
+    const inlineRes = await post(app, pm, "/items/A1/comments", {
+      digest,
+      anchorPath: "login.md",
+      anchorLine: "3",
+      body: "行内追问测试",
+    });
+    assert.equal(inlineRes.status, 303);
+    assert.match(inlineRes.headers.get("Location") ?? "", /#inline-entry-\d+$/);
+
+    // 3. Clarify & resolve A3, then remove A3 from review -> export includes applied summary & orphaned resolution
+    const a3Form = await formValues(app, pm, "A3");
+    const cRes = await post(app, pm, "/items/A3/clarifications", {
+      digest: a3Form.digest,
+      base: a3Form.base ?? "0",
+      body: "记录退出日志",
+    });
+    assert.equal(cRes.status, 303);
+    const a3Entries = await entries.entriesFor("A3");
+    const cId = a3Entries.find((e) => e.kind === "clarification")!.id;
+    await entries.resolve({
+      itemId: "A3",
+      action: "applied",
+      actor: "开发",
+      note: "已落地 commit 123",
+      clarificationId: cId,
+    });
+    await writeReview(REVIEW.replace(/\n### A3 退出日志\n/, "\n"));
+
+    const exported = await (await app.request("/export.md", { headers: { Cookie: pm } })).text();
+    assert.match(exported, /\| 分组 \| 条目数 \| .* \| 待回复 \| 已落地 \|/);
+    assert.match(
+      exported,
+      /## 已从审核文档移除的条目[\s\S]*### A3[\s\S]*已落地（针对澄清 #\d+）：已落地 commit 123/,
+    );
+  });
+});
+
+test("M2.2: stale items render snapshot diff and support one-click reconfirmation with optimistic concurrency", async () => {
+  await withSite(async ({ app, writeReview, entries }) => {
+    const pm = await signIn(app, "pm");
+    const admin = await signIn(app, "admin");
+    const dev = await signIn(app, "dev");
+
+    // 1. Clarify A1 -> snapshot is automatically stored.
+    const initial = await formValues(app, pm, "A1");
+    assert.equal(
+      (
+        await post(app, pm, "/items/A1/clarifications", {
+          body: "锁定 15 分钟，管理员可手动解锁。",
+          digest: initial.digest,
+          base: initial.base ?? "0",
+        })
+      ).status,
+      303,
+    );
+    const firstClarify = (await entries.entriesFor("A1"))[0]!;
+    assert.ok(firstClarify.itemSnapshot?.includes("锁定时长"));
+
+    // 2. Edit review text -> item becomes stale, detail page renders inline diff & one-click reconfirm button.
+    await writeReview(REVIEW.replace("未写锁定时长。", "未写锁定时长（含管理员账号）。"));
+    const staleHtml = await (await app.request("/items/A1", { headers: { Cookie: pm } })).text();
+    assert.match(staleHtml, /条目内容变更对照（上次澄清时 vs 当前版本）/);
+    assert.match(staleHtml, /<div class="diff"/);
+    assert.match(staleHtml, /核对无实质变更 · 维持原结论/);
+
+    // Engineer cannot reconfirm (403).
+    const updated = await formValues(app, pm, "A1");
+    const devDenied = await post(app, dev, "/items/A1/clarifications", {
+      digest: updated.digest,
+      base: String(firstClarify.id),
+      keepPrevious: "1",
+    });
+    assert.equal(devDenied.status, 403);
+
+    // 3. Click one-click reconfirm -> appends new clarification keeping exact body, item returns to clarified.
+    const reconfirmed = await post(app, pm, "/items/A1/clarifications", {
+      digest: updated.digest,
+      base: String(firstClarify.id),
+      keepPrevious: "1",
+    });
+    assert.equal(reconfirmed.status, 303);
+    const allA1 = await entries.entriesFor("A1");
+    assert.equal(allA1.length, 2);
+    assert.equal(allA1[1]!.body, "锁定 15 分钟，管理员可手动解锁。");
+    assert.equal(allA1[1]!.itemDigest, updated.digest);
+
+    const clarifiedHtml = await (
+      await app.request("/items/A1", { headers: { Cookie: pm } })
+    ).text();
+    assert.doesNotMatch(clarifiedHtml, /条目内容变更对照/);
+
+    // 4. Stale base on keepPrevious returns 409 with conflictLatest.
+    const conflict = await post(app, admin, "/items/A1/clarifications", {
+      digest: updated.digest,
+      base: String(firstClarify.id),
+      keepPrevious: "1",
+    });
+    assert.equal(conflict.status, 409);
+    assert.match(await conflict.text(), /最新澄清/);
+
+    // 5. Legacy clarification without snapshot degrades gracefully on stale items.
+    const a2Initial = await formValues(app, pm, "A2");
+    const pmUserId = allA1[0]!.author.id;
+    await entries.add({
+      itemId: "A2",
+      kind: "clarification",
+      userId: pmUserId,
+      body: "旧版无快照结论",
+      itemDigest: a2Initial.digest,
+      baseClarificationId: 0,
+    });
+    await writeReview(
+      REVIEW.replace("未写锁定时长。", "未写锁定时长（含管理员账号）。").replace(
+        "### A2 会话续期",
+        "### A2 会话有效期",
+      ),
+    );
+    const legacyStaleHtml = await (
+      await app.request("/items/A2", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(legacyStaleHtml, /历史澄清未记录条目快照/);
+    assert.match(legacyStaleHtml, /核对无实质变更 · 维持原结论/);
+  });
+});
+
+test("M2.3: awaitingReply ignores clarifier comments, discussion-acks clears awaitingReply, and inline anchors relocate or degrade on drift", async () => {
+  await withSite(async ({ app, writeDocument, writeReview, entries }) => {
+    const pm = await signIn(app, "pm");
+    const dev = await signIn(app, "dev");
+
+    // 1. Product comment does NOT trigger awaitingReply; engineer comment DOES.
+    const a1 = await formValues(app, pm, "A1");
+    assert.equal(
+      (await post(app, pm, "/items/A1/comments", { body: "产品补充说明", digest: a1.digest }))
+        .status,
+      303,
+    );
+    const awaitingAfterPm = await (
+      await app.request("/?status=awaiting", { headers: { Cookie: pm } })
+    ).text();
+    assert.doesNotMatch(awaitingAfterPm, /data-item-id="A1"/);
+
+    assert.equal(
+      (
+        await post(app, dev, "/items/A1/comments", {
+          body: "工程追问：含超管吗？",
+          digest: a1.digest,
+        })
+      ).status,
+      303,
+    );
+    const questionId = (await entries.entriesFor("A1")).at(-1)!.id;
+    const awaitingAfterDev = await (
+      await app.request("/?status=awaiting", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(awaitingAfterDev, /data-item-id="A1"/);
+
+    // 2. Engineer cannot ack discussion (403); PM can ack discussion -> clears awaitingReply & exports cleanly.
+    const devAck = await post(app, dev, "/items/A1/discussion-acks", {
+      afterEntryId: String(questionId),
+    });
+    assert.equal(devAck.status, 403);
+
+    const pmAck = await post(app, pm, "/items/A1/discussion-acks", {
+      afterEntryId: String(questionId),
+      note: "已回复，结论不变",
+    });
+    assert.equal(pmAck.status, 303);
+
+    const awaitingAfterAck = await (
+      await app.request("/?status=awaiting", { headers: { Cookie: pm } })
+    ).text();
+    assert.doesNotMatch(awaitingAfterAck, /data-item-id="A1"/);
+
+    const detailAfterAck = await (
+      await app.request("/items/A1", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(detailAfterAck, /标记已答复（结论不变/);
+    const exported = await (await app.request("/export.md", { headers: { Cookie: pm } })).text();
+    assert.match(exported, /标记已答复（结论不变，针对追问 #\d+）：已回复，结论不变/);
+
+    // 3. Inline comment captures structured anchor; shifting source lines relocates it with badge.
+    assert.equal(
+      (
+        await post(app, dev, "/items/A1/comments", {
+          body: "这里按 IP 还是账号锁定？",
+          digest: a1.digest,
+          anchorPath: "specs/login.md",
+          anchorLine: "3",
+        })
+      ).status,
+      303,
+    );
+    // Insert 2 lines above line 3 and update review line ref so excerpt shows line 5.
+    await writeDocument("login.md", "# 登录\n\n新增背景 1\n新增背景 2\n输错 5 次锁定。\n");
+    await writeReview(REVIEW.replace(":3 未写锁定时长。", ":5 未写锁定时长。"));
+
+    const relocatedHtml = await (
+      await app.request("/items/A1", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(relocatedHtml, /data-inline-thread="specs\/login\.md:5"/);
+    assert.match(relocatedHtml, /原 :3 → 现 :5/);
+
+    // 4. Completely rewriting the anchored line drifts the anchor to bottom timeline with drift badge.
+    await writeDocument("login.md", "# 登录\n\n新增背景 1\n新增背景 2\n改为触发滑动验证码。\n");
+    const driftedHtml = await (await app.request("/items/A1", { headers: { Cookie: pm } })).text();
+    assert.doesNotMatch(driftedHtml, /data-inline-thread="specs\/login\.md:5"/);
+    assert.match(driftedHtml, /原锚定行 specs\/login\.md:3 已变动/);
+  });
+});
+
+test("M3.1 & M3.2: unified search, applied/sort filters, batch resolve, filtered export, /activity, and Markdown preview", async () => {
+  await withSite(async ({ app, entries }) => {
+    const pm = await signIn(app, "pm");
+    const dev = await signIn(app, "dev");
+
+    const a1 = await formValues(app, pm, "A1");
+    await post(app, pm, "/items/A1/clarifications", {
+      body: "采用滑动窗口 15 分钟锁定",
+      digest: a1.digest,
+      base: "0",
+    });
+    const a2 = await formValues(app, pm, "A2");
+    await post(app, pm, "/items/A2/clarifications", {
+      body: "Token 有效期 7 天",
+      digest: a2.digest,
+      base: "0",
+    });
+    await post(app, dev, "/items/A2/comments", {
+      body: "需要支持多端踢出吗？",
+      digest: a2.digest,
+    });
+    const a1ClarId = (await entries.entriesFor("A1"))[0]!.id;
+    const a2ClarId = (await entries.entriesFor("A2"))[0]!.id;
+
+    // 1. Unified multi-keyword search matches clarification body and comment author.
+    const searchRes = await (
+      await app.request("/?status=all&q=%E5%A4%9A%E7%AB%AF+%E5%BC%80%E5%8F%91", {
+        headers: { Cookie: pm },
+      })
+    ).text();
+    assert.match(searchRes, /data-item-id="A2"/);
+    assert.doesNotMatch(searchRes, /data-item-id="A1"/);
+
+    // 2. Sort by comments puts A2 first.
+    const sortedHtml = await (
+      await app.request("/?status=all&sort=comments", { headers: { Cookie: pm } })
+    ).text();
+    const posA2 = sortedHtml.indexOf('data-item-id="A2"');
+    const posA1 = sortedHtml.indexOf('data-item-id="A1"');
+    assert.ok(posA2 > 0 && posA1 > 0 && posA2 < posA1);
+
+    // 3. Batch resolve: A1 succeeds while A2 with stale clarificationId fails cleanly -> partial receipt.
+    const batchBody = new URLSearchParams();
+    batchBody.append("item", `A1:${a1ClarId}`);
+    batchBody.append("item", `A2:${a2ClarId + 99}`);
+    batchBody.set("note", "批量回归落地");
+    const batchRes = await app.request("/items/batch-resolve?status=all", {
+      method: "POST",
+      headers: {
+        Cookie: dev,
+        Origin: ORIGIN,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: batchBody,
+    });
+    assert.equal(batchRes.status, 303);
+    const batchLoc = batchRes.headers.get("Location") ?? "";
+    assert.match(batchLoc, /batchReceipt=/);
+    const afterBatchHtml = await (await app.request(batchLoc, { headers: { Cookie: dev } })).text();
+    assert.match(afterBatchHtml, /已批量标记已落地[\s\S]*1 条/);
+    assert.match(afterBatchHtml, /1 条跳过：A2（已有新版澄清/);
+
+    // 4. Applied filter separates A1 (applied) and A2 (unapplied).
+    const appliedHtml = await (
+      await app.request("/?status=clarified&applied=applied", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(appliedHtml, /data-item-id="A1"/);
+    assert.doesNotMatch(appliedHtml, /data-item-id="A2"/);
+
+    // 5. Filtered export only exports matching subset and sets filtered filename.
+    const filteredExportRes = await app.request("/export.md?status=clarified&applied=unapplied", {
+      headers: { Cookie: pm },
+    });
+    assert.equal(filteredExportRes.status, 200);
+    assert.match(
+      filteredExportRes.headers.get("Content-Disposition") ?? "",
+      /clarifications-filtered\.md/,
+    );
+    const filteredMd = await filteredExportRes.text();
+    assert.match(filteredMd, /\| A2 \|/);
+    assert.doesNotMatch(filteredMd, /\| A1 \|/);
+
+    // 6. Recent activity page (/activity) aggregates clarifications, comments, and resolutions with filters.
+    const activityHtml = await (await app.request("/activity", { headers: { Cookie: pm } })).text();
+    assert.match(activityHtml, /最近动态/);
+    assert.match(activityHtml, /提交了澄清/);
+    assert.match(activityHtml, /发表了评论/);
+    assert.match(activityHtml, /已落地（针对澄清/);
+
+    const onlyResolutions = await (
+      await app.request("/activity?type=resolution", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(onlyResolutions, /批量回归落地/);
+    assert.doesNotMatch(onlyResolutions, /需要支持多端踢出吗？/);
+
+    // 7. Server-side Markdown preview validates references and reports warnings.
+    const previewRes = await app.request("/items/A1/preview", {
+      method: "POST",
+      headers: {
+        Cookie: pm,
+        Origin: ORIGIN,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        body: "见 :3 与 :999 以及 missing.md:2",
+      }),
+    });
+    assert.equal(previewRes.status, 200);
+    const previewJson = (await previewRes.json()) as { html: string; warnings: string[] };
+    assert.match(previewJson.html, /class="ref"/);
+    assert.ok(previewJson.warnings.some((w) => w.includes(":999")));
+    assert.ok(previewJson.warnings.some((w) => w.includes("missing.md")));
+
+    // 8. Mobile list-only view skips rendering detail pane.
+    const listOnlyHtml = await (
+      await app.request("/?view=list", { headers: { Cookie: pm } })
+    ).text();
+    assert.doesNotMatch(listOnlyHtml, /id="clarify-body"/);
+  });
+});
+
+test("M3.3: parallel baseDir revisions, removed baseline docs, sparse inheritance, baseline asset fallback, cross-version Diff, and source line markers", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-m33-"));
+  try {
+    await mkdir(join(dir, "docs/v0/img"), { recursive: true });
+    await mkdir(join(dir, "docs/v1"), { recursive: true });
+    await mkdir(join(dir, "docs/v2"), { recursive: true });
+    await writeFile(
+      join(dir, "docs/v0/img/flow.png"),
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    );
+    await writeFile(
+      join(dir, "docs/v0/login.md"),
+      "# 登录\n\n输错 5 次锁定。\n\n![流程图](img/flow.png)\n",
+    );
+    await writeFile(join(dir, "docs/v0/legacy.md"), "# 旧版模块\n\n即将下线。\n");
+    await writeFile(
+      join(dir, "docs/v1/login.md"),
+      "# 登录\n\n输错 3 次锁定 15 分钟。\n\n![流程图](img/flow.png)\n",
+    );
+    await writeFile(
+      join(dir, "docs/v2/login.md"),
+      "# 登录\n\n输错 3 次锁定 30 分钟。\n\n![流程图](img/flow.png)\n",
+    );
+    await writeFile(
+      join(dir, "review.md"),
+      `# 审核\n\n## 登录\n\n### L1 锁定时长\n- 文档：docs/v0/login.md\n\n:3 与 v1/legacy.md:3 待确认。\n`,
+    );
+    await writeFile(
+      join(dir, "spec-clarify.config.json"),
+      JSON.stringify({
+        documents: ["docs/v0/*.md"],
+        revisions: [
+          { id: "v1", label: "v1.1", dir: "docs/v1", baseDir: "docs/v0" },
+          { id: "v2", label: "v2.0", dir: "docs/v2", baseDir: "docs/v0", removed: ["legacy.md"] },
+        ],
+        reviews: [{ path: "review.md" }],
+        database: "db.sqlite",
+      }),
+    );
+
+    const config = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
+    const client = await openDatabase(config.databasePath);
+    try {
+      const users = new UserStore(client);
+      const passwordHash = await hashPassword("password-1");
+      await users.create({ username: "pm", displayName: "产品", role: "product", passwordHash });
+      const entries = new EntryStore(client);
+      const app = createApp({ config, entries, users });
+      const pm = await signIn(app, "pm");
+
+      // 1. /docs shows removed chip and supports ?rev=v2 filtering.
+      const docsHtml = await (await app.request("/docs", { headers: { Cookie: pm } })).text();
+      assert.match(docsHtml, /v2\.0 · 已移除/);
+      const rev2Docs = await (
+        await app.request("/docs?rev=v2", { headers: { Cookie: pm } })
+      ).text();
+      assert.match(rev2Docs, /docs\/v0\/login\.md/);
+      assert.match(rev2Docs, /docs\/v0\/legacy\.md/);
+
+      // 2. Baseline rendered doc shows inline review-item marker for L1 and resolves fallback asset in v1 revision!
+      const baseDocHtml = await (
+        await app.request("/docs/view?path=docs/v0/login.md", { headers: { Cookie: pm } })
+      ).text();
+      assert.match(baseDocHtml, /class="tag tag--id doc-line-marker[^>]*>L1<\/a>/);
+      const v1DocHtml = await (
+        await app.request("/docs/view?path=docs/v0/login.md&rev=v1", { headers: { Cookie: pm } })
+      ).text();
+      assert.match(v1DocHtml, /\/docs\/asset\?path=docs%2Fv0%2Fimg%2Fflow\.png/);
+
+      // 3. Cross-version Diff (baseline -> v2) works with hunk markers & clickable line numbers.
+      const crossDiffHtml = await (
+        await app.request("/docs/view?path=docs/v0/login.md&rev=v2&base=baseline&mode=diff", {
+          headers: { Cookie: pm },
+        })
+      ).text();
+      assert.match(crossDiffHtml, /版本对比：基线 → v2\.0/);
+      assert.match(crossDiffHtml, /data-diff-hunk/);
+      assert.match(crossDiffHtml, /class="diff__num diff__num--link"/);
+      assert.match(crossDiffHtml, /<del>5<\/del>/);
+      assert.match(crossDiffHtml, /<ins>30<\/ins>|<ins> 30 分钟<\/ins>/);
+
+      // 4. Removed doc in v2 shows removed banner in rendered mode and full deletion diff in diff mode.
+      const removedRendered = await (
+        await app.request("/docs/view?path=docs/v0/legacy.md&rev=v2", { headers: { Cookie: pm } })
+      ).text();
+      assert.match(removedRendered, /本文档在「v2\.0」中已移除/);
+      const removedDiff = await (
+        await app.request("/docs/view?path=docs/v0/legacy.md&rev=v2&mode=diff", {
+          headers: { Cookie: pm },
+        })
+      ).text();
+      assert.match(removedDiff, /即将下线/);
+
+      // 5. Sparse inherited ref `v1/legacy.md:3` resolves on item page!
+      const itemHtml = await (await app.request("/items/L1", { headers: { Cookie: pm } })).text();
+      assert.match(
+        itemHtml,
+        /\/docs\/view\?path=docs%2Fv0%2Flegacy\.md&amp;rev=v1&amp;line=3&amp;end=3#hl/,
+      );
+    } finally {
+      client.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("M4.1 & M4.3: viewer read-only, /login redirect & empty-user hint, /account sessions & PAT, /admin console, claim/assign, and /api/version", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-m4-"));
+  try {
+    await mkdir(join(dir, "specs"));
+    await writeFile(join(dir, "specs/login.md"), "# 登录\n\n输错 5 次锁定。\n");
+    await writeFile(join(dir, "review.md"), REVIEW);
+    await writeFile(
+      join(dir, "spec-clarify.config.json"),
+      JSON.stringify({
+        documents: ["specs/*.md"],
+        reviews: [{ path: "review.md" }],
+        database: "db.sqlite",
+        severities: ["高", "低"],
+      }),
+    );
+    const config = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
+    const client = await openDatabase(config.databasePath);
+    try {
+      const users = new UserStore(client);
+      const entries = new EntryStore(client);
+      const tokens = new TokenStore(client);
+      const app = createApp({ config, entries, users, tokens });
+
+      // 1. Zero-user /login shows initialization guidance
+      const emptyLogin = await (await app.request("/login")).text();
+      assert.match(emptyLogin, /尚未创建管理员账号/);
+
+      const passwordHash = await hashPassword("password-1");
+      const adminUser = await users.create({
+        username: "admin",
+        displayName: "主管理员",
+        role: "admin",
+        passwordHash,
+      });
+      const devUser = await users.create({
+        username: "dev",
+        displayName: "开发",
+        role: "engineer",
+        passwordHash,
+      });
+      await users.create({
+        username: "guest",
+        displayName: "访客",
+        role: "viewer",
+        passwordHash,
+      });
+
+      const admin = await signIn(app, "admin");
+      const dev = await signIn(app, "dev");
+      const viewer = await signIn(app, "guest");
+
+      // 2. Signed-in GET /login redirects 303 to target
+      const loginBounce = await app.request("/login?next=%2Fdocs", { headers: { Cookie: admin } });
+      assert.equal(loginBounce.status, 303);
+      assert.equal(loginBounce.headers.get("Location"), "/docs");
+
+      // 3. Viewer is strictly read-only across all write endpoints and UI
+      const viewerItemHtml = await (
+        await app.request("/items/A1", { headers: { Cookie: viewer } })
+      ).text();
+      assert.match(viewerItemHtml, /当前为只读账号/);
+      assert.doesNotMatch(viewerItemHtml, /id="comment-body"/);
+      assert.doesNotMatch(viewerItemHtml, /data-inline-comment-trigger/);
+
+      const { digest } = await formValues(app, admin, "A1");
+      assert.equal(
+        (await post(app, viewer, "/items/A1/clarifications", { body: "x", digest, base: "0" }))
+          .status,
+        403,
+      );
+      assert.equal(
+        (await post(app, viewer, "/items/A1/comments", { body: "x", digest })).status,
+        403,
+      );
+      assert.equal(
+        (await post(app, viewer, "/items/A1/assign", { assigneeId: String(devUser.id) })).status,
+        403,
+      );
+      assert.equal(
+        (
+          await post(app, viewer, "/items/A1/resolutions", {
+            clarificationId: "1",
+            action: "applied",
+          })
+        ).status,
+        403,
+      );
+      assert.equal((await post(app, viewer, "/items/batch-resolve", { item: "A1:1" })).status, 403);
+
+      // 4. /account profile rename, active sessions, and PAT create/revoke
+      const renameRes = await post(app, dev, "/account/profile", { displayName: "高级开发" });
+      assert.equal(renameRes.status, 303);
+      const dev2 = await signIn(app, "dev");
+      const acctHtml = await (await app.request("/account", { headers: { Cookie: dev2 } })).text();
+      assert.match(acctHtml, /高级开发/);
+      assert.match(acctHtml, /活跃会话（2）/);
+      assert.match(acctHtml, /注销其他设备会话（1）/);
+
+      const revokeOthers = await post(app, dev2, "/account/sessions/revoke-others", {});
+      assert.equal(revokeOthers.status, 303);
+      assert.equal((await app.request("/account", { headers: { Cookie: dev } })).status, 303);
+
+      const createPat = await post(app, dev2, "/account/tokens", {
+        name: "My Cursor",
+        scopes: "comment",
+      });
+      assert.equal(createPat.status, 200);
+      const patHtml = await createPat.text();
+      assert.match(patHtml, /sc_pat_[A-Za-z0-9_-]+/);
+
+      // 5. /admin/users & /admin/tokens: non-admin 403, admin CRUD + last-admin protection
+      assert.equal((await app.request("/admin/users", { headers: { Cookie: dev2 } })).status, 403);
+      const adminUsersHtml = await (
+        await app.request("/admin/users", { headers: { Cookie: admin } })
+      ).text();
+      assert.match(adminUsersHtml, /管理后台/);
+      assert.match(adminUsersHtml, /主管理员/);
+
+      // Cannot demote or disable the last active admin
+      const demoteLast = await post(app, admin, `/admin/users/${adminUser.id}/update`, {
+        displayName: "主管理员",
+        role: "product",
+      });
+      assert.equal(demoteLast.status, 409);
+      const disableLast = await post(app, admin, `/admin/users/${adminUser.id}/toggle`, {
+        disabled: "1",
+      });
+      assert.equal(disableLast.status, 409);
+
+      // Admin can create a new user (one-time password) and revoke tokens globally
+      const createdUser = await post(app, admin, "/admin/users", {
+        username: "qa",
+        displayName: "测试同学",
+        role: "viewer",
+      });
+      assert.equal(createdUser.status, 200);
+      assert.match(await createdUser.text(), /已创建账号 qa（只读）/);
+
+      const adminTokensHtml = await (
+        await app.request("/admin/tokens", { headers: { Cookie: admin } })
+      ).text();
+      assert.match(adminTokensHtml, /My Cursor/);
+      const tokenIdMatch = /action="\/admin\/tokens\/(\d+)\/revoke"/.exec(adminTokensHtml);
+      assert.ok(tokenIdMatch?.[1]);
+      const adminRevoke = await post(app, admin, `/admin/tokens/${tokenIdMatch[1]}/revoke`, {});
+      assert.equal(adminRevoke.status, 303);
+
+      // 6. Claim / Assign + assignee filter + GET /api/version
+      const v0 = (await (
+        await app.request("/api/version", { headers: { Cookie: dev2 } })
+      ).json()) as { maxAssignmentId: number };
+      assert.equal(v0.maxAssignmentId, 0);
+
+      const claimRes = await post(app, dev2, "/items/A1/assign", {
+        assigneeId: String(devUser.id),
+      });
+      assert.equal(claimRes.status, 303);
+
+      const assignedDetailHtml = await (
+        await app.request("/items/A1?status=all", { headers: { Cookie: dev2 } })
+      ).text();
+      assert.match(assignedDetailHtml, /data-assign-menu/);
+      assert.match(assignedDetailHtml, /data-assign-radio/);
+      assert.doesNotMatch(assignedDetailHtml, /assign-bar__select/);
+
+      const v1 = (await (
+        await app.request("/api/version", { headers: { Cookie: dev2 } })
+      ).json()) as { maxAssignmentId: number };
+      assert.ok(v1.maxAssignmentId > v0.maxAssignmentId);
+
+      const mineList = await (
+        await app.request("/?status=all&assignee=mine", { headers: { Cookie: dev2 } })
+      ).text();
+      assert.match(mineList, /data-item-id="A1"/);
+      assert.doesNotMatch(mineList, /data-item-id="A2"/);
+
+      const unassignedList = await (
+        await app.request("/?status=all&assignee=unassigned", { headers: { Cookie: dev2 } })
+      ).text();
+      assert.doesNotMatch(unassignedList, /data-item-id="A1"/);
+      assert.match(unassignedList, /data-item-id="A2"/);
+    } finally {
+      client.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

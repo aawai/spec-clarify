@@ -75,6 +75,27 @@ function digestOf(draft: ItemDraft): string {
 }
 
 /**
+ * Formats the exact semantic fields covered by `digest` (excluding `related`) into deterministic,
+ * human-readable text so stale items can display a line-by-line diff against the version that was
+ * originally clarified.
+ */
+export function formatItemSnapshot(
+  item: Pick<ReviewItem, "title" | "severity" | "defaultDocument" | "fields" | "body">,
+): string {
+  const lines: string[] = [`标题：${item.title.trim()}`];
+  if (item.severity?.trim()) lines.push(`严重度：${item.severity.trim()}`);
+  if (item.defaultDocument?.trim()) lines.push(`默认文档：${item.defaultDocument.trim()}`);
+  for (const field of item.fields) {
+    lines.push(`${field.label.trim()}：${field.value.trim()}`);
+  }
+  const body = item.body?.replace(/\r\n/g, "\n").trim();
+  if (body) {
+    lines.push("", body);
+  }
+  return lines.join("\n");
+}
+
+/**
  * Merges the review documents of a project. Item IDs must be unique across all of them, because
  * clarification records are keyed by ID alone; related items may live in any document.
  */
@@ -106,19 +127,29 @@ export function buildReview(parts: ParsedReview[]): Review {
   return { groups, items };
 }
 
-/** Splits a Markdown table row, keeping escaped pipes (`\|`) inside their cell. */
+/** Splits a Markdown table row, keeping escaped pipes (`\|`) and pipes inside backtick code spans. */
 export function splitTableRow(line: string): string[] {
   const cells: string[] = [];
   let current = "";
+  let codeTicks = 0;
   const body = line.trim().replace(/^\|/, "").replace(/\|$/, "");
   for (let i = 0; i < body.length; i++) {
     const char = body[i];
-    if (char === "\\" && body[i + 1] === "|") {
+    if (char === "`") {
+      let run = 1;
+      while (body[i + run] === "`") run++;
+      current += body.slice(i, i + run);
+      i += run - 1;
+      if (codeTicks === 0) codeTicks = run;
+      else if (codeTicks === run) codeTicks = 0;
+      continue;
+    }
+    if (codeTicks === 0 && char === "\\" && body[i + 1] === "|") {
       current += "\\|";
       i++;
       continue;
     }
-    if (char === "|") {
+    if (codeTicks === 0 && char === "|") {
       cells.push(current.trim());
       current = "";
       continue;

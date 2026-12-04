@@ -9,7 +9,7 @@
 1. 定位工作区 `spec-clarify.config.json`（先查当前目录，再查 `docs/`、`specs/` 等常见目录；多份配置列出路径请用户选择）。
 2. 按接入模式核对前置条件：
    - **本地模式（stdio）**：必须存在 `spec-clarify.config.json` 且项目已安装 `spec-clarify`（存在 `node_modules/.bin/spec-clarify`）。
-     - 尚未初始化时，引导用户运行 `npx spec-clarify init`；若经同意由 AI 在无 TTY 终端代为初始化，运行 `npx --no-install -- spec-clarify init -y --title <名称> --review <文件> --documents <glob>`（多个 glob 须重复传 `--documents <g1> --documents <g2>`，不可逗号拼接），并因 `-y` 不会自动改写 `.gitignore`，执行后须补检 `.gitignore` 是否已忽略数据库文件（如 `**/spec-clarify.db*` 或实际相对路径）。
+     - 尚未初始化时，引导用户运行 `npx spec-clarify init`；若经同意由 AI 在无 TTY 终端代为初始化，运行 `npx --no-install -- spec-clarify init -y --title <名称> --review <文件> --documents <glob> --gitignore`（支持多 `--documents` 或逗号分隔，并可通过 `--gitignore` 直接更新 `.gitignore`）。
      - 尚未安装依赖时，提示先安装后再配置本地 stdio。
    - **远程模式（Streamable HTTP `/mcp`）**：直连已部署站点 `https://<host>/mcp`，**无需本地安装 `spec-clarify` 包，甚至在纯文档仓或非 Node 仓库中无需本地 `spec-clarify.config.json`** 即可直接配置。
 3. 若本地已有 `spec-clarify.config.json`，顺带检查 `database` 对应的 SQLite 文件是否存在及审核文档是否已有正式条目（非 `init` 初始 `EX1`），供第 3 步防误建空库提醒使用。
@@ -37,10 +37,10 @@
 1. **接入模式**：
    - **本地模式（stdio，单机默认）**：直连当前仓库与本地 SQLite。
      - _防误建空库提醒_：若审核文档已有正式条目（非 `init` `EX1`）但本地尚无 SQLite 文件，须显式提醒：「本地尚无澄清数据库文件；若团队使用远程澄清站点请选择远程 `/mcp` 模式，否则本地 stdio 启动后会新建空库」。
-   - **远程模式（Streamable HTTP `/mcp`）**：连接已部署站点 `https://<host>/mcp`，需要服务地址与 `SPEC_CLARIFY_MCP_TOKEN`。
+   - **远程模式（Streamable HTTP `/mcp`）**：连接已部署站点 `https://<host>/mcp`，需要服务地址与 Bearer 令牌（推荐绑定账号的个人访问令牌 PAT `sc_pat_...`，可在站点「账号」页或 `spec-clarify token create` 生成；旧版静态 `--mcp-token` 仅支持只读兼容模式）。
 2. **权限级别**：
-   - **只读（默认）**：仅开放查询与 Diff 工具（`list_items`、`get_item`、`list_documents`、`get_document`、`diff_document`）。
-   - **启用写入（可选）**：仅在用户明确需要 AI 标记「已落地 / 取消已落地」（`resolve_items`）时开启 `--write`（本地）或确认服务端已开启 `--mcp-write`。
+   - **只读（默认）**：开放 11 个只读工具（`list_items`、`get_item`、`get_items`、`get_project_info`、`list_documents`、`get_document`、`diff_document`、`search_documents`、`list_assets`、`get_asset`、`list_activity`）。
+   - **启用写入（可选）**：仅在用户明确需要 AI 标记「已落地 / 取消已落地」（`resolve_items`，支持 `atomic: true`）或发表评论追问（`add_comment`）时开启本地 `--write`（加 `--user <用户名>` 绑定评论身份）或在远程使用授予对应 `resolve` / `comment` scope 的账号 PAT。
 
 ## 4. 生成并转换标准配置
 
@@ -50,13 +50,13 @@
 
 - **项目级配置**（`cwd` 即项目根，如 `.mcp.json`、`.cursor/mcp.json`、`.codex/config.toml`）：
   ```sh
-  npx --no-install -- spec-clarify mcp --print-config [-c <配置路径>] [--write]
+  npx --no-install -- spec-clarify mcp --print-config [-c <配置路径>] [--write] [--format <standard|vscode|codex|antigravity>]
   ```
 - **全局配置**（如 `~/.gemini/config/mcp_config.json`、`~/.codex/config.toml`，进程启动时 `cwd` 通常不在项目根）：
   ```sh
-  npx --no-install -- spec-clarify mcp --print-config --absolute [-c <配置路径>] [--write]
+  npx --no-install -- spec-clarify mcp --print-config --absolute [-c <配置路径>] [--write] [--format <standard|vscode|codex|antigravity>]
   ```
-  `--absolute` 会输出当前 `node`、包内 `cli.mjs` 与配置文件的绝对路径。
+  `--absolute` 会输出当前 `node`、包内 `cli.mjs` 与配置文件的绝对路径；远程模式可直接传 `--http https://<host>/mcp --format <standard|vscode|codex|antigravity>` 生成对应片段。
 
 按目标工具格式写入（保留 `command` 与 `args` 原值）：
 

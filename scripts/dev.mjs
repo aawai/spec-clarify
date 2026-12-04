@@ -1,8 +1,14 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createRequire } from "node:module";
+import { resolve } from "node:path";
 import { build } from "tsdown";
 
 const DEFAULT_CONFIG = "examples/basic/spec-clarify.config.json";
+const DEV_DEMO_USERS = [
+  { username: "admin", displayName: "管理员", role: "admin", password: "admin1234" },
+  { username: "pm", displayName: "产品", role: "product", password: "pm123456" },
+  { username: "dev", displayName: "开发", role: "engineer", password: "dev123456" },
+];
 
 function parseServeArgs(rawArgs) {
   let configFile;
@@ -45,6 +51,44 @@ await initialBuildDone;
 const { configFile, serveArgs } = parseServeArgs(process.argv.slice(2));
 const tsxCli = createRequire(import.meta.url).resolve("tsx/cli");
 
+function ensureDemoUsersIfEmpty() {
+  if (resolve(configFile) !== resolve(DEFAULT_CONFIG)) return;
+  try {
+    const raw = execFileSync(
+      process.execPath,
+      [tsxCli, "src/cli.ts", "user", "list", "--json", "-c", configFile],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed.users) && parsed.users.length > 0) return;
+
+    execFileSync(
+      process.execPath,
+      [tsxCli, "src/cli.ts", "user", "import", "-", "--json", "-c", configFile],
+      {
+        input: JSON.stringify(DEV_DEMO_USERS),
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+    console.log(
+      [
+        "已自动初始化示例项目演示账号（仅本地开发环境生效）：",
+        ...DEV_DEMO_USERS.map(
+          (u) => `  - ${u.username} / ${u.password}（${u.displayName} · ${u.role}）`,
+        ),
+        "",
+      ].join("\n"),
+    );
+  } catch (error) {
+    console.warn(
+      `[dev] 跳过自动初始化演示账号：${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+ensureDemoUsersIfEmpty();
+
 const server = spawn(
   process.execPath,
   [
@@ -53,6 +97,8 @@ const server = spawn(
     "--clear-screen=false",
     "--include",
     "dist/web-client.js",
+    "--include",
+    "src/web/styles/**",
     "--include",
     configFile,
     "--exclude",

@@ -75,7 +75,7 @@ export function parsePrdReview(
   path: string,
   options: z.infer<typeof prdReviewOptions>,
 ): ParsedReview {
-  const lines = source.split("\n");
+  const lines = source.replace(/\r\n?/g, "\n").split("\n");
   const groups: Group[] = [];
   const drafts: ItemDraft[] = [];
 
@@ -120,11 +120,35 @@ export function parsePrdReview(
     return `${prefix}-${letter}${number}`;
   };
 
+  let fence: { char: string; length: number } | undefined;
+
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index] ?? "";
-    const heading = /^(#{2,4}) (.+)$/.exec(line);
+    let isFenceLine = false;
+    if (fence) {
+      const closeMatch = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
+      if (
+        closeMatch?.[1] &&
+        closeMatch[1][0] === fence.char &&
+        closeMatch[1].length >= fence.length
+      ) {
+        fence = undefined;
+        isFenceLine = true;
+      }
+    } else {
+      const openMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch?.[1]) {
+        const mark = openMatch[1];
+        const info = openMatch[2] ?? "";
+        if (mark[0] !== "`" || !info.includes("`")) {
+          fence = { char: mark[0]!, length: mark.length };
+          isFenceLine = true;
+        }
+      }
+    }
+    const heading = fence || isFenceLine ? undefined : /^(#{2,4}) (.+)$/.exec(line);
 
-    if (heading || line.trim() === "---") closeProse(index);
+    if (!fence && !isFenceLine && (heading || line.trim() === "---")) closeProse(index);
 
     if (heading) {
       const level = heading[1]?.length;
@@ -155,6 +179,11 @@ export function parsePrdReview(
             );
           }
           moduleFile = module;
+          openGroup(undefined);
+          continue;
+        }
+        if (/^A\.\d+\b/.test(text)) {
+          moduleFile = undefined;
           openGroup(undefined);
           continue;
         }

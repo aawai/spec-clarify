@@ -18,6 +18,12 @@ interface InlineSegment {
 
 const CONTEXT_LINES = 3;
 const MIN_FOLD_LINES = 3;
+/** Cap Myers edit distance so pathological multi-thousand-line rewrites never exhaust memory. */
+const MAX_MYERS_D = 1500;
+/** Cap line count fed into exact Myers diff; larger mid-sections degrade cleanly to block diff. */
+const MAX_MYERS_LINES = 8000;
+/** Cap adjacent del/add lines that run character-level inline diffs per hunk. */
+const MAX_INLINE_DIFF_PAIRS = 80;
 
 function splitLines(text: string): string[] {
   return text.replace(/\r\n/g, "\n").split("\n");
@@ -31,34 +37,47 @@ function escapeHtml(text: string): string {
     .replaceAll('"', "&quot;");
 }
 
-/** Myers O(ND) shortest edit script over arbitrary string sequences. */
+/**
+ * Myers O(ND) shortest edit script over arbitrary string sequences.
+ * Stores only the active `[-d, d]` diagonal slice per step (instead of the full `2*(n+m)+1` array)
+ * and degrades cleanly to a delete-then-add block diff if the edit distance exceeds `MAX_MYERS_D`.
+ */
 function myersDiff(a: readonly string[], b: readonly string[]): ("equal" | "del" | "add")[] {
   const n = a.length;
   const m = b.length;
   if (n === 0) return Array.from({ length: m }, () => "add");
   if (m === 0) return Array.from({ length: n }, () => "del");
+  if (n + m > MAX_MYERS_LINES) {
+    return [
+      ...Array.from({ length: n }, () => "del" as const),
+      ...Array.from({ length: m }, () => "add" as const),
+    ];
+  }
 
   const max = n + m;
+  const maxD = Math.min(max, MAX_MYERS_D);
   const offset = max;
-  let v = new Int32Array(2 * max + 1);
+  const v = new Int32Array(2 * max + 1);
+  // trace[d] stores the snapshot of v[offset - d .. offset + d] taken BEFORE step d updates v.
   const trace: Int32Array[] = [];
 
-  for (let d = 0; d <= max; d++) {
-    trace.push(v.slice());
-    const next = v.slice();
+  for (let d = 0; d <= maxD; d++) {
+    const prevSlice = v.slice(offset - d, offset + d + 1);
+    trace.push(prevSlice);
     for (let k = -d; k <= d; k += 2) {
+      const prevAt = (diag: number) => prevSlice[diag + d]!;
       let x: number;
-      if (k === -d || (k !== d && v[offset + k - 1]! < v[offset + k + 1]!)) {
-        x = v[offset + k + 1]!;
+      if (k === -d || (k !== d && prevAt(k - 1) < prevAt(k + 1))) {
+        x = prevAt(k + 1);
       } else {
-        x = v[offset + k - 1]! + 1;
+        x = prevAt(k - 1) + 1;
       }
       let y = x - k;
       while (x < n && y < m && a[x] === b[y]) {
         x++;
         y++;
       }
-      next[offset + k] = x;
+      v[offset + k] = x;
       if (x >= n && y >= m) {
         const ops: ("equal" | "del" | "add")[] = [];
         let bx = n;
@@ -67,10 +86,10 @@ function myersDiff(a: readonly string[], b: readonly string[]): ("equal" | "del"
           const prev = trace[step]!;
           const bk = bx - by;
           const prevK =
-            bk === -step || (bk !== step && prev[offset + bk - 1]! < prev[offset + bk + 1]!)
+            bk === -step || (bk !== step && prev[bk - 1 + step]! < prev[bk + 1 + step]!)
               ? bk + 1
               : bk - 1;
-          const prevX = prev[offset + prevK]!;
+          const prevX = prev[prevK + step]!;
           const prevY = prevX - prevK;
           while (bx > prevX && by > prevY) {
             ops.push("equal");
@@ -93,16 +112,29 @@ function myersDiff(a: readonly string[], b: readonly string[]): ("equal" | "del"
         return ops.reverse();
       }
     }
-    v = next;
   }
-  return [];
+  return [
+    ...Array.from({ length: n }, () => "del" as const),
+    ...Array.from({ length: m }, () => "add" as const),
+  ];
 }
 
 /**
  * Computes line-by-line diff between `oldSource` (or `undefined` for newly added files) and
- * `newSource`, trimming matching outer lines before running Myers diff.
+ * `newSource` (or `undefined` for removed files), trimming matching outer lines before Myers diff.
  */
-export function diffLines(oldSource: string | undefined, newSource: string): DiffLine[] {
+export function diffLines(
+  oldSource: string | undefined,
+  newSource: string | undefined,
+): DiffLine[] {
+  if (oldSource === undefined && newSource === undefined) return [];
+  if (newSource === undefined) {
+    return splitLines(oldSource!).map((text, index) => ({
+      type: "del",
+      oldLine: index + 1,
+      text,
+    }));
+  }
   const newLines = splitLines(newSource);
   if (oldSource === undefined) {
     return newLines.map((text, index) => ({ type: "add", newLine: index + 1, text }));
@@ -162,10 +194,13 @@ export function diffLines(oldSource: string | undefined, newSource: string): Dif
   return out;
 }
 
-export function diffStats(oldSource: string | undefined, newSource: string): DiffStats {
+export function diffStats(oldSource: string | undefined, newSource: string | undefined): DiffStats {
   if (oldSource === newSource) return { changed: false, added: 0, removed: 0 };
-  if (oldSource === undefined) {
+  if (oldSource === undefined && newSource !== undefined) {
     return { changed: true, added: splitLines(newSource).length, removed: 0 };
+  }
+  if (newSource === undefined && oldSource !== undefined) {
+    return { changed: true, added: 0, removed: splitLines(oldSource).length };
   }
   const lines = diffLines(oldSource, newSource);
   let added = 0;
@@ -236,23 +271,47 @@ function renderInlineSegments(segments: InlineSegment[] | undefined, fallback: s
     .join("");
 }
 
-function renderRow(line: DiffLine, inlineSegments?: InlineSegment[]): string {
-  const oldNum = line.oldLine !== undefined ? String(line.oldLine) : "";
-  const newNum = line.newLine !== undefined ? String(line.newLine) : "";
+export interface RenderDiffHtmlOptions {
+  oldLineHref?: (line: number) => string;
+  newLineHref?: (line: number) => string;
+  emptyLabel?: string;
+}
+
+function renderLineNumCell(lineNum: number | undefined, hrefFn?: (line: number) => string): string {
+  if (lineNum === undefined) return `<span class="diff__num"></span>`;
+  if (hrefFn) {
+    return `<a class="diff__num diff__num--link" href="${escapeHtml(hrefFn(lineNum))}" title="定位至第 ${lineNum} 行">${lineNum}</a>`;
+  }
+  return `<span class="diff__num">${lineNum}</span>`;
+}
+
+function renderRow(
+  line: DiffLine,
+  inlineSegments?: InlineSegment[],
+  opts?: RenderDiffHtmlOptions,
+  isHunkStart = false,
+): string {
+  const oldCell = renderLineNumCell(line.oldLine, opts?.oldLineHref);
+  const newCell = renderLineNumCell(line.newLine, opts?.newLineHref);
   const marker = line.type === "add" ? "+" : line.type === "del" ? "-" : " ";
   const body = renderInlineSegments(inlineSegments, line.text);
-  return `<div class="diff__row diff__row--${line.type}"><span class="diff__num">${oldNum}</span><span class="diff__num">${newNum}</span><span class="diff__sign" aria-hidden="true">${marker}</span><span class="diff__code">${body || " "}</span></div>`;
+  const hunkAttr = isHunkStart ? " data-diff-hunk" : "";
+  return `<div class="diff__row diff__row--${line.type}"${hunkAttr}>${oldCell}${newCell}<span class="diff__sign" aria-hidden="true">${marker}</span><span class="diff__code">${body || " "}</span></div>`;
 }
 
 /**
  * Renders a pure-HTML unified diff with dual line numbers, word/character inline highlights on
- * paired edits, and native `<details>` folds for long unchanged regions.
+ * paired edits, hunk markers for navigation, and native `<details>` folds for long unchanged regions.
  */
-export function renderDiffHtml(oldSource: string | undefined, newSource: string): string {
+export function renderDiffHtml(
+  oldSource: string | undefined,
+  newSource: string | undefined,
+  options?: RenderDiffHtmlOptions,
+): string {
   const lines = diffLines(oldSource, newSource);
   const hasChange = lines.some((line) => line.type !== "equal");
   if (!hasChange) {
-    return `<p class="muted">与基准版本无变更</p>`;
+    return `<p class="muted">${escapeHtml(options?.emptyLabel ?? "与基准版本无变更")}</p>`;
   }
 
   // Pair adjacent del + add blocks for inline highlights.
@@ -266,7 +325,7 @@ export function renderDiffHtml(oldSource: string | undefined, newSource: string)
     while (i < lines.length && lines[i]!.type === "del") i++;
     const addStart = i;
     while (i < lines.length && lines[i]!.type === "add") i++;
-    const paired = Math.min(addStart - delStart, i - addStart);
+    const paired = Math.min(addStart - delStart, i - addStart, MAX_INLINE_DIFF_PAIRS);
     for (let k = 0; k < paired; k++) {
       const result = diffInlinePair(lines[delStart + k]!.text, lines[addStart + k]!.text);
       if (!result) continue;
@@ -287,7 +346,8 @@ export function renderDiffHtml(oldSource: string | undefined, newSource: string)
   const chunks: string[] = [];
   for (let i = 0; i < lines.length;) {
     if (visible[i]) {
-      chunks.push(renderRow(lines[i]!, inlineMap.get(i)));
+      const isHunkStart = lines[i]!.type !== "equal" && (i === 0 || lines[i - 1]!.type === "equal");
+      chunks.push(renderRow(lines[i]!, inlineMap.get(i), options, isHunkStart));
       i++;
       continue;
     }
@@ -296,7 +356,7 @@ export function renderDiffHtml(oldSource: string | undefined, newSource: string)
     const hidden = lines.slice(start, i);
     if (hidden.length < MIN_FOLD_LINES) {
       for (let j = start; j < i; j++) {
-        chunks.push(renderRow(lines[j]!));
+        chunks.push(renderRow(lines[j]!, undefined, options));
       }
       continue;
     }
@@ -305,7 +365,7 @@ export function renderDiffHtml(oldSource: string | undefined, newSource: string)
     const rangeLabel =
       firstNew !== undefined && lastNew !== undefined ? `第 ${firstNew}–${lastNew} 行` : "";
     chunks.push(
-      `<details class="diff__fold"><summary class="diff__expand">展开未变更的 ${hidden.length} 行${rangeLabel ? `（${rangeLabel}）` : ""}</summary><div class="diff__folded">${hidden.map((line) => renderRow(line)).join("")}</div></details>`,
+      `<details class="diff__fold"><summary class="diff__expand">展开未变更的 ${hidden.length} 行${rangeLabel ? `（${rangeLabel}）` : ""}</summary><div class="diff__folded">${hidden.map((line) => renderRow(line, undefined, options)).join("")}</div></details>`,
     );
   }
 
@@ -324,7 +384,7 @@ export interface UnifiedDiffOptions {
  */
 export function formatUnifiedDiff(
   oldSource: string | undefined,
-  newSource: string,
+  newSource: string | undefined,
   options?: UnifiedDiffOptions,
 ): string {
   const lines = diffLines(oldSource, newSource);
@@ -345,7 +405,7 @@ export function formatUnifiedDiff(
   }
 
   const oldLabel = options?.oldLabel ?? (oldSource === undefined ? "/dev/null" : "a");
-  const newLabel = options?.newLabel ?? "b";
+  const newLabel = options?.newLabel ?? (newSource === undefined ? "/dev/null" : "b");
   const out = [`--- ${oldLabel}`, `+++ ${newLabel}`];
 
   for (const { from, to } of ranges) {

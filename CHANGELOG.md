@@ -2,6 +2,52 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-04
+
+### Added
+
+- 新增 `viewer`（只读）角色、站内管理后台与个人账号自助能力（数据库迁移升级至 `v6`：`v4` 扩展 `users` 角色与 `last_login_at` 及 `sessions` 设备元数据、`v5` 新增 `api_tokens`、`v6` 新增只追加 `item_assignments`）：
+  - `viewer` 在服务端与前端强制只读（澄清、评论、撤回、落地、认领均返回 `403`）；
+  - 新增仅 `admin` 可见的站内管理后台（`/admin/users` 与 `/admin/tokens`），支持创建成员（一次性强密码展示）、修改姓名/角色、重置密码、启停账号（禁止降级或停用最后一名活跃管理员）及全局 PAT 审计吊销；
+  - `/account` 新增自助修改显示名称、活跃会话列表与单设备/注销其他设备下线，以及个人访问令牌（PAT）创建与吊销；已登录访问 `/login` 自动 `303` 重定向，零账号时显示初始化引导。
+- 升级远程 `/mcp` 鉴权模型并全面扩展 MCP 工具集：
+  - 新增绑定账号的个人访问令牌（PAT，`sc_pat_...`）与 CLI `spec-clarify token create / list / revoke`（及 `mcp --user <用户名>`），支持 `read` / `comment` / `resolve` 权限并与账号角色取交集，写入审计身份自动锁定为所属账号；旧版静态 `--mcp-token` 收敛为只读兼容模式；
+  - 新增 `get_items`（单次批量读取最多 50 条）、`get_project_info`、`search_documents`、`list_assets`、`get_asset`（<= 1 MiB 图片自动附带 MCP `image` 内容块）、`list_activity`、`add_comment`（支持行内锚点与单层回复），为 `resolve_items` 增加 `atomic: true` 单事务原子执行，为 `get_document` / `diff_document` 增加 `maxBytes` 截断保护，并统一结构化错误 JSON（`{ code, message, retryable }`）。
+- 新增多人协同认领/指派、静默动态轮询与 409 并排冲突合并：
+  - 支持在条目详情页「认领 / 释放 / 指派」负责人（`POST /items/:id/assign`，只追加留痕），工作台与 MCP `list_items` 支持按 `assignee`（`mine` / `unassigned` / 用户名）筛选；
+  - 新增轻量 `GET /api/version` 与页面可见态 30 秒静默轮询，远端有新动态时展示可关闭顶部提示条且不干扰本地草稿；
+  - 澄清提交遇 HTTP `409` 冲突时并排展示「最新结论」与「你的草稿」，支持一键「追加到草稿 / 覆盖草稿」并自动更新最新基准版本。
+- 统一 Web、MCP 与导出筛选搜索口径（新增 `src/query-filter.ts`）：支持空格分隔多关键词 AND 检索并覆盖条目字段、澄清正文、未撤回评论与作者名；工作台左侧筛选区重构为单行搜索槽（带 `/` 快捷键徽标）+ 筛选弹层按钮（收纳严重度 / 落地状态 / 负责人并显示激活角标）+ 排序图标按钮（支持默认 / 严重度优先 / 最近活动 / 评论最多 / 文档原序），激活条件在下方以可一键移除的标签芯片展示；同步新增多分组快速筛选框、「批量落地」多选提交（`POST /items/batch-resolve`，逐条乐观并发校验并分项回执）、按当前筛选条件导出（`/export.md?...`）以及全局「最近动态」时间线页（`/activity`，支持按类型、角色与成员筛选）；工作台搜索、筛选、状态 Tab、分组栏与分页全链路接入 Ajax 局部无闪更新，搜索框支持 250ms 防抖实时筛选（兼容中文输入法合成期不打断）且保持控件焦点稳定。
+- 升级表单编辑器与交互体验：新增服务端只读预览接口 `POST /items/:id/preview`（零客户端 Markdown 依赖、严格维持 CSP `script-src 'self'`）与「编辑 / 预览」切换标签及引用越界/断链提醒、「插入引用」快捷按钮；草稿同步留存回复目标并在左栏队列显示「草稿」徽标、补齐 `beforeunload` 离开提醒与非 Ajax 失败保留草稿；「提交并继续」在队列末尾自动回绕至队列开头；回执改按随机短 token 键入有界 Map（消除同账号多标签互盖并自动清理地址栏 `?receipt=`）；评论撤回改用站内 `<ui-dialog>` 确认框；补充 `R` 直达评论框、`J`/`K` 到边界自动翻页、Ajax 切换焦点管理与 `aria-live` 播报、窄屏顶栏收纳菜单与列表滚动位置恢复；图片查看器默认衬底跟随深浅主题并记忆切换，修复触屏双指缩放抬起一指后无缝续接单指平移。
+- 全面升级多版本修订集（`revisions`）与文档阅读/Diff 视图：
+  - `spec-clarify.config.json` 的 `revisions[]` 新增可选 `baseDir`（支持平行目录结构如 `docs/v0` 与 `docs/v1`）与 `removed`（声明移除/废止的基线文档，在 `/docs`、`/docs/view` 与 MCP 中完整支持）；
+  - 支持修订文档相对路径本地资源回退至基线对应目录解析，以及审核/正文中稀疏继承修订路径（如 `v2/未改动.md:10`）自动解析到有效版本；
+  - `/docs` 新增关键词搜索与按修订版筛选变更文档；`/docs/view` 支持任意跨版本对比（`?base=<baseline|revId>`）、变更块上下跳转、一键展开/折叠全部与点击 Diff 行号直达对应正文行，并在源文档渲染正文旁内联标注关联审核条目徽标。
+- 新增基于 SQLite `PRAGMA user_version` 的版本化事务迁移框架（`src/store/migrations.ts`，当前 schema `v6`）：旧版 `v0.6.1`（`user_version = 0`）数据库启动时自动无损升级，并拒绝以旧版代码打开更新 schema 版本的数据库；新增只追加表 `entry_item_snapshots`、`entry_anchors`、`discussion_acks` 与 `item_assignments`（均带 `UPDATE`/`DELETE` 拦截触发器）及 `api_tokens` 令牌表。
+- 「需复核（`stale`）」条目支持行内快照 Diff 对照与一键复核：提交澄清时自动保存条目文本快照，当条目变为「需复核」时详情页直接展示「条目内容变更对照（上次澄清时 vs 当前版本）」统一 Diff，并为产品/管理员提供「核对无实质变更 · 维持原结论」按钮（经乐观并发校验只追加新确认记录；无历史快照的旧记录优雅降级）。
+- 升级「待回复（`awaitingReply`）」语义与行内讨论防漂移能力：
+  - 仅非澄清角色（如 `engineer`）的评论触发「待回复」，产品与管理员的补充评论不再误触发；新增「标记已答复（结论不变）」（`POST /items/:id/discussion-acks`，只追加留痕并同步写入导出 Markdown 与 MCP `get_item`）；
+  - 行内评论持久化行文本与上下文锚点，源文档行号偏移时自动重定位并展示 `原 :旧 → 现 :新` 标记，原文改写/删除无法匹配时退回底部时间线并展示「原锚定行已变动」提示；
+  - 行内讨论中的「回复」就地打开当前行内评论框（保持同锚点与 `replyTo` 引用条），并补齐行内草稿恢复提示条与切换未提交内容确认。
+- `spec-clarify check` 新增确定性静态质检引擎（同步导出纯逻辑库 API `checkWorkspace`），支持 `--strict`（有警告即返回非零退出码）与 `--json`（机器可读诊断），自动检测行号越界、孤立裸 `:行号`、无效 `- 文档：`、断链文档、反引号包裹行号、未知严重度、无效 `- 相关：`、重复内建元数据、空行断裂元数据、疑似误写条目标题、超 40 行截断窗口与未声明本地附件。
+- 新增 `spec-clarify backup <目标文件> [--json]`（基于 SQLite `VACUUM INTO` 的 WAL 安全在线热备，零外部 `sqlite3` CLI 依赖）。
+- 全面增强 CLI 自动化能力：`check`、`init`、`backup`、`ack`/`reopen`、`skill`、`user` 全线支持 `--json` 输出；`init` 补齐 `--gitignore`/`--no-gitignore`、`--database`、`--assets`、`--severities`、`--admin-username`/`--admin-name`、`--password-stdin`、失败原子回滚、交互向导 `Ctrl+B` 返回上一步与重名预检；`user` 新增 `rename`、`import <json|csv>` 与 `--password-stdin`；`ack`/`reopen` 支持 `ITEM:ID` 与 `--input <json|->` 批量并发保护；`export` 支持按 `--status`/`--group`/`--applied`/`--severity`/`--q` 筛选导出；`mcp --print-config` 新增 `--http`、`--token` 与 `--format <standard|vscode|codex|antigravity>`。
+- `serve` 新增 `--origin`（`SPEC_CLARIFY_ORIGIN`）与 `--trust-proxy`（`SPEC_CLARIFY_TRUST_PROXY=1`），支持 HTTPS 反向代理场景下的 CSRF Origin 校验与按客户端 IP 限流；新增免登录 `GET /healthz` 健康检查端点与 5 秒优雅停机超时兜底。
+- `/docs/asset` 升级为流式传输并支持 HTTP `Range`（`206 Partial Content` / `416 Range Not Satisfiable`），支持大文件低内存读取与音视频进度拖动。
+
+### Changed
+
+- 支持在文档阅读页（含默认 `trustDocumentHtml: false`）、审核/澄清/评论正文及「原文对照」中安全渲染白名单内联 HTML 排版标记（如语雀/飞书导出的 `<font style="color:...">`、`<span style="...">`、`<u>`、`<br>`、`<sub>`、`<sup>`、`<mark>` 等，零新增依赖）：自动剥离提取 `#` 文档标题与 TOC 中的内联 HTML 标记，忽略默认纯黑字色与纯白底色并借助 `light-dark()` 兼容深色主题，同时继续严格转义其余原始 HTML、危险属性与代码块内容。
+- 加固认证与安全边界：登录限流升级为有界滑动窗口（IP + 用户名双维防单用户名锁定 DoS，返回 `429` 与 `Retry-After` 及实际剩余分钟数）；修改密码与 `/mcp` 鉴权均增加失败限流，`/mcp` 增加 1 MiB 请求体上限与 `OPTIONS` 处理；显式 `assets` 通配符自动排除隐藏文件（`.git`、`.env` 等）与 `node_modules`；为高危 Web 操作按钮补齐 `data-agent-confirm` 以激活 WebMCP 确认守卫。
+- 优化工作区与渲染性能：基于纳秒级文件与目录 `stat` 签名缓存工作区并合并并发请求、修订 `diffStats` 惰性计算、Myers Diff 空间优化与大改退化保护、资产正则与关联条目索引缓存。
+- 导出 Markdown 汇总表新增「已落地」列与多分组「合计」行，单条记录将澄清/评论与落地回执按时间线交错排序，「已从审核文档移除的条目」补齐落地回执历史；只读命令（`export`、`user list`、只读 `mcp`）在无数据库文件时不再静默创建空 `.db` 文件，`export -o` 自动创建父目录。
+
+### Fixed
+
+- 修复 Ajax 表单提交遇 403/500/503 错误时误跳 GET POST 路径导致假 404 的问题，增加导航与提交互斥中止及断网就地提示。
+- 修复行内评论提交后锚点错位（现定位至 `#inline-entry-<id>`）、首条澄清提交重定向（现定位至 `#current-clarification`）、跨 50 条分页上下条跳转左栏脱节、草稿按用户 ID 隔离且登出清空、409 冲突完整渲染不截断 Markdown 语法、打印样式漏隐藏操作按钮、TOC 底部短章节不高亮、移动端抽屉图片画廊范围与非法 URL Hash 抛 `URIError` 等问题。
+- 修复修订版文档页关联审核条目将基线行号错拼至修订 URL 的问题；修复 `linkRefs` 句尾分号漏重置上下文、未闭合代码块围栏、`prd-review` 围栏与模块失配串模块、表格反引号内 `|` 列错位、非图片 `![]()` 破图以及 MCP `removedItemIds` 漏报全撤回移除条目的问题。
+
 ## [0.6.1] - 2026-12-04
 
 ### Added

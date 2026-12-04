@@ -41,9 +41,16 @@ test("Help views render global groups and per-command details cleanly without AN
   assert.match(globalOut, /spec-clarify v0\.4\.0/);
   assert.match(globalOut, /项目与站点/);
   assert.match(globalOut, /落地回执/);
-  assert.match(globalOut, /账号管理/);
+  assert.match(globalOut, /账号与令牌/);
   assert.match(globalOut, /AI 与工具集成/);
   assert.equal(globalOut, stripAnsi(globalOut));
+
+  const tokenOut = renderToPlainOrAnsi(
+    <CommandHelpView version="0.4.0" spec={COMMAND_HELP.token!} />,
+    { columns: 88, color: false },
+  );
+  assert.match(tokenOut, /--scopes/);
+  assert.match(tokenOut, /--expires-days/);
 
   const serveOut = renderToPlainOrAnsi(
     <CommandHelpView version="0.4.0" spec={COMMAND_HELP.serve!} />,

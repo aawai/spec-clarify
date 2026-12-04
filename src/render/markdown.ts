@@ -4,6 +4,7 @@ import type StateCore from "markdown-it/lib/rules_core/state_core.mjs";
 import type Token from "markdown-it/lib/token.mjs";
 import { assetHref, parseLocalAssetRef, type AssetKind } from "../assets.js";
 import type { DocRef } from "./excerpt.js";
+import { applySafeInlineHtml } from "./inline-html.js";
 
 export interface AssetTarget {
   path: string;
@@ -64,6 +65,12 @@ export interface DocReviewItemMeta {
   applied?: boolean;
 }
 
+export interface SourceLineRefMarker {
+  id: string;
+  title: string;
+  status: "open" | "clarified" | "stale";
+}
+
 export interface DocumentEnv extends AssetEnv {
   highlight?: Highlight;
   headings?: DocHeading[];
@@ -73,6 +80,8 @@ export interface DocumentEnv extends AssetEnv {
   defaultDocumentForLine?: (line: number) => string | undefined;
   compactDocumentForLine?: (line: number) => string | undefined;
   refs?: DocRef[];
+  /** Inline review-item badges shown next to source document blocks overlapping referenced lines. */
+  sourceLineRefs?: Map<number, SourceLineRefMarker[]>;
   reviewItems?: readonly DocReviewItemMeta[];
   knownItemIds?: ReadonlySet<string>;
 }
@@ -84,7 +93,7 @@ export interface DocumentEnv extends AssetEnv {
  * The look-behind keeps clock times (`18:04:38`), URLs and e-mail addresses from matching.
  */
 const REF =
-  /(?<![A-Za-z0-9_:/.@-])(?:(\p{L}{1,4}@)?(?:(@\/)?((?:[\p{L}\p{N}_.-]+\/)*[\p{L}\p{N}_.-]+\.md))?:(\d+(?:[–-]\d+)?(?:、\d+(?:[–-]\d+)?)*)|(@\/)?((?:[\p{L}\p{N}_.-]+\/)*[\p{L}\p{N}_.-]+\.md)(?![A-Za-z0-9_./-]|:\d))/gu;
+  /(?<![A-Za-z0-9_:/.@-])(?:(\p{L}{1,4}@)?(?:(@\/)?((?:[\p{L}\p{N}_.-]+\/)*[\p{L}\p{N}_.-]+\.md))?:(\d+(?:[–-]\d+)?(?:(?:、|,\s*)\d+(?:[–-]\d+)?)*)|(@\/)?((?:[\p{L}\p{N}_.-]+\/)*[\p{L}\p{N}_.-]+\.md)(?![A-Za-z0-9_./-]|:\d))/gu;
 
 export function docHref(path: string, start?: number, end = start, rev?: string): string {
   const params = new URLSearchParams({ path });
@@ -202,13 +211,17 @@ function linkRefs(state: StateCore) {
         if (file) currentFile = file;
         const target = currentFile ? resolvedEnv.resolve(currentFile) : undefined;
         const prefix = `${label}${file ?? ""}:`;
-        (list ?? "").split("、").forEach((range, position) => {
-          if (position > 0) pushText(state, children, "、");
+        const listParts = (list ?? "").split(/(、|,\s*)/);
+        for (let idx = 0; idx < listParts.length; idx += 2) {
+          const range = listParts[idx] ?? "";
+          const sep = idx > 0 ? (listParts[idx - 1] ?? "、") : "";
+          const position = idx / 2;
+          if (position > 0) pushText(state, children, sep);
           const text = position === 0 ? `${prefix}${range}` : range;
           const [start = 0, end = start] = range.split(/[–-]/).map(Number);
           if (!target || start < 1 || end < start || end > target.lineCount) {
             pushText(state, children, position === 0 && !lead ? `${atSlash}${text}` : text);
-            return;
+            continue;
           }
           const open = new state.Token("link_open", "a", 1);
           resolvedEnv.refs?.push({ path: target.path, start, end });
@@ -238,9 +251,11 @@ function linkRefs(state: StateCore) {
           }
           pushText(state, children, display);
           children.push(new state.Token("link_close", "a", -1));
-        });
+        }
       }
-      pushText(state, children, child.content.slice(cursor));
+      const trailing = child.content.slice(cursor);
+      if (/[；;]/.test(trailing)) currentFile = blockDefaultDoc;
+      pushText(state, children, trailing);
     }
     block.children = children;
   }
@@ -267,9 +282,26 @@ function resolveAssetRef(
   return undefined;
 }
 
+/**
+ * Weakly caches compiled asset-text regexes per `assets` array identity and document context so
+ * rendering dozens of fields/entries against the same workspace does not recompile the regex.
+ */
+const assetRegexCache = new WeakMap<readonly AssetTarget[], Map<string, RegExp | undefined>>();
+
 function buildAssetTextRegex(env: AssetEnv): RegExp | undefined {
   const assets = env.assets;
   if (!assets || assets.length === 0) return undefined;
+  const cacheKey = `${env.currentDocument ?? ""}\0${env.fallbackDocument ?? ""}`;
+  let byContext = assetRegexCache.get(assets);
+  if (!byContext) {
+    byContext = new Map();
+    assetRegexCache.set(assets, byContext);
+  }
+  if (byContext.has(cacheKey)) {
+    const cached = byContext.get(cacheKey);
+    if (cached) cached.lastIndex = 0;
+    return cached;
+  }
   const aliases = new Set<string>();
   const docContexts = new Set(
     [env.currentDocument, env.fallbackDocument].filter((doc): doc is string => Boolean(doc)),
@@ -288,11 +320,15 @@ function buildAssetTextRegex(env: AssetEnv): RegExp | undefined {
     if (count === 1) aliases.add(name);
   }
   const sorted = [...aliases].filter(Boolean).sort((a, b) => b.length - a.length);
-  if (sorted.length === 0) return undefined;
-  return new RegExp(
-    `(?<![A-Za-z0-9_/:.@-])(?:@\\/|\\.\\/)?(?:${sorted.map(escapeRegExp).join("|")})(?:#[A-Za-z0-9._=&%-]+)?(?![A-Za-z0-9_./-])`,
-    "g",
-  );
+  const regex =
+    sorted.length === 0
+      ? undefined
+      : new RegExp(
+          `(?<![A-Za-z0-9_/:.@-])(?:@\\/|\\.\\/)?(?:${sorted.map(escapeRegExp).join("|")})(?:#[\\p{L}\\p{N}._=&%-]+)?(?![A-Za-z0-9_./-])`,
+          "gu",
+        );
+  byContext.set(cacheKey, regex);
+  return regex;
 }
 
 function pushAssetRefTokens(
@@ -410,6 +446,13 @@ function linkAssets(state: StateCore) {
             continue;
           }
         }
+        if (resolved && resolved.asset.kind !== "image" && linkDepth === 0) {
+          const label = child.content.trim() || posix.basename(resolved.asset.path);
+          const labelToken = new state.Token("text", "", 0);
+          labelToken.content = label;
+          pushAssetRefTokens(state, children, resolved.asset, resolved.fragment, [labelToken]);
+          continue;
+        }
         children.push(child);
         continue;
       }
@@ -469,9 +512,10 @@ function wrapTables(md: MarkdownIt) {
   md.renderer.rules.table_close = () => "</table></div></div>\n";
 }
 
-/** Review text: no raw HTML; line, document and asset references become links/previews. */
+/** Review text: no raw HTML (only safe whitelisted inline formatting); refs become links/previews. */
 export function createReviewRenderer(options?: { breaks?: boolean }) {
   const md = new MarkdownIt({ html: false, linkify: false, breaks: options?.breaks ?? false });
+  md.core.ruler.push("safe_inline_html", applySafeInlineHtml);
   md.core.ruler.push("doc_refs", linkRefs);
   md.core.ruler.push("asset_refs", linkAssets);
   wrapTables(md);
@@ -718,16 +762,56 @@ function linkReviewItems(state: StateCore) {
   }
 }
 
+function annotateSourceLineMarkers(state: StateCore) {
+  const env: DocumentEnv | undefined = state.env;
+  const lineRefs = env?.sourceLineRefs;
+  if (!lineRefs || lineRefs.size === 0) return;
+
+  for (let i = 0; i < state.tokens.length; i++) {
+    const token = state.tokens[i];
+    if (!token || token.type !== "inline" || !token.children || !token.map) continue;
+    const [from, to] = token.map;
+    const matched = new Map<string, SourceLineRefMarker>();
+    for (let line = from + 1; line <= to; line++) {
+      for (const marker of lineRefs.get(line) ?? []) {
+        if (!matched.has(marker.id)) matched.set(marker.id, marker);
+      }
+    }
+    if (matched.size === 0) continue;
+
+    const wrapOpen = new state.Token("source_markers_open", "span", 1);
+    wrapOpen.attrSet("class", "doc-line-markers");
+    const markerTokens: Token[] = [wrapOpen];
+    for (const marker of matched.values()) {
+      const linkOpen = new state.Token("link_open", "a", 1);
+      linkOpen.attrSet("href", `/items/${encodeURIComponent(marker.id)}#sources`);
+      linkOpen.attrSet("class", `tag tag--id doc-line-marker doc-line-marker--${marker.status}`);
+      linkOpen.attrSet(
+        "title",
+        `关联审核条目 ${marker.id}：${marker.title}（点击查看或添加行内评论）`,
+      );
+      markerTokens.push(linkOpen);
+      pushText(state, markerTokens, marker.id);
+      markerTokens.push(new state.Token("link_close", "a", -1));
+    }
+    markerTokens.push(new state.Token("source_markers_close", "span", -1));
+    token.children.push(...markerTokens);
+  }
+}
+
 /**
- * Source documents with line annotations. Raw HTML is rendered only for trusted documents; HTML
- * blocks are wrapped so they can carry line attributes too.
+ * Source documents with line annotations. Raw HTML is rendered only for trusted documents; untrusted
+ * documents still render strictly whitelisted inline formatting tags safely. HTML blocks are wrapped
+ * so they can carry line attributes too.
  */
 export function createDocumentRenderer(options: { trustHtml: boolean; linkRefs?: boolean }) {
   const md = new MarkdownIt({ html: options.trustHtml, linkify: false });
+  if (!options.trustHtml) md.core.ruler.push("safe_inline_html", applySafeInlineHtml);
   if (options.linkRefs) md.core.ruler.push("doc_refs", linkRefs);
   md.core.ruler.push("asset_refs", linkAssets);
   md.core.ruler.push("line_annotations", annotateLines);
   if (options.linkRefs) md.core.ruler.push("review_item_links", linkReviewItems);
+  else md.core.ruler.push("source_line_markers", annotateSourceLineMarkers);
   md.renderer.rules.html_block = (tokens, index, _options, _env, self) => {
     const token = tokens[index];
     if (!token) return "";

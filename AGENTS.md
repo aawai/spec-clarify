@@ -24,7 +24,7 @@
 
 - spec-clarify 是自托管的审核意见澄清站点：把一个项目的一份或多份 Markdown 审核文档拆成条目，产品方逐条澄清，工程方评论追问，记录只追加、可导出为 Markdown。界面为中文。
 - 运行形态：单个 Node.js 进程加一个 SQLite 文件，一个配置文件 / 数据库对应一个项目；页面服务端渲染，并加载本地打包的自托管 `@ui-sdk/web` 客户端模块做渐进增强（零外部 CDN 依赖）。
-- 分发方式：Apache-2.0 公开仓库，使用方以 git 依赖安装并固定到发布 tag 或具体提交（安装时由 `prepare` 构建 `dist/`）；未发布到 npm，版本以 GitHub Release（tag `v<package.json 版本>`）发布，当前为 `v0.6.1`。
+- 分发方式：Apache-2.0 公开仓库，使用方以 git 依赖安装并固定到发布 tag 或具体提交（安装时由 `prepare` 构建 `dist/`）；未发布到 npm，版本以 GitHub Release（tag `v<package.json 版本>`）发布，当前为 `v0.7.0`。
 - 技术栈：TypeScript、Hono（`@hono/node-server`）、Zod、markdown-it、`@libsql/client`（SQLite）、`@ui-sdk/core` + `@ui-sdk/web`（Web Components 与 `web.css`）、`@modelcontextprotocol/sdk`、Ink + React（仅用于终端 CLI 界面，不进入 Web 前端与库入口）；Oxc 工具链使用 Oxlint、Oxfmt 和基于 Rolldown 的 tsdown，类型检查用 TypeScript `tsc`。
 - 使用 `ui-sdk` 前先遵循已安装的 `ui-sdk` skill 并查阅 `node_modules/@ui-sdk/web/docs/llms.txt`（及对应组件文档）。
 
@@ -32,22 +32,22 @@
 
 - `README.md` 是面向使用者的契约：配置字段、审核文档格式、`prd-review` 适配器、角色权限、澄清规则、导出与部署、命令行用法。行为变化必须同步它。
 - `skills/spec-clarify/`（`SKILL.md` 及 `references/mcp.md`、`format.md`、`audit.md`、`verify.md`、`query.md`、`apply.md`）是交给其他项目 AI 助手的澄清工作流与审核文档编写约定，与默认 `markdown` 适配器、行号引用解析、MCP 工具和配置 schema 必须一致；修改这些行为时同步更新它。
-- `src/index.ts` 导出的轻量库 API（`loadProjectConfig`、`loadWorkspace`、`buildConfigJsonSchema`、`buildReview`、`itemState`、`renderExport`、`SourceError` 及 `Review*` 类型）、`src/server.ts`（`spec-clarify/server` 子路径导出：`createApp`、`openDatabase`、`EntryStore`、`UserStore` 等）与 `dist/config.schema.json`（`spec-clarify/config.schema.json`）被下游项目用于校验、导出或集成，属于公开 contract。
-- 已部署项目的数据库文件、配置文件和审核文档都在使用方手里。当前不提供 schema 迁移（表在启动时以 `CREATE TABLE IF NOT EXISTS` 创建）；改动既有表结构、条目编号规则或 digest 语义会影响已有数据，先说明影响范围再决定，不静默改变。
+- `src/index.ts` 导出的轻量库 API（`loadProjectConfig`、`loadWorkspace`、`checkWorkspace`、`buildConfigJsonSchema`、`buildReview`、`formatItemSnapshot`、`itemState`、`renderExport`、`SourceError` 及 `Review*` 类型）、`src/server.ts`（`spec-clarify/server` 子路径导出：`createApp`、`openDatabase`、`openDatabaseIfExists`、`backupDatabase`、`runMigrations`、`EntryStore`、`UserStore`、`TokenStore` 等）与 `dist/config.schema.json`（`spec-clarify/config.schema.json`）被下游项目用于校验、导出或集成，属于公开 contract。
+- 已部署项目的数据库文件、配置文件和审核文档都在使用方手里。数据库通过 `src/store/migrations.ts` 基于 `PRAGMA user_version` 执行单向事务迁移（当前 `v6`，可无损升级旧版 `user_version = 0` 数据库并拒绝旧版代码打开更高版本数据库）；改动既有表结构必须新增迁移版本并保持向后兼容，改动条目编号规则或 digest 语义会影响已有数据，先说明影响范围再决定，不静默改变。
 
 ## Invariants
 
 - 澄清记录只按条目编号（`item_id`）保存：编号由作者在审核文档中显式书写，在一个项目的所有审核文档中唯一，不得按行序或位置生成；重复编号必须让整个项目加载失败并指出两处位置。
-- `entries`、`resolutions`、`entry_retractions` 与 `entry_replies` 只追加：数据库触发器拒绝 `UPDATE` / `DELETE`；澄清更正通过再提交一条记录实现，评论撤回通过追加 `entry_retractions` 实现（澄清不可撤回；评论后无新记录时作者与 `admin` 可撤回，之后有新记录时仅 `admin` 可强制撤回且不影响后续澄清）。删除条目不删除其记录，导出文件在“已从审核文档移除的条目”中保留历史。
+- `entries`、`resolutions`、`entry_retractions`、`entry_replies`、`entry_item_snapshots`、`entry_anchors`、`discussion_acks` 与 `item_assignments` 只追加：数据库触发器拒绝 `UPDATE` / `DELETE`；澄清更正通过再提交一条记录实现，评论撤回通过追加 `entry_retractions` 实现（澄清不可撤回；评论后无新记录时作者与 `admin` 可撤回，之后有新记录时仅 `admin` 可强制撤回且不影响后续澄清），「待回复」仅由非澄清角色评论触发并可通过追加新澄清或 `discussion_acks` 消除。删除条目不删除其记录，导出文件在“已从审核文档移除的条目”中保留历史。
 - 条目 digest 只随内容变化（标题、严重度、字段、正文、`文档` 元数据），空白、换行与表格对齐不影响；`相关` 不计入。澄清所基于的 digest 与当前不同即为“需复核”。
 - 提交澄清必须携带页面上的 digest 与最近一次澄清的 ID（`base`）：任一不符返回 409 并保留草稿，不覆盖他人结论；评论不做此检查。
 - 任意源文档或审核文档无法读取或解析时抛出 `SourceError`，所有页面、提交与导出返回 503，不展示旧数据、不写入。
-- 权限在服务端强制：只有 `product`、`admin` 能提交澄清；未登录请求只能访问登录页与静态样式（仅当配置 `--mcp-token` / `SPEC_CLARIFY_MCP_TOKEN` 时开放 Bearer 鉴权的 `/mcp` 端点，默认只读，仅在显式配置 `--mcp-write` / `SPEC_CLARIFY_MCP_WRITE=1` 时开放 `resolve_items`）。会话令牌只存 SHA-256 摘要，密码使用 scrypt；停用账号或改密会结束相应会话。
+- 权限在服务端强制：只有 `product`、`admin` 能提交澄清，`viewer` 严格只读（不可评论、撤回、落地或认领），`/admin/*` 仅 `admin` 可访问；未登录请求只能访问 `/healthz`、登录页与静态资源，`/mcp` 经 Bearer 鉴权开放（优先校验绑定账号的 PAT `sc_pat_...` 并与账号角色取交集，旧版静态 `--mcp-token` 收敛为只读兼容模式）。会话令牌与 PAT 均只存 SHA-256 摘要，密码使用 scrypt；停用账号或改密会结束相应会话，停用账号即时阻断其 PAT 访问。
 - 页面严格限制脚本来源（CSP `script-src 'self'`、`form-action 'self'`，禁止内联脚本、`eval` 与外链脚本，仅加载内容哈希化的本地 `/assets/ui.<hash>.js`），表单经 CSRF Origin 校验；源文档原始 HTML 仅在 `trustDocumentHtml` 时渲染，审核文本永远不渲染原始 HTML。
 
 ## 架构与数据流
 
-- `src/cli.ts` 与 `src/cli/`：命令行入口（`init`、`serve`、`check`、`export`、`ack`、`reopen`、`mcp`、`skill`、`user`、`help` 及 `-v`/`--version`），其中机器可读与协议路径（`--version`、`skill path`、`mcp`、`export` 标准输出）直接快速执行，其余交互与展示视图按需加载 Ink（`src/cli/run.tsx`、`src/cli/views/`、`src/cli/ui/`）。
+- `src/cli.ts` 与 `src/cli/`：命令行入口（`init`、`serve`、`check`、`export`、`backup`、`ack`、`reopen`、`mcp`、`skill`、`user`、`token`、`help` 及 `-v`/`--version`），其中机器可读与协议路径（`--version`、`skill path`、`mcp`、`export` 标准输出）直接快速执行，其余交互与展示视图按需加载 Ink（`src/cli/run.tsx`、`src/cli/views/`、`src/cli/ui/`）。
 - `src/init.ts`：`spec-clarify init` 的纯领域逻辑（配置/审核文档/路径校验、`.gitignore` 探测与原子落盘执行）以及共享的 MCP 配置片段构造。
 - `src/version.ts`：统一解析当前 `spec-clarify` 包版本号（兼容源码与 `dist/`），供 CLI 与 MCP 共享。
 - `src/project.ts`：用 Zod 校验 `spec-clarify.config.json`（路径相对配置文件）；`loadWorkspace` 每次调用都重新读取 `documents` glob、`assets` 资源白名单（并对已加载文档中标准 Markdown 显式引用的安全本地图片/附件提供运行时自动兜底）、`revisions` 稀疏修订目录与全部 `reviews`，按配置的适配器解析，多份审核文档时把分组归到各自文档标题下，再交给 `buildReview` 合并；提供按精确路径或基线唯一文件名解析文档的 `resolve` 与解析本地资源的 `resolveAsset`。
@@ -56,11 +56,11 @@
 - `src/review/adapters/`：`markdown.ts`（默认格式）、`prd-review.ts`（中文 PRD 审核报告版式），在 `index.ts` 中以 Zod 选项 schema 注册；适配器只产出 `ParsedReview`，不做跨文档逻辑。
 - `src/render/markdown.ts`：审核与澄清/评论文本渲染，以及 `文件:行号`、无行号路径和 `@/` 前缀引用链接（可收集已链接的引用）；源文档带行号标注与高亮的渲染；标准 Markdown 本地资源图片/链接改写，以及文档与审核意见中反引号/纯文本资源路径的自动识别与图片预览。`src/render/excerpt.ts`：按引用截取源文档行及上下文，供条目页“原文对照”。`src/render/diff.ts`：纯服务端渲染的 Unified Diff（双栏行号、行内修改高亮与 `<details>` 折叠）以及纯文本 `formatUnifiedDiff`。
 - `src/clarification.ts`：由最近一次澄清、评论与落地回执推导条目状态（未澄清 / 已澄清 / 需复核）、“待回复”与“已落地”。
-- `src/store/`：`database.ts` 建库与 PRAGMA（WAL、外键、锁等待）；`users.ts` 账号与会话；`entries.ts` 记录、评论撤回、单层回复关联、落地回执、并发检查与活动汇总。
-- `src/web/`：`app.ts` 路由、登录守卫、表单处理与错误页；`view.ts` 布局与共享组件；`style.ts` 构建期打包的 `dist/ui-sdk.css`（开发态回退读取 `@ui-sdk/core/web.css`）、站点设计系统 CSS 与 `dist/web-client.js` 加载（按内容哈希提供、长期缓存）；`client.ts` 浏览器端 `@ui-sdk/web` 组件注册、快捷键、渐进增强与 WebMCP Agent 桥接（`@ui-sdk/core` 与 `@ui-sdk/web` 均为 `devDependencies`，构建时打包进 `dist/`）。
+- `src/store/`：`database.ts` 建库、PRAGMA（WAL、外键、锁等待）与在线备份；`migrations.ts` 基于 `PRAGMA user_version` 的事务迁移；`users.ts` 账号与设备会话；`tokens.ts` 个人访问令牌（PAT）与角色权限交集校验；`entries.ts` 记录、条目快照、结构化行内锚点、讨论已答复回执、评论撤回、单层回复关联、落地回执（含单事务原子批量回执）、负责人认领指派、并发检查、轻量版本快照与活动汇总。
+- `src/web/`：`app.ts` 装配入口与全局中间件；`context.ts` 共享服务、表单校验与筛选/排序纯函数（委托 `src/query-filter.ts` 与 MCP、导出共享搜索与排序口径）；`security.ts` 限流与反代 CSRF 校验；`routes/`（`auth.ts`、`admin.ts`、`triage.ts`、`activity.ts`、`docs.ts`）路由处理；`views/`（`excerpts.ts`）与 `view.ts` 共享组件；`style.ts` 与 `styles/`（`base.css`、`triage.css`、`docs.css`、`responsive.css`、`print.css`，构建期合并为 `dist/site.css` 并附带 `dist/ui-sdk.css`）；`client.ts` 与 `client/`（`theme.ts`、`drafts.ts`、`toc.ts`、`dev-reload.ts`、`live-poll.ts`）及 `image-viewer.ts` 浏览器端渐进增强与 WebMCP Agent 桥接。
 - `src/mcp/`：`query.ts` 查询与可选回执写入层（条目筛选、落地状态、原文对照、修订继承与文本 Diff）；`server.ts` 注册 MCP 工具并提供 `stdio` 与无状态 Streamable HTTP（`/mcp`）接入。
 - `src/export.ts`：导出 Markdown；`src/auth.ts`：密码哈希、会话令牌。
-- 每个请求都重新加载工作区（文档改动刷新即生效，不缓存）；登录失败计数保存在 `createApp` 实例内存中，重启清零。
+- 工作区按文件与目录纳秒 `stat` 签名做实例级缓存（`WorkspaceCache`，改动刷新即生效，不阻塞实时性）；限流状态保存在 `createApp` 实例内存中，重启清零。
 
 ## 目录与关键文件
 
@@ -73,8 +73,8 @@
 ## 开发命令
 
 - 环境：Node.js `>=24`，使用 npm；`npm install` 会通过 `prepare` 执行一次构建。
-- `npm run dev`：通过 `scripts/dev.mjs` 以热重载模式启动 `examples/basic`（监听 `0.0.0.0:3100`，自动监听服务端源码、客户端 `src/web/client.ts` 打包与配置文件并在重启后通过开发态 SSE 自动刷新浏览器）；首次需先用 `npx tsx src/cli.ts user add … -c examples/basic/spec-clarify.config.json` 建账号。
-- `npm run build`：tsdown 构建 `dist/cli.mjs`、`dist/index.mjs`、`dist/index.d.mts`、`dist/server.mjs`、`dist/server.d.mts`、`dist/ui-sdk.css`、`dist/config.schema.json` 与浏览器端 `dist/web-client.js`（`npm run build:client` 可单独构建客户端包）。
+- `npm run dev`：通过 `scripts/dev.mjs` 以热重载模式启动 `examples/basic`（监听 `0.0.0.0:3100`，自动监听服务端源码、客户端 `src/web/client.ts` 打包、样式与配置文件并在重启后通过开发态 SSE 自动刷新浏览器）；示例库零账号时自动初始化本地演示账号（`admin`/`admin1234`、`pm`/`pm123456`、`dev`/`dev123456`）。
+- `npm run build`：tsdown 构建 `dist/cli.mjs`、`dist/index.mjs`、`dist/index.d.mts`、`dist/server.mjs`、`dist/server.d.mts`、`dist/ui-sdk.css`、`dist/site.css`、`dist/config.schema.json` 与浏览器端 `dist/web-client.js`（`npm run build:client` 可单独构建客户端包）。
 - `npm run verify:pack`：通过 `scripts/verify-pack.mjs` 打包 tarball 并在临时目录模拟第三方项目真实安装，验证零 `@ui-sdk/*` 运行时依赖、CLI 与 ESM 导入。
 - `npm run typecheck`：`tsc --noEmit`；`npm run lint`：Oxlint；`npm run format`、`npm run format:check`：Oxfmt（覆盖整个仓库，包括 Markdown 与 JSON）。
 - `npm test`：Node.js 测试运行器通过 tsx 执行 `src/**/*.test.ts` 与 `src/**/*.test.tsx`。

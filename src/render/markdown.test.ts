@@ -389,3 +389,29 @@ test("review document renderer links per-item refs, item headings, status chips 
     /href="\/docs\/view\?path=prd%2Faccount\.md&amp;line=10&amp;end=10#hl" class="ref" title="prd\/account\.md 第 10 行">account\.md:10<\/a>/,
   );
 });
+
+test("resets clause context on trailing semicolons, supports comma lists, and degrades non-image ![]() links", () => {
+  const docs = new Map([
+    ["specs/a.md", { path: "specs/a.md", lineCount: 20, title: "A文档" }],
+    ["specs/b.md", { path: "specs/b.md", lineCount: 20, title: "B文档" }],
+  ]);
+  const md = createReviewRenderer();
+  const refs: Array<{ path: string; start: number; end: number }> = [];
+  const html = md.render("见 specs/b.md:2, 5；**重点** :3 与 ![规格附件](specs/manual.pdf)", {
+    defaultDocument: "specs/a.md",
+    resolve: (name: string) => docs.get(name),
+    refs,
+    assets: [{ path: "specs/manual.pdf", kind: "document", mime: "application/pdf", inline: true }],
+    resolveAsset: (name: string) =>
+      name === "specs/manual.pdf"
+        ? { path: "specs/manual.pdf", kind: "document", mime: "application/pdf", inline: true }
+        : undefined,
+  });
+  assert.deepEqual(refs, [
+    { path: "specs/b.md", start: 2, end: 2 },
+    { path: "specs/b.md", start: 5, end: 5 },
+    { path: "specs/a.md", start: 3, end: 3 },
+  ]);
+  assert.doesNotMatch(html, /<img/);
+  assert.match(html, /href="\/docs\/asset\?path=specs%2Fmanual\.pdf"/);
+});

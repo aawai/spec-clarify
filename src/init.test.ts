@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { verifyPassword } from "./auth.js";
 import type { SkillInstallResult } from "./cli/skill.js";
 import {
+  buildMcpConfigJson,
   defaultInitAnswers,
   deriveDefaultAssets,
   executeInit,
@@ -159,6 +160,62 @@ test("executeInit appends cleanly to existing .gitignore and preserves existing 
     assert.equal(await readFile(join(dir, "docs/review.md"), "utf8"), existingReview);
     const gitignore = await readFile(join(dir, ".gitignore"), "utf8");
     assert.match(gitignore, /^node_modules\/\n\n# spec-clarify/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("executeInit rolls back created files on late failure and recognizes **/spec-clarify.db* in .gitignore", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-init-atomic-"));
+  try {
+    await writeFile(join(dir, ".gitignore"), "node_modules/\n");
+    const ctx = await prepareInitContext({
+      cwd: dir,
+      documents: ["docs/**/*.md, specs/**/*.md"],
+      updateGitignore: true,
+      withSkill: true,
+    });
+    assert.deepEqual(ctx.explicitDocuments, ["docs/**/*.md", "specs/**/*.md"]);
+
+    await assert.rejects(
+      executeInit(ctx, defaultInitAnswers(ctx), async () => {
+        throw new Error("simulated skill failure");
+      }),
+      /simulated skill failure/,
+    );
+    assert.equal(existsSync(join(dir, "spec-clarify.config.json")), false);
+    assert.equal(existsSync(join(dir, "docs/review.md")), false);
+    assert.equal(await readFile(join(dir, ".gitignore"), "utf8"), "node_modules/\n");
+
+    // Recognizes Skill-recommended **/spec-clarify.db* pattern
+    await writeFile(join(dir, ".gitignore"), "**/spec-clarify.db*\n");
+    const ctxCovered = await prepareInitContext({ cwd: dir, withSkill: false });
+    assert.equal(ctxCovered.alreadyIgnored, true);
+
+    // buildMcpConfigJson supports http and multiple IDE formats
+    const codexHttp = buildMcpConfigJson({
+      allowWrite: false,
+      absolute: false,
+      cliPath: "/app/cli.mjs",
+      httpUrl: "https://clarify.example.com/mcp",
+      format: "codex",
+    });
+    assert.match(codexHttp, /\[mcp_servers\.spec-clarify\]/);
+    assert.match(codexHttp, /bearer_token_env_var = "SPEC_CLARIFY_MCP_TOKEN"/);
+
+    const antigravityHttp = JSON.parse(
+      buildMcpConfigJson({
+        allowWrite: false,
+        absolute: false,
+        cliPath: "/app/cli.mjs",
+        httpUrl: "https://clarify.example.com/mcp",
+        format: "antigravity",
+      }),
+    );
+    assert.equal(
+      antigravityHttp.mcpServers["spec-clarify"].httpUrl,
+      "https://clarify.example.com/mcp",
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -104,7 +104,7 @@
 - `documents`：源文档 glob（自动排除 `revisions[].dir`；审核文档自动纳入）。限定在需求文档目录，勿用过宽的 `**/*.md`。
 - `assets`：本地资源（图片、PDF、Office 等）glob，自动排除配置文件、SQLite 数据库与已加载 `.md`。
   - **兜底边界**：未配置 `assets` 时，站点仅对已加载文档中**标准 Markdown 图片/链接（`![...](...)`、`[...](...)`）**引用的安全本地附件提供运行时自动兜底，并在 `check` 中发出警告提示补配；**反引号或纯文本资源路径（如 `` `specs/prototype.pdf#page=3` ``）不会触发兜底且 `check` 不告警**，必须配置对应 `assets` glob 才能变为可点击链接/预览图。
-- `revisions`：有序稀疏覆盖修订集（`id` 匹配 `^[A-Za-z0-9_-]+$` 且唯一，`label`、`dir` 须在项目内且不与 `reviews` 或其他修订目录重叠）；短文件名始终只匹配基线与审核文档。
+- `revisions`：有序稀疏覆盖修订集（`id` 匹配 `^[A-Za-z0-9_-]+$` 且唯一，`label`、`dir` 须在项目内且不与 `reviews` 或其他修订目录重叠；可选 `baseDir` 用于平行基线目录，可选 `removed` 声明在当前修订移除的基线文档）；短文件名始终只匹配基线与审核文档，未改动的稀疏修订路径会自动继承有效版本。
 - `trustDocumentHtml`（默认 `false`）：仅源文档可信且需渲染原始 HTML 时开启；审核文本永不渲染原始 HTML。
 - `allowExternalImages`（默认 `false`）：源文档需加载外链图片时开启。
 
@@ -128,7 +128,7 @@ npx --no-install -- spec-clarify check -c spec-clarify.config.json
 已配置 `spec-clarify` MCP 时，优先通过工具读取实时数据与版本差异：
 
 - **全量翻页规则**：`list_items` 默认 `includeBody=false`、`limit=100`（上限 `500`）。需要全量扫描（如查重编号、盘点既有条目、拉全待落地批次）时，若返回 `total > items.length`，必须将 `limit` 设为 `500` 并按 `offset` 循环翻页直至取全 `total` 条；同时检查 `removedItemIds`（历史已删编号）防止撞号。
-- **行内评论与回复**：`get_item` 自动排除已撤回评论；原文行内评论以 `> 定位：<路径>:<行号>` 开头，单层回复附带 `replyTo`（目标已撤回时带 `retracted: true`）。
+- **行内评论、回复与已答复确认**：`get_item` 自动排除已撤回评论；原文行内评论以 `> 定位：<路径>:<行号>` 开头，单层回复附带 `replyTo`（目标已撤回时带 `retracted: true`）；仅非澄清角色（如 `engineer`）的评论触发 `awaitingReply`，当产品/管理员标记「已答复（结论不变）」后 `awaitingReply` 清除并在 `get_item.discussionAcks` 中记录。
 - **落地回执契约**：
   - 待落地批次须传 `list_items(status="clarified", applied=false)`（同步检查 `awaitingReply` 是否有未答复追问）；
   - 可写 MCP 调用 `resolve_items` 单次上限 **100 条**（超限分批），且单条冲突（`no_clarification` / `stale_clarification` / `stale_item`）**不会返回 `isError: true`**，而是返回正常 JSON（`failed > 0`），**必须逐项检查 `results[].ok`**；

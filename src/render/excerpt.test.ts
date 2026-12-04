@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildExcerpts,
+  extractAnchorContext,
   formatAnchoredComment,
   parseAnchoredComment,
+  relocateAnchor,
   type Excerpt,
 } from "./excerpt.js";
 
@@ -116,4 +118,59 @@ test("formats and parses line-anchored comments while leaving plain comments una
   });
   assert.equal(parseAnchoredComment("普通评论，没有行号锚点"), undefined);
   assert.equal(parseAnchoredComment("> 定位：specs/login.md:0\n\n无效行号"), undefined);
+});
+
+test("extractAnchorContext and relocateAnchor detect exact, relocated, and drifted anchors", () => {
+  const original = [
+    "# 登录",
+    "背景说明",
+    "连续输错 5 次锁定。",
+    "锁定后提示联系管理员。",
+    "重复行",
+    "上下文 B",
+    "重复行",
+  ].join("\n");
+
+  const ctx = extractAnchorContext(original, 3);
+  assert.ok(ctx);
+  assert.equal(ctx.lineText, "连续输错 5 次锁定。");
+  assert.equal(ctx.contextBefore, "# 登录\n背景说明");
+  assert.equal(ctx.contextAfter, "锁定后提示联系管理员。\n重复行");
+
+  // 1. Exact match on unchanged document.
+  assert.deepEqual(relocateAnchor({ lineNumber: 3, ...ctx }, original), {
+    status: "exact",
+    line: 3,
+  });
+
+  // 2. Relocated when lines are inserted above.
+  const shifted = ["新增前言 1", "新增前言 2", original].join("\n");
+  assert.deepEqual(relocateAnchor({ lineNumber: 3, ...ctx }, shifted), {
+    status: "relocated",
+    line: 5,
+    originalLine: 3,
+  });
+
+  // 3. Disambiguates duplicate lines using surrounding context.
+  const dupCtx = extractAnchorContext(original, 7)!;
+  const shiftedDup = ["前言", original].join("\n");
+  assert.deepEqual(relocateAnchor({ lineNumber: 7, ...dupCtx }, shiftedDup), {
+    status: "relocated",
+    line: 8,
+    originalLine: 7,
+  });
+
+  // 4. Drifted when line is rewritten.
+  const rewritten = original.replace("连续输错 5 次锁定。", "连续输错 10 次触发验证码。");
+  assert.deepEqual(relocateAnchor({ lineNumber: 3, ...ctx }, rewritten), {
+    status: "drifted",
+    originalLine: 3,
+  });
+
+  // 5. Drifted when multiple duplicate lines remain and none match stored context.
+  const ambiguous = ["全新段落 A", "重复行", "全新段落 B", "全新段落 C", "重复行"].join("\n");
+  assert.deepEqual(relocateAnchor({ lineNumber: 7, ...dupCtx }, ambiguous), {
+    status: "drifted",
+    originalLine: 7,
+  });
 });
