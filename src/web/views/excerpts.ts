@@ -185,7 +185,7 @@ ${value}</textarea>
                     >`
                   : ""
               }
-              <div class="excerpt__lines">
+              <div class="excerpt__lines${canComment ? "" : " excerpt__lines--readonly"}">
                 ${window.lines.map((line) => {
                   const anchorKey = `${excerpt.path}:${line.number}`;
                   const lineComments = commentsByAnchor.get(anchorKey) ?? [];

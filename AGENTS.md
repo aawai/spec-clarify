@@ -10,7 +10,7 @@
 - **Reuse before adding.** 优先复用已有能力、标准库和成熟社区方案，避免重复实现。保留、改造或替换当前实现，均以满足项目契约与约束为依据；候选方案被否决不代表现状可接受。
 - **Design completely, deliver incrementally.** 先确定完整的正确设计，再将大改动拆成可独立验证和回滚的 micro-increments。Increment 是交付边界，不是削减必要 scope 的理由。
 - **Escalate only real conflicts.** 若 Specification、Invariants、Architecture、type model 或 contracts 无法同时满足，不要猜测；说明冲突、trade-off 和需要人类决定的最小问题。普通、可逆的工程决策自行判断。
-- 现有实现不是设计正确性的证据；视觉例外必须定义新的系统级语义与验证边界，不以“已经这样实现”新增 raw visual value。
+- 现有实现不是设计正确性的证据；所有 Web 界面、样式、组件、主题、响应式与打印变更必须遵循 `DESIGN.md` 的视觉语言与设计规则。视觉例外必须先在 `DESIGN.md` 与 `src/web/styles/base.css` 中定义新的系统级语义与验证边界，不以“已经这样实现”新增 raw visual value。
 
 ## 协作约定
 
@@ -24,13 +24,14 @@
 
 - spec-clarify 是自托管的审核意见澄清站点：把一个项目的一份或多份 Markdown 审核文档拆成条目，产品方逐条澄清，工程方评论追问，记录只追加、可导出为 Markdown。界面为中文。
 - 运行形态：单个 Node.js 进程加一个 SQLite 文件，一个配置文件 / 数据库对应一个项目；页面服务端渲染，并加载本地打包的自托管 `@ui-sdk/web` 客户端模块做渐进增强（零外部 CDN 依赖）。
-- 分发方式：Apache-2.0 公开仓库，使用方以 git 依赖安装并固定到发布 tag 或具体提交（安装时由 `prepare` 构建 `dist/`）；未发布到 npm，版本以 GitHub Release（tag `v<package.json 版本>`）发布，当前为 `v0.7.1`。
+- 分发方式：Apache-2.0 公开仓库，使用方以 git 依赖安装并固定到发布 tag 或具体提交（安装时由 `prepare` 构建 `dist/`）；未发布到 npm，版本以 GitHub Release（tag `v<package.json 版本>`）发布，当前为 `v0.7.2`。
 - 技术栈：TypeScript、Hono（`@hono/node-server`）、Zod、markdown-it、`@libsql/client`（SQLite）、`@ui-sdk/core` + `@ui-sdk/web`（Web Components 与 `web.css`）、`@modelcontextprotocol/sdk`、Ink + React（仅用于终端 CLI 界面，不进入 Web 前端与库入口）；Oxc 工具链使用 Oxlint、Oxfmt 和基于 Rolldown 的 tsdown，类型检查用 TypeScript `tsc`。
 - 使用 `ui-sdk` 前先遵循已安装的 `ui-sdk` skill 并查阅 `node_modules/@ui-sdk/web/docs/llms.txt`（及对应组件文档）。
 
 ## 契约来源
 
 - `README.md` 是面向使用者的契约：配置字段、审核文档格式、`prd-review` 适配器、角色权限、澄清规则、导出与部署、命令行用法。行为变化必须同步它。
+- `DESIGN.md` 是本项目的视觉语言与设计系统规范：色彩与双主题 Token、字阶与排版、布局骨架与响应式断点、组件与状态语义、动效、打印与 CLI 视觉边界。所有界面与样式改动必须严格遵循；引入或调整系统级视觉语义时必须同步更新 `DESIGN.md`。
 - `skills/spec-clarify/`（`SKILL.md` 及 `references/mcp.md`、`format.md`、`audit.md`、`verify.md`、`query.md`、`apply.md`）是交给其他项目 AI 助手的澄清工作流与审核文档编写约定，与默认 `markdown` 适配器、行号引用解析、MCP 工具和配置 schema 必须一致；修改这些行为时同步更新它。
 - `src/index.ts` 导出的轻量库 API（`loadProjectConfig`、`loadWorkspace`、`checkWorkspace`、`buildConfigJsonSchema`、`buildReview`、`formatItemSnapshot`、`itemState`、`renderExport`、`SourceError` 及 `Review*` 类型）、`src/server.ts`（`spec-clarify/server` 子路径导出：`createApp`、`openDatabase`、`openDatabaseIfExists`、`backupDatabase`、`runMigrations`、`EntryStore`、`UserStore`、`TokenStore` 等）与 `dist/config.schema.json`（`spec-clarify/config.schema.json`）被下游项目用于校验、导出或集成，属于公开 contract。
 - 已部署项目的数据库文件、配置文件和审核文档都在使用方手里。数据库通过 `src/store/migrations.ts` 基于 `PRAGMA user_version` 执行单向事务迁移（当前 `v6`，可无损升级旧版 `user_version = 0` 数据库并拒绝旧版代码打开更高版本数据库）；改动既有表结构必须新增迁移版本并保持向后兼容，改动条目编号规则或 digest 语义会影响已有数据，先说明影响范围再决定，不静默改变。
@@ -67,7 +68,7 @@
 - `src/`：源代码与同目录测试（`*.test.ts`）；`src/index.ts` 库出口，`src/cli.ts` 可执行入口。
 - `examples/basic/`：虚构的示例项目（两份审核文档、两份源文档），供 `npm run dev` 与 CI 校验使用。
 - `skills/spec-clarify/`：内置 Agent Skill（`SKILL.md` 子命令入口，`references/mcp.md`、`format.md`、`audit.md`、`verify.md`、`query.md`、`apply.md` 参考手册）。
-- `README.md`、`CHANGELOG.md`、`LICENSE`；`.github/workflows/ci.yml`：CI 门禁。
+- `README.md`、`PRODUCT.md`、`DESIGN.md`、`CHANGELOG.md`、`LICENSE`；`.github/workflows/ci.yml`：CI 门禁。
 - `package.json`、`package-lock.json`、`tsconfig.json`、`tsdown.config.ts`：依赖、命令、类型检查与构建配置。
 
 ## 开发命令
@@ -84,7 +85,7 @@
 
 - 使用 ESM 和 TypeScript strict 模式；相对模块导入使用 `.js` 扩展名。
 - 站点是表单提交的服务端渲染 HTML，不是公开 HTTP API：使用普通 Hono 路由，表单与查询参数在边界用 Zod 校验；成功提交返回 303 重定向。状态码约定：输入无效 422，与较新状态冲突 409，无权限 403，条目或文档不存在 404，源文件不可用 503。
-- 页面用 `hono/html` 模板输出 `@ui-sdk/web` 自定义元素（如 `<ui-button>`、`<ui-field>`、`<ui-select>`、`<ui-collapsible>`、`<ui-drawer>`、`<ui-dialog>`、`<ui-password-input>`），不引入 React 或 Tailwind 构建；站点样式基于 `@layer ui-sdk;` 叠加在 `@ui-sdk/core/web.css` 之上，写在 `src/web/style.ts`。
+- 页面用 `hono/html` 模板输出 `@ui-sdk/web` 自定义元素（如 `<ui-button>`、`<ui-field>`、`<ui-select>`、`<ui-collapsible>`、`<ui-drawer>`、`<ui-dialog>`、`<ui-password-input>`），不引入 React 或 Tailwind 构建；站点样式基于 `@layer ui-sdk;` 叠加在 `@ui-sdk/core/web.css` 之上，按职责拆分在 `src/web/styles/` 并由 `src/web/style.ts` 装配，样式与组件视觉规则严格遵循 `DESIGN.md`。
 - 新增审核文档格式：在 `src/review/adapters/` 实现并在 `index.ts` 注册（含 Zod 选项 schema）；分组键以审核文档路径为前缀并设置 `source`，编号必须来自文档中的显式内容。同步更新 README，影响默认格式时同步 SKILL。
 - 配置 schema 为 `strict`；新增字段需同时更新 README 配置表与 SKILL 中的配置说明。
 - 界面文案、命令行输出使用简体中文；代码注释与错误消息使用英文。

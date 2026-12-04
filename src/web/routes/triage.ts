@@ -1966,7 +1966,7 @@ ${valueFor("comment")}</textarea>
                 canClarify(user.role)
                   ? clarifyOpen
                     ? html`<ui-button>
-                        <a data-variant="solid" data-size="sm" href="#clarify"
+                        <a data-variant="outline" data-size="sm" href="#clarify"
                           >${clarification ? "更新澄清 ↓" : "提交澄清 ↓"}</a
                         >
                       </ui-button>`

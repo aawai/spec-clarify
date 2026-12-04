@@ -669,9 +669,7 @@ export function registerAuthAndAccountRoutes(app: Hono<Env>, services: AppServic
                       </ui-field>
                       <div class="form-actions">
                         <ui-button>
-                          <button type="submit" data-variant="solid" data-size="sm">
-                            生成访问令牌
-                          </button>
+                          <button type="submit" data-variant="solid">生成访问令牌</button>
                         </ui-button>
                       </div>
                     </form>
