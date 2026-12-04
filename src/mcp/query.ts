@@ -117,6 +117,13 @@ export interface ItemEntryDetail {
   itemDigest: string;
   stale: boolean;
   createdAt: string;
+  replyTo?: {
+    id: number;
+    kind: Entry["kind"];
+    kindLabel: string;
+    author: string;
+    retracted?: boolean;
+  };
 }
 
 export interface GetItemResult {
@@ -239,8 +246,13 @@ function orderedBySeverity(items: ReviewItem[], severities: readonly string[]): 
   return [...items].sort((a, b) => rank(a) - rank(b));
 }
 
-function formatEntry(entry: Entry, currentDigest?: string): ItemEntryDetail {
-  return {
+function formatEntry(
+  entry: Entry,
+  entryById: Map<number, Entry>,
+  currentDigest?: string,
+): ItemEntryDetail {
+  const target = entry.replyToId !== undefined ? entryById.get(entry.replyToId) : undefined;
+  const detail: ItemEntryDetail = {
     id: entry.id,
     kind: entry.kind,
     kindLabel: ENTRY_LABELS[entry.kind],
@@ -255,6 +267,16 @@ function formatEntry(entry: Entry, currentDigest?: string): ItemEntryDetail {
       entry.itemDigest !== currentDigest,
     createdAt: entry.createdAt,
   };
+  if (target) {
+    detail.replyTo = {
+      id: target.id,
+      kind: target.kind,
+      kindLabel: ENTRY_LABELS[target.kind],
+      author: target.author.displayName,
+      ...(target.retracted ? { retracted: true } : {}),
+    };
+  }
+  return detail;
 }
 function formatResolution(resolution: Resolution): ItemResolutionDetail {
   return {
@@ -428,13 +450,15 @@ export async function getItem(ctx: McpContext, id: string): Promise<GetItemResul
     ctx.entries.entriesFor(trimmed),
     ctx.entries.resolutionsFor(trimmed),
   ]);
+  const entryById = new Map(itemEntries.map((entry) => [entry.id, entry]));
+  const activeEntries = itemEntries.filter((entry) => !entry.retracted);
   const item = workspace.review.items.find((candidate) => candidate.id === trimmed);
   if (!item) {
-    if (itemEntries.length > 0) {
+    if (activeEntries.length > 0 || itemResolutions.length > 0) {
       return {
         id: trimmed,
         removedFromReview: true,
-        entries: itemEntries.map((entry) => formatEntry(entry)),
+        entries: activeEntries.map((entry) => formatEntry(entry, entryById)),
         resolutions: itemResolutions.map(formatResolution),
       };
     }
@@ -443,7 +467,7 @@ export async function getItem(ctx: McpContext, id: string): Promise<GetItemResul
 
   let latestClarification: Entry | undefined;
   let latestCommentId: number | undefined;
-  for (const entry of itemEntries) {
+  for (const entry of activeEntries) {
     if (entry.kind === "clarification") latestClarification = entry;
     else latestCommentId = entry.id;
   }
@@ -451,8 +475,8 @@ export async function getItem(ctx: McpContext, id: string): Promise<GetItemResul
     latestClarification,
     latestCommentId,
     latestResolution: itemResolutions.at(-1),
-    entryCount: itemEntries.length,
-    lastActivity: itemEntries.at(-1)?.createdAt ?? "",
+    entryCount: activeEntries.length,
+    lastActivity: activeEntries.at(-1)?.createdAt ?? "",
   });
   const refs: DocRef[] = [];
   const env: RefEnv = {
@@ -506,7 +530,7 @@ export async function getItem(ctx: McpContext, id: string): Promise<GetItemResul
     body: item.body,
     related: item.related,
     backlinks,
-    entries: itemEntries.map((entry) => formatEntry(entry, item.digest)),
+    entries: activeEntries.map((entry) => formatEntry(entry, entryById, item.digest)),
     resolutions: itemResolutions.map(formatResolution),
     excerpts,
   };

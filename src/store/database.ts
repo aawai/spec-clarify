@@ -49,6 +49,24 @@ const SCHEMA = [
     BEGIN SELECT RAISE(ABORT, 'resolutions are append-only'); END`,
   `CREATE TRIGGER IF NOT EXISTS resolutions_no_delete BEFORE DELETE ON resolutions
     BEGIN SELECT RAISE(ABORT, 'resolutions are append-only'); END`,
+  `CREATE TABLE IF NOT EXISTS entry_retractions (
+    entry_id INTEGER PRIMARY KEY REFERENCES entries (id),
+    user_id INTEGER NOT NULL REFERENCES users (id),
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE TRIGGER IF NOT EXISTS entry_retractions_no_update BEFORE UPDATE ON entry_retractions
+    BEGIN SELECT RAISE(ABORT, 'entry_retractions are append-only'); END`,
+  `CREATE TRIGGER IF NOT EXISTS entry_retractions_no_delete BEFORE DELETE ON entry_retractions
+    BEGIN SELECT RAISE(ABORT, 'entry_retractions are append-only'); END`,
+  `CREATE TABLE IF NOT EXISTS entry_replies (
+    entry_id INTEGER PRIMARY KEY REFERENCES entries (id),
+    target_entry_id INTEGER NOT NULL REFERENCES entries (id)
+  )`,
+  "CREATE INDEX IF NOT EXISTS entry_replies_target ON entry_replies (target_entry_id)",
+  `CREATE TRIGGER IF NOT EXISTS entry_replies_no_update BEFORE UPDATE ON entry_replies
+    BEGIN SELECT RAISE(ABORT, 'entry_replies are append-only'); END`,
+  `CREATE TRIGGER IF NOT EXISTS entry_replies_no_delete BEFORE DELETE ON entry_replies
+    BEGIN SELECT RAISE(ABORT, 'entry_replies are append-only'); END`,
 ];
 
 /** Opens the project database, creating the file and tables on first use. */

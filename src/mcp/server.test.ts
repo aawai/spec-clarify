@@ -14,6 +14,7 @@ import { openDatabase } from "../store/database.js";
 import { EntryStore } from "../store/entries.js";
 import { UserStore } from "../store/users.js";
 import { createApp } from "../web/app.js";
+import { getItem, listItems } from "./query.js";
 import { createMcpServer, runStdioMcpServer } from "./server.js";
 
 const REVIEW_SOURCE = `# 审核
@@ -616,5 +617,98 @@ test("MCP applied filtering, afterClarificationId cursor, and opt-in resolve_ite
     } finally {
       await client.close();
     }
+  });
+});
+
+test("MCP list_items and get_item exclude retracted comments and expose replyTo metadata", async () => {
+  await withFixture(async ({ config, entries, users }) => {
+    const dev = await users.create({
+      username: "dev2",
+      displayName: "开发乙",
+      role: "engineer",
+      passwordHash: "x",
+    });
+    const pm = await users.create({
+      username: "pm2",
+      displayName: "产品乙",
+      role: "product",
+      passwordHash: "x",
+    });
+    const admin = await users.create({
+      username: "admin2",
+      displayName: "管理员乙",
+      role: "admin",
+      passwordHash: "x",
+    });
+
+    const comment = await entries.add({
+      itemId: "L1",
+      kind: "comment",
+      userId: dev.id,
+      body: "这条将被管理员撤回",
+      itemDigest: "d1",
+    });
+    assert.ok(comment.ok);
+
+    const clarification = await entries.add({
+      itemId: "L1",
+      kind: "clarification",
+      userId: pm.id,
+      body: "锁定 15 分钟。",
+      itemDigest: "d1",
+      baseClarificationId: 0,
+      replyToId: comment.entry.id,
+    });
+    assert.ok(clarification.ok);
+
+    const followUp = await entries.add({
+      itemId: "L1",
+      kind: "comment",
+      userId: dev.id,
+      body: "追问当前澄清",
+      itemDigest: "d1",
+      replyToId: clarification.entry.id,
+    });
+    assert.ok(followUp.ok);
+
+    // Admin force-retracts the first comment; dev retracts their own follow-up comment
+    assert.ok(
+      (
+        await entries.retractComment({
+          itemId: "L1",
+          entryId: comment.entry.id,
+          userId: admin.id,
+          userRole: admin.role,
+        })
+      ).ok,
+    );
+    assert.ok(
+      (
+        await entries.retractComment({
+          itemId: "L1",
+          entryId: followUp.entry.id,
+          userId: dev.id,
+          userRole: dev.role,
+        })
+      ).ok,
+    );
+
+    const ctx = { config, entries };
+    const listed = await listItems(ctx);
+    const l1Summary = listed.items.find((i) => i.id === "L1")!;
+    assert.equal(l1Summary.awaitingReply, false);
+    assert.equal(l1Summary.entryCount, 1);
+
+    const detail = await getItem(ctx, "L1");
+    assert.equal(detail.awaitingReply, false);
+    assert.equal(detail.entries.length, 1);
+    assert.equal(detail.entries[0]?.id, clarification.entry.id);
+    assert.deepEqual(detail.entries[0]?.replyTo, {
+      id: comment.entry.id,
+      kind: "comment",
+      kindLabel: "评论",
+      author: "开发乙",
+      retracted: true,
+    });
   });
 });

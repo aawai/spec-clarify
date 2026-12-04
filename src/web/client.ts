@@ -521,6 +521,11 @@ export function initPage(doc: Document = document): () => void {
             event.preventDefault();
             return;
           }
+          const confirmMsg = form.dataset.confirm;
+          if (confirmMsg && win && !win.confirm(confirmMsg)) {
+            event.preventDefault();
+            return;
+          }
           form.dataset.submitting = "1";
           if (form.hasAttribute("data-ajax-detail") && canAjaxSwap()) {
             event.preventDefault();
@@ -680,6 +685,75 @@ export function initPage(doc: Document = document): () => void {
       },
       { signal: scopeSignal },
     );
+
+    // Reply-to-entry triggers, clear buttons, and entry jump links.
+    for (const clearBtn of scope.querySelectorAll<HTMLButtonElement>("[data-reply-clear]")) {
+      clearBtn.addEventListener(
+        "click",
+        () => {
+          const form = clearBtn.closest("form");
+          const input = form?.querySelector<HTMLInputElement>("[data-reply-input]");
+          const banner = form?.querySelector<HTMLElement>("[data-reply-banner]");
+          if (input) input.value = "";
+          if (banner) banner.hidden = true;
+        },
+        { signal: scopeSignal },
+      );
+    }
+
+    for (const replyTrigger of scope.querySelectorAll<HTMLButtonElement>("[data-reply-trigger]")) {
+      replyTrigger.addEventListener(
+        "click",
+        () => {
+          const targetKind = replyTrigger.dataset.replyTarget ?? "comment";
+          const replyId = replyTrigger.dataset.replyId ?? "";
+          if (!replyId) return;
+          const targetForm = doc.querySelector<HTMLFormElement>(
+            `form[data-reply-form="${CSS.escape(targetKind)}"]`,
+          );
+          if (!targetForm) return;
+          const collapsible = targetForm.closest("ui-collapsible") as OpenableElement | null;
+          if (collapsible && !collapsible.open) collapsible.api?.open();
+          const input = targetForm.querySelector<HTMLInputElement>("[data-reply-input]");
+          const banner = targetForm.querySelector<HTMLElement>("[data-reply-banner]");
+          const bannerText = targetForm.querySelector<HTMLElement>("[data-reply-banner-text]");
+          if (input) input.value = replyId;
+          const label = replyTrigger.dataset.replyLabel ?? `#${replyId}`;
+          const snippet = replyTrigger.dataset.replySnippet ?? "";
+          if (bannerText) {
+            bannerText.textContent = `正在回复 ${label}${snippet ? `：${snippet}` : ""}`;
+          }
+          if (banner) banner.hidden = false;
+          const textarea = targetForm.querySelector<HTMLTextAreaElement>("textarea[name='body']");
+          if (textarea) {
+            textarea.scrollIntoView({ block: "nearest", behavior: "smooth" });
+            textarea.focus();
+          }
+        },
+        { signal: scopeSignal },
+      );
+    }
+
+    for (const jumpLink of scope.querySelectorAll<HTMLAnchorElement>("[data-entry-jump]")) {
+      jumpLink.addEventListener(
+        "click",
+        (event) => {
+          const href = jumpLink.getAttribute("href") ?? "";
+          if (!href.startsWith("#") || href.length <= 1) return;
+          const targetEl = doc.getElementById(href.slice(1));
+          if (!targetEl) return;
+          event.preventDefault();
+          const collapsible = targetEl.closest("ui-collapsible") as OpenableElement | null;
+          if (collapsible && !collapsible.open) collapsible.api?.open();
+          targetEl.scrollIntoView({ block: "center", behavior: "smooth" });
+          targetEl.classList.remove("is-target-flash");
+          void targetEl.offsetWidth;
+          targetEl.classList.add("is-target-flash");
+          win?.setTimeout(() => targetEl.classList.remove("is-target-flash"), 1600);
+        },
+        { signal: scopeSignal },
+      );
+    }
 
     // Dismissible receipt alerts.
     for (const btn of scope.querySelectorAll<HTMLButtonElement>("[data-dismiss-alert]")) {
