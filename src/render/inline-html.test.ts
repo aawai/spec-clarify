@@ -129,7 +129,11 @@ test("strips inline HTML from document titles and TOC headings while preserving 
     await writeFile(join(dir, "review.md"), "# 审核\n\n## 组\n\n### A1 标题\n\n见 doc.md:1\n");
     await writeFile(
       join(dir, "spec-clarify.config.json"),
-      JSON.stringify({ documents: ["doc.md"], reviews: [{ path: "review.md" }] }),
+      JSON.stringify({
+        documentTitle: "heading",
+        documents: ["doc.md"],
+        reviews: [{ path: "review.md" }],
+      }),
     );
     const config = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
     const workspace = await loadWorkspace(config);

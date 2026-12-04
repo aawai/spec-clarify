@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-04
+
+### Changed
+
+- 源文档与审核文档默认标题改为取去扩展名的文件名（如 `docs/prd/入职管理.md` 显示为 `入职管理`，审核文档显式配置 `reviews[].title` 时仍优先取配置值）；新增配置项 `documentTitle`（可选 `"filename"` / `"heading"`，默认 `"filename"`），支持按需切回提取首个 `#` 一级标题。
+
 ## [0.7.0] - 2026-12-04
 
 ### Added

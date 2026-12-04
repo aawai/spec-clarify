@@ -252,7 +252,7 @@ test("MCP tools expose filtered clarifications, item excerpts, revision status, 
       assert.deepEqual(v1Changed.documents, [
         {
           path: "specs/login.md",
-          title: "登录",
+          title: "login",
           lineCount: 6,
           isReview: false,
           revisions: [
@@ -643,7 +643,7 @@ test("MCP applied filtering, afterClarificationId cursor, and PAT-scoped resolve
           byShortLabel.items.map((i) => i.id),
           ["S1"],
         );
-        assert.equal(byShortLabel.items[0]?.groupTitle, "安全审核 · 安全");
+        assert.equal(byShortLabel.items[0]?.groupTitle, "security-review · 安全");
 
         // Editing L1 in review.md makes its clarification stale; resolve_items must reject it
         await writeFile(

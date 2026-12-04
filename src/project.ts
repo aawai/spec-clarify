@@ -1,5 +1,5 @@
 import { glob, readFile, realpath, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, posix, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, posix, relative, resolve, sep } from "node:path";
 import MarkdownIt from "markdown-it";
 import { z } from "zod";
 import {
@@ -19,6 +19,8 @@ import {
 } from "./review/adapters/index.js";
 import { buildReview, type ParsedReview, type Review } from "./review/model.js";
 export const DEFAULT_CONFIG_FILE = "spec-clarify.config.json";
+export const DOCUMENT_TITLE_MODES = ["filename", "heading"] as const;
+export type DocumentTitleMode = (typeof DOCUMENT_TITLE_MODES)[number];
 
 const RevisionEntry = z
   .object({
@@ -85,6 +87,13 @@ const SharedConfigFields = {
     .min(1)
     .default("data/spec-clarify.db")
     .describe("SQLite database path (relative to the config file or absolute)"),
+  /** Default title source for source and review documents ("filename" or "heading"). */
+  documentTitle: z
+    .enum(DOCUMENT_TITLE_MODES)
+    .default("filename")
+    .describe(
+      'Default title source for documents: "filename" (filename without extension, default) or "heading" (first `#` heading)',
+    ),
   /** Render raw HTML inside documents. Only enable for documents you control. */
   trustDocumentHtml: z
     .boolean()
@@ -107,7 +116,7 @@ const ConfigFile = z
           .object({
             /** Review document, relative to the config file. */
             path: z.string().min(1),
-            /** Name in the navigation and the export; defaults to the document's `#` heading. */
+            /** Name in the navigation and the export; overrides `documentTitle`. */
             title: z.string().trim().min(1).optional(),
             adapter: z.enum(ADAPTER_NAMES).default("markdown"),
             options: z.unknown().optional(),
@@ -196,6 +205,7 @@ export interface ProjectConfig {
   reviews: ReviewSource[];
   severities: string[];
   databasePath: string;
+  documentTitle?: DocumentTitleMode;
   trustDocumentHtml: boolean;
   allowExternalImages: boolean;
 }
@@ -296,6 +306,7 @@ export async function loadProjectConfig(configPath: string): Promise<ProjectConf
     reviews,
     severities: config.severities,
     databasePath: isAbsolute(config.database) ? config.database : resolve(root, config.database),
+    documentTitle: config.documentTitle,
     trustDocumentHtml: config.trustDocumentHtml,
     allowExternalImages: config.allowExternalImages,
   };
@@ -514,10 +525,25 @@ function resolveReferencedAssetCandidates(raw: string, fromDocPath: string): str
   return [...candidates];
 }
 
-async function readDocument(root: string, path: string): Promise<SourceDocument> {
+function filenameTitle(path: string): string {
+  const name = basename(path);
+  const ext = extname(name);
+  return ext && ext !== name ? name.slice(0, -ext.length) : name;
+}
+
+async function readDocument(
+  root: string,
+  path: string,
+  documentTitle: DocumentTitleMode,
+): Promise<SourceDocument> {
   const source = await readFile(resolve(root, path), "utf8");
-  const rawHeading = /^# (.+)$/m.exec(source)?.[1]?.trim();
-  const title = (rawHeading ? stripInlineHtmlForTitle(rawHeading) : "") || basename(path);
+  let title: string;
+  if (documentTitle === "heading") {
+    const rawHeading = /^# (.+)$/m.exec(source)?.[1]?.trim();
+    title = (rawHeading ? stripInlineHtmlForTitle(rawHeading) : "") || basename(path);
+  } else {
+    title = filenameTitle(path);
+  }
   return {
     path,
     title,
@@ -560,12 +586,13 @@ export async function loadWorkspace(config: ProjectConfig): Promise<Workspace> {
         if (!reviewPaths.has(path) && !isInRevisionDir(path)) paths.add(path);
       }
     }
+    const documentTitle = config.documentTitle ?? "filename";
     const baselineDocs = await Promise.all(
-      [...paths].sort().map((path) => readDocument(config.root, path)),
+      [...paths].sort().map((path) => readDocument(config.root, path, documentTitle)),
     );
     const reviews = await Promise.all(
       config.reviews.map(async (source) => {
-        const doc = await readDocument(config.root, source.path);
+        const doc = await readDocument(config.root, source.path, documentTitle);
         return { source, doc: { ...doc, title: source.title ?? doc.title } };
       }),
     );
@@ -599,7 +626,7 @@ export async function loadWorkspace(config: ProjectConfig): Promise<Workspace> {
         .filter(({ fullPath }) => !reviewPaths.has(fullPath));
       const revDocs = await mapConcurrent(revCandidates, IO_CONCURRENCY, async (item) => ({
         ...item,
-        revDoc: await readDocument(config.root, item.fullPath),
+        revDoc: await readDocument(config.root, item.fullPath, documentTitle),
       }));
       const touchedTargetPaths = new Set<string>();
       for (const { relPath, fullPath, revDoc } of revDocs) {

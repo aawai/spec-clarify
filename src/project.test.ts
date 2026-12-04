@@ -41,7 +41,7 @@ test("several review documents form one site with separate groups and cross-docu
       assert.deepEqual(
         reviews.map((doc) => [doc.path, doc.title]),
         [
-          ["reviews/login.md", "登录审核"],
+          ["reviews/login.md", "login"],
           ["reviews/tasks.md", "任务"],
         ],
       );
@@ -49,7 +49,7 @@ test("several review documents form one site with separate groups and cross-docu
       assert.deepEqual(
         review.groups.map((group) => [group.source, group.title, group.section]),
         [
-          ["reviews/login.md", "登录审核 · 问题", "登录审核"],
+          ["reviews/login.md", "login · 问题", "login"],
           ["reviews/tasks.md", "任务 · 问题", "任务"],
         ],
       );
@@ -60,6 +60,69 @@ test("several review documents form one site with separate groups and cross-docu
       assert.deepEqual(l1?.related, ["T1"]);
     },
   );
+});
+
+test("documentTitle defaults to filename without extension, supports heading mode, and honors review title override", async () => {
+  const files = {
+    "docs/prd/入职管理.md": "# 业务背景\n\n正文\n",
+    "docs/prd/员工档案.md": "# 业务背景\n\n正文\n",
+    "docs/README": "无扩展名文档\n",
+    "docs/.md": "隐藏文件\n",
+    "reviews/login.md": LOGIN_REVIEW,
+    "reviews/tasks.md": TASK_REVIEW,
+  };
+  await withProject(
+    files,
+    {
+      documents: ["docs/prd/*.md", "docs/README", "docs/.md"],
+      reviews: [{ path: "reviews/login.md" }, { path: "reviews/tasks.md", title: "任务评审" }],
+    },
+    async (configPath) => {
+      const config = await loadProjectConfig(configPath);
+      assert.equal(config.documentTitle, "filename");
+      const workspace = await loadWorkspace(config);
+      assert.equal(workspace.resolve("docs/prd/入职管理.md")?.title, "入职管理");
+      assert.equal(workspace.resolve("docs/prd/员工档案.md")?.title, "员工档案");
+      assert.equal(workspace.resolve("docs/README")?.title, "README");
+      assert.equal(workspace.resolve("docs/.md")?.title, ".md");
+      assert.deepEqual(
+        workspace.reviews.map((doc) => [doc.path, doc.title]),
+        [
+          ["reviews/login.md", "login"],
+          ["reviews/tasks.md", "任务评审"],
+        ],
+      );
+    },
+  );
+
+  await withProject(
+    files,
+    {
+      documentTitle: "heading",
+      documents: ["docs/prd/*.md", "docs/README", "docs/.md"],
+      reviews: [{ path: "reviews/login.md" }, { path: "reviews/tasks.md", title: "任务评审" }],
+    },
+    async (configPath) => {
+      const config = await loadProjectConfig(configPath);
+      assert.equal(config.documentTitle, "heading");
+      const workspace = await loadWorkspace(config);
+      assert.equal(workspace.resolve("docs/prd/入职管理.md")?.title, "业务背景");
+      assert.equal(workspace.resolve("docs/README")?.title, "README");
+      assert.deepEqual(
+        workspace.reviews.map((doc) => [doc.path, doc.title]),
+        [
+          ["reviews/login.md", "登录审核"],
+          ["reviews/tasks.md", "任务评审"],
+        ],
+      );
+    },
+  );
+
+  const schema = buildConfigJsonSchema() as {
+    properties?: { documentTitle?: { enum?: string[]; default?: string } };
+  };
+  assert.deepEqual(schema.properties?.documentTitle?.enum, ["filename", "heading"]);
+  assert.equal(schema.properties?.documentTitle?.default, "filename");
 });
 
 test("an item ID used in two review documents stops the site and names both places", async () => {
