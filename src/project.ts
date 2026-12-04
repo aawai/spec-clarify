@@ -9,10 +9,12 @@ import {
   type AssetKind,
 } from "./assets.js";
 import { diffStats } from "./render/diff.js";
+import { stripInlineHtmlForTitle } from "./render/inline-html.js";
 import {
   ADAPTER_NAMES,
   ADAPTER_OPTION_SCHEMAS,
   ADAPTERS,
+  type AdapterName,
   type ReviewParser,
 } from "./review/adapters/index.js";
 import { buildReview, type ParsedReview, type Review } from "./review/model.js";
@@ -29,6 +31,17 @@ const RevisionEntry = z
       .string()
       .min(1)
       .describe("Project-relative directory containing sparse Markdown overrides"),
+    baseDir: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "Optional baseline directory paired with this revision dir for parallel layouts (e.g. docs/v0 paired with docs/v1)",
+      ),
+    removed: z
+      .array(z.string().trim().min(1))
+      .optional()
+      .describe("Optional baseline document paths declared removed/deprecated in this revision"),
   })
   .strict();
 
@@ -156,6 +169,7 @@ export interface ReviewSource {
   /** Project-relative path with `/` separators. */
   path: string;
   title?: string;
+  adapter?: AdapterName;
   parse: ReviewParser;
 }
 
@@ -164,6 +178,10 @@ export interface RevisionConfig {
   label: string;
   /** Project-relative directory path with `/` separators. */
   dir: string;
+  /** Optional project-relative baseline directory paired with `dir` for parallel revision layouts. */
+  baseDir?: string;
+  /** Optional baseline document paths declared removed/deprecated in this revision. */
+  removed?: string[];
 }
 
 export interface ProjectConfig {
@@ -202,6 +220,7 @@ export async function loadProjectConfig(configPath: string): Promise<ProjectConf
   const reviews = config.reviews.map((review): ReviewSource => ({
     path: toPosix(relative(root, resolve(root, review.path))),
     title: review.title,
+    adapter: review.adapter,
     parse: ADAPTERS[review.adapter](review.options),
   }));
   const paths = new Set<string>();
@@ -214,11 +233,18 @@ export async function loadProjectConfig(configPath: string): Promise<ProjectConf
     }
     paths.add(review.path);
   }
-  const revisions = config.revisions.map((rev): RevisionConfig => ({
-    id: rev.id,
-    label: rev.label,
-    dir: toPosix(relative(root, resolve(root, rev.dir))),
-  }));
+  const revisions = config.revisions.map((rev): RevisionConfig => {
+    const dir = toPosix(relative(root, resolve(root, rev.dir)));
+    const baseDir = rev.baseDir ? toPosix(relative(root, resolve(root, rev.baseDir))) : undefined;
+    const removed = rev.removed?.map((entry) => entry.replaceAll("\\", "/").replace(/^\.\//, ""));
+    return {
+      id: rev.id,
+      label: rev.label,
+      dir,
+      ...(baseDir !== undefined ? { baseDir } : {}),
+      ...(removed && removed.length > 0 ? { removed } : {}),
+    };
+  });
   const revIds = new Set<string>();
   const revDirs: string[] = [];
   for (const rev of revisions) {
@@ -229,6 +255,11 @@ export async function loadProjectConfig(configPath: string): Promise<ProjectConf
     if (!rev.dir || rev.dir === "." || rev.dir.startsWith("../")) {
       throw new Error(
         `Invalid config ${file}: revision ${rev.id} dir ${rev.dir || "."} lies outside the project or at root`,
+      );
+    }
+    if (rev.baseDir !== undefined && (rev.baseDir === "." || rev.baseDir.startsWith("../"))) {
+      throw new Error(
+        `Invalid config ${file}: revision ${rev.id} baseDir ${rev.baseDir || "."} lies outside the project or at root`,
       );
     }
     for (const review of reviews) {
@@ -276,10 +307,12 @@ export class SourceError extends Error {}
 export interface DocumentRevision {
   id: string;
   label: string;
-  /** Revision file's project-relative path, e.g. "prd/v1/account.md". */
+  /** Revision file's project-relative path, e.g. "prd/v1/account.md" (or baseline path when removed). */
   path: string;
   source: string;
   lineCount: number;
+  /** True when this revision explicitly marks the document removed/deprecated. */
+  removed?: boolean;
   /** Whether content changed relative to the previous existing revision (or baseline). */
   changed: boolean;
   stats: { added: number; removed: number };
@@ -297,6 +330,8 @@ export interface SourceDocument {
   revisions?: DocumentRevision[];
   /** When this document has no baseline counterpart, the revision id where it first appeared. */
   addedInRevision?: string;
+  /** When a revision marks this document removed (and no later revision re-adds it), that revision id. */
+  removedInRevision?: string;
   /** Present when returned by `resolve()` for a specific revision path. */
   revision?: { id: string; label: string; basePath: string };
 }
@@ -369,6 +404,70 @@ function extractMarkdownAssetRefs(
   return refs;
 }
 
+const IO_CONCURRENCY = 16;
+
+async function mapConcurrent<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = Array.from<R>({ length: items.length });
+  let cursor = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < items.length) {
+        const index = cursor++;
+        results[index] = await fn(items[index]!);
+      }
+    }),
+  );
+  return results;
+}
+
+function createLazyRevision(
+  meta: {
+    id: string;
+    label: string;
+    path: string;
+    source: string;
+    lineCount: number;
+    baseId?: string;
+  },
+  baseSource: string | undefined,
+): DocumentRevision {
+  let computed: { changed: boolean; stats: { added: number; removed: number } } | undefined;
+  const ensure = () => {
+    if (!computed) {
+      const s = diffStats(baseSource, meta.source);
+      computed = { changed: s.changed, stats: { added: s.added, removed: s.removed } };
+    }
+    return computed;
+  };
+  const entry: DocumentRevision = {
+    id: meta.id,
+    label: meta.label,
+    path: meta.path,
+    source: meta.source,
+    lineCount: meta.lineCount,
+    ...(meta.baseId !== undefined ? { baseId: meta.baseId } : {}),
+    get changed() {
+      return ensure().changed;
+    },
+    get stats() {
+      return ensure().stats;
+    },
+  };
+  return entry;
+}
+
+function hasUnsafeAssetSegment(posixPath: string): boolean {
+  return posixPath
+    .split("/")
+    .some((segment) => segment.startsWith(".") || segment === "node_modules");
+}
+
 function resolveReferencedAssetCandidates(raw: string, fromDocPath: string): string[] {
   const parsed = parseLocalAssetRef(raw);
   if (!parsed) return [];
@@ -400,9 +499,7 @@ function resolveReferencedAssetCandidates(raw: string, fromDocPath: string): str
     ) {
       return;
     }
-    if (
-      normalized.split("/").some((segment) => segment.startsWith(".") || segment === "node_modules")
-    ) {
+    if (hasUnsafeAssetSegment(normalized)) {
       return;
     }
     candidates.add(normalized);
@@ -419,9 +516,11 @@ function resolveReferencedAssetCandidates(raw: string, fromDocPath: string): str
 
 async function readDocument(root: string, path: string): Promise<SourceDocument> {
   const source = await readFile(resolve(root, path), "utf8");
+  const rawHeading = /^# (.+)$/m.exec(source)?.[1]?.trim();
+  const title = (rawHeading ? stripInlineHtmlForTitle(rawHeading) : "") || basename(path);
   return {
     path,
-    title: /^# (.+)$/m.exec(source)?.[1]?.trim() ?? basename(path),
+    title,
     source,
     lineCount: source.split("\n").length,
   };
@@ -473,6 +572,7 @@ export async function loadWorkspace(config: ProjectConfig): Promise<Workspace> {
     const baselineByPath = new Map(baselineDocs.map((doc) => [doc.path, doc]));
     const revisionOnlyByKey = new Map<string, SourceDocument>();
     const revisionLookup = new Map<string, SourceDocument>();
+    const revisionToBaseDoc = new Map<string, string>();
 
     for (const rev of config.revisions) {
       const revAbs = resolve(config.root, rev.dir);
@@ -494,28 +594,48 @@ export async function loadWorkspace(config: ProjectConfig): Promise<Workspace> {
       }
       revRelFiles.sort();
       const revParent = posix.dirname(rev.dir);
-      for (const relPath of revRelFiles) {
-        const fullPath = `${rev.dir}/${relPath}`;
-        if (reviewPaths.has(fullPath)) continue;
-        const revDoc = await readDocument(config.root, fullPath);
+      const revCandidates = revRelFiles
+        .map((relPath) => ({ relPath, fullPath: `${rev.dir}/${relPath}` }))
+        .filter(({ fullPath }) => !reviewPaths.has(fullPath));
+      const revDocs = await mapConcurrent(revCandidates, IO_CONCURRENCY, async (item) => ({
+        ...item,
+        revDoc: await readDocument(config.root, item.fullPath),
+      }));
+      const touchedTargetPaths = new Set<string>();
+      for (const { relPath, fullPath, revDoc } of revDocs) {
+        const baseDirPath = rev.baseDir ? `${rev.baseDir}/${relPath}` : undefined;
         const siblingPath = revParent === "." ? relPath : `${revParent}/${relPath}`;
-        const baseline = baselineByPath.get(relPath) ?? baselineByPath.get(siblingPath);
-        const target = baseline ?? revisionOnlyByKey.get(siblingPath);
+        const logicalKey = baseDirPath ?? siblingPath;
+        const baseline =
+          (baseDirPath ? baselineByPath.get(baseDirPath) : undefined) ??
+          baselineByPath.get(relPath) ??
+          baselineByPath.get(siblingPath);
+        const target =
+          baseline ?? revisionOnlyByKey.get(logicalKey) ?? revisionOnlyByKey.get(siblingPath);
         if (target) {
+          touchedTargetPaths.add(target.path);
           const prevRev = target.revisions?.at(-1);
-          const baseSource = prevRev ? prevRev.source : baseline ? baseline.source : undefined;
-          const stats = diffStats(baseSource, revDoc.source);
-          const entry: DocumentRevision = {
-            id: rev.id,
-            label: rev.label,
-            path: fullPath,
-            source: revDoc.source,
-            lineCount: revDoc.lineCount,
-            changed: stats.changed,
-            stats: { added: stats.added, removed: stats.removed },
-            baseId: prevRev?.id,
-          };
+          const baseSource = prevRev
+            ? prevRev.removed
+              ? undefined
+              : prevRev.source
+            : baseline
+              ? baseline.source
+              : undefined;
+          const entry = createLazyRevision(
+            {
+              id: rev.id,
+              label: rev.label,
+              path: fullPath,
+              source: revDoc.source,
+              lineCount: revDoc.lineCount,
+              baseId: prevRev?.id,
+            },
+            baseSource,
+          );
           target.revisions = [...(target.revisions ?? []), entry];
+          target.removedInRevision = undefined;
+          revisionToBaseDoc.set(fullPath, target.path);
           const resolvedView: SourceDocument = {
             ...revDoc,
             revision: { id: rev.id, label: rev.label, basePath: target.path },
@@ -526,22 +646,23 @@ export async function loadWorkspace(config: ProjectConfig): Promise<Workspace> {
             revisionLookup.set(shortRevPath, resolvedView);
           }
         } else {
-          const stats = diffStats(undefined, revDoc.source);
-          const entry: DocumentRevision = {
-            id: rev.id,
-            label: rev.label,
-            path: fullPath,
-            source: revDoc.source,
-            lineCount: revDoc.lineCount,
-            changed: stats.changed,
-            stats: { added: stats.added, removed: stats.removed },
-          };
+          const entry = createLazyRevision(
+            {
+              id: rev.id,
+              label: rev.label,
+              path: fullPath,
+              source: revDoc.source,
+              lineCount: revDoc.lineCount,
+            },
+            undefined,
+          );
           const addedDoc: SourceDocument = {
             ...revDoc,
             revisions: [entry],
             addedInRevision: rev.id,
           };
-          revisionOnlyByKey.set(siblingPath, addedDoc);
+          revisionOnlyByKey.set(logicalKey, addedDoc);
+          touchedTargetPaths.add(addedDoc.path);
           const resolvedView: SourceDocument = {
             ...revDoc,
             revision: { id: rev.id, label: rev.label, basePath: fullPath },
@@ -552,6 +673,40 @@ export async function loadWorkspace(config: ProjectConfig): Promise<Workspace> {
             revisionLookup.set(shortRevPath, resolvedView);
           }
         }
+      }
+
+      // Apply explicit `removed` declarations for baseline/earlier-added docs absent from this revision.
+      for (const rawRemoved of rev.removed ?? []) {
+        const baseDirCandidate = rev.baseDir ? `${rev.baseDir}/${rawRemoved}` : undefined;
+        const siblingCandidate = revParent === "." ? rawRemoved : `${revParent}/${rawRemoved}`;
+        let target =
+          baselineByPath.get(rawRemoved) ??
+          (baseDirCandidate ? baselineByPath.get(baseDirCandidate) : undefined) ??
+          baselineByPath.get(siblingCandidate) ??
+          revisionOnlyByKey.get(rawRemoved) ??
+          (baseDirCandidate ? revisionOnlyByKey.get(baseDirCandidate) : undefined) ??
+          revisionOnlyByKey.get(siblingCandidate);
+        if (!target && !rawRemoved.includes("/")) {
+          const byBase = baselineDocs.filter((d) => basename(d.path) === rawRemoved);
+          if (byBase.length === 1) target = byBase[0];
+        }
+        if (!target || touchedTargetPaths.has(target.path)) continue;
+        const prevRev = target.revisions?.at(-1);
+        if (prevRev?.removed) continue;
+        const prevLineCount = prevRev ? prevRev.lineCount : target.lineCount;
+        const removedEntry: DocumentRevision = {
+          id: rev.id,
+          label: rev.label,
+          path: target.path,
+          source: "",
+          lineCount: 0,
+          removed: true,
+          changed: true,
+          stats: { added: 0, removed: prevLineCount },
+          ...(prevRev ? { baseId: prevRev.id } : {}),
+        };
+        target.revisions = [...(target.revisions ?? []), removedEntry];
+        target.removedInRevision = rev.id;
       }
     }
 
@@ -585,9 +740,53 @@ export async function loadWorkspace(config: ProjectConfig): Promise<Workspace> {
       byName.set(name, [...(byName.get(name) ?? []), doc]);
     }
 
+    const resolveSparseRevisionDoc = (name: string): SourceDocument | undefined => {
+      for (let revIdx = 0; revIdx < config.revisions.length; revIdx++) {
+        const rev = config.revisions[revIdx]!;
+        let relPath: string | undefined;
+        if (name.startsWith(`${rev.dir}/`)) relPath = name.slice(rev.dir.length + 1);
+        else if (name.startsWith(`${rev.id}/`)) relPath = name.slice(rev.id.length + 1);
+        if (!relPath) continue;
+        const revParent = posix.dirname(rev.dir);
+        const baseDirCandidate = rev.baseDir ? `${rev.baseDir}/${relPath}` : undefined;
+        const siblingCandidate = revParent === "." ? relPath : `${revParent}/${relPath}`;
+        const target =
+          (baseDirCandidate ? baselineByPath.get(baseDirCandidate) : undefined) ??
+          baselineByPath.get(relPath) ??
+          baselineByPath.get(siblingCandidate) ??
+          (baseDirCandidate ? revisionOnlyByKey.get(baseDirCandidate) : undefined) ??
+          revisionOnlyByKey.get(siblingCandidate);
+        if (!target) continue;
+        const addedIdx = target.addedInRevision
+          ? config.revisions.findIndex((cfg) => cfg.id === target.addedInRevision)
+          : -1;
+        if (addedIdx > revIdx) continue;
+        const revs = target.revisions ?? [];
+        const activeOrPrior = revs
+          .filter((r) => {
+            const idx = config.revisions.findIndex((cfg) => cfg.id === r.id);
+            return idx >= 0 && idx <= revIdx;
+          })
+          .at(-1);
+        if (activeOrPrior?.removed) continue;
+        const effectiveSource = activeOrPrior ? activeOrPrior.source : target.source;
+        const effectiveLineCount = activeOrPrior ? activeOrPrior.lineCount : target.lineCount;
+        return {
+          path: name,
+          title: target.title,
+          source: effectiveSource,
+          lineCount: effectiveLineCount,
+          revision: { id: rev.id, label: rev.label, basePath: target.path },
+        };
+      }
+      return undefined;
+    };
+
     const resolveDoc = (name: string): SourceDocument | undefined => {
       const exact = byPath.get(name);
       if (exact) return exact;
+      const sparse = resolveSparseRevisionDoc(name);
+      if (sparse) return sparse;
       const candidates = byName.get(name);
       return candidates?.length === 1 ? candidates[0] : undefined;
     };
@@ -607,31 +806,44 @@ export async function loadWorkspace(config: ProjectConfig): Promise<Workspace> {
     const realRoot = await realpath(config.root);
     const assetPatterns = config.assetPatterns ?? [];
     if (assetPatterns.length > 0) {
+      const matchedAssets: string[] = [];
       for (const pattern of assetPatterns) {
         for await (const match of glob(pattern, { cwd: config.root })) {
-          const abs = resolve(config.root, match);
-          const rel = toPosix(relative(config.root, abs));
-          if (!rel || rel.startsWith("../") || isAbsolute(rel)) {
-            throw new Error(`Asset ${match} lies outside the project`);
-          }
-          const info = await stat(abs);
-          if (!info.isFile()) continue;
-          const realAbs = await realpath(abs);
-          const realRel = toPosix(relative(realRoot, realAbs));
-          if (!realRel || realRel.startsWith("../") || isAbsolute(realRel)) {
-            throw new Error(`Asset ${match} lies outside the project`);
-          }
-          if (excludedAbs.has(abs) || excludedAbs.has(realAbs) || loadedDocPaths.has(rel)) {
-            continue;
-          }
-          if (!assetMap.has(rel)) {
-            assetMap.set(rel, {
-              path: rel,
-              size: info.size,
-              ...classifyAsset(rel),
-              source: "config",
-            });
-          }
+          matchedAssets.push(match);
+        }
+      }
+      const checkedAssets = await mapConcurrent(matchedAssets, IO_CONCURRENCY, async (match) => {
+        const abs = resolve(config.root, match);
+        const rel = toPosix(relative(config.root, abs));
+        if (!rel || rel.startsWith("../") || isAbsolute(rel)) {
+          throw new Error(`Asset ${match} lies outside the project`);
+        }
+        const info = await stat(abs);
+        if (!info.isFile()) return undefined;
+        const realAbs = await realpath(abs);
+        const realRel = toPosix(relative(realRoot, realAbs));
+        if (!realRel || realRel.startsWith("../") || isAbsolute(realRel)) {
+          throw new Error(`Asset ${match} lies outside the project`);
+        }
+        if (
+          excludedAbs.has(abs) ||
+          excludedAbs.has(realAbs) ||
+          loadedDocPaths.has(rel) ||
+          hasUnsafeAssetSegment(rel) ||
+          hasUnsafeAssetSegment(realRel)
+        ) {
+          return undefined;
+        }
+        return {
+          path: rel,
+          size: info.size,
+          ...classifyAsset(rel),
+          source: "config" as const,
+        };
+      });
+      for (const entry of checkedAssets) {
+        if (entry && !assetMap.has(entry.path)) {
+          assetMap.set(entry.path, entry);
         }
       }
     }
@@ -642,7 +854,11 @@ export async function loadWorkspace(config: ProjectConfig): Promise<Workspace> {
     for (const doc of documents) {
       scanTargets.push({ docPath: doc.path, source: doc.source });
       for (const rev of doc.revisions ?? []) {
-        scanTargets.push({ docPath: rev.path, source: rev.source });
+        if (!rev.removed && rev.path !== doc.path) {
+          scanTargets.push({ docPath: rev.path, source: rev.source });
+          // Also scan relative to the baseline document's directory for inherited assets.
+          scanTargets.push({ docPath: doc.path, source: rev.source });
+        }
       }
     }
     for (const item of review.items) {
@@ -727,13 +943,18 @@ export async function loadWorkspace(config: ProjectConfig): Promise<Workspace> {
       const rooted = parsed.path.startsWith("@/");
       const stripped = rooted ? parsed.path.slice(2) : parsed.path;
       if (!stripped || EXTERNAL_OR_ABSOLUTE_PATH.test(stripped)) return undefined;
-      const direct = lookupAsset(stripped, fromDocumentPath, rooted);
+      const fallbackBaseDoc =
+        fromDocumentPath && !rooted ? revisionToBaseDoc.get(fromDocumentPath) : undefined;
+      const tryLookup = (candidate: string) =>
+        lookupAsset(candidate, fromDocumentPath, rooted) ??
+        (fallbackBaseDoc ? lookupAsset(candidate, fallbackBaseDoc, false) : undefined);
+      const direct = tryLookup(stripped);
       if (direct) return direct;
       if (stripped.includes("%")) {
         try {
           const decoded = decodeURIComponent(stripped).replaceAll("\\", "/");
           if (decoded && decoded !== stripped && !EXTERNAL_OR_ABSOLUTE_PATH.test(decoded)) {
-            return lookupAsset(decoded, fromDocumentPath, rooted);
+            return tryLookup(decoded);
           }
         } catch {
           // Malformed percent-encoding stays unresolved.
@@ -753,5 +974,117 @@ export async function loadWorkspace(config: ProjectConfig): Promise<Workspace> {
   } catch (error) {
     if (error instanceof SourceError) throw error;
     throw new SourceError(error instanceof Error ? error.message : String(error), { cause: error });
+  }
+}
+
+interface StatStamp {
+  abs: string;
+  isDir: boolean;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  size: bigint;
+  ino: bigint;
+}
+
+async function captureStamp(abs: string, isDir: boolean): Promise<StatStamp | undefined> {
+  try {
+    const info = await stat(abs, { bigint: true });
+    return {
+      abs,
+      isDir,
+      mtimeNs: info.mtimeNs,
+      ctimeNs: info.ctimeNs,
+      size: isDir ? 0n : info.size,
+      ino: info.ino,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function collectTrackedPaths(
+  config: ProjectConfig,
+  workspace: Workspace,
+): Array<{ abs: string; isDir: boolean }> {
+  const files = new Set<string>();
+  const dirs = new Set<string>([resolve(config.root)]);
+  if (config.configPath) files.add(resolve(config.configPath));
+  for (const rev of config.revisions) dirs.add(resolve(config.root, rev.dir));
+  const trackFile = (relPath: string) => {
+    const abs = resolve(config.root, relPath);
+    files.add(abs);
+    dirs.add(dirname(abs));
+  };
+  for (const doc of workspace.documents) {
+    trackFile(doc.path);
+    for (const rev of doc.revisions ?? []) {
+      if (!rev.removed) trackFile(rev.path);
+    }
+  }
+  for (const asset of workspace.assets) {
+    trackFile(asset.path);
+  }
+  return [
+    ...[...files].map((abs) => ({ abs, isDir: false })),
+    ...[...dirs].map((abs) => ({ abs, isDir: true })),
+  ];
+}
+
+/**
+ * Per-instance workspace cache backed by nanosecond filesystem stat stamps (`mtimeNs`, `ctimeNs`,
+ * `size`, `ino`) on all loaded documents, assets, and their parent directories.
+ * Preserves "edit file, refresh page immediately sees change" while eliminating redundant full
+ * reloads during concurrent requests (e.g. multiple inline images on a document page).
+ */
+export class WorkspaceCache {
+  private cached: { workspace: Workspace; stamps: StatStamp[] } | undefined;
+  private inFlight: Promise<Workspace> | undefined;
+
+  constructor(private readonly config: ProjectConfig) {}
+
+  invalidate(): void {
+    this.cached = undefined;
+  }
+
+  get(): Promise<Workspace> {
+    if (this.inFlight) return this.inFlight;
+    const promise = this.resolveWorkspace().finally(() => {
+      if (this.inFlight === promise) this.inFlight = undefined;
+    });
+    this.inFlight = promise;
+    return promise;
+  }
+
+  private async resolveWorkspace(): Promise<Workspace> {
+    if (this.cached && (await this.isFresh(this.cached.stamps))) {
+      return this.cached.workspace;
+    }
+    try {
+      const workspace = await loadWorkspace(this.config);
+      const tracked = collectTrackedPaths(this.config, workspace);
+      const rawStamps = await mapConcurrent(tracked, IO_CONCURRENCY, ({ abs, isDir }) =>
+        captureStamp(abs, isDir),
+      );
+      const stamps = rawStamps.filter((item): item is StatStamp => item !== undefined);
+      this.cached = { workspace, stamps };
+      return workspace;
+    } catch (error) {
+      this.cached = undefined;
+      throw error;
+    }
+  }
+
+  private async isFresh(stamps: readonly StatStamp[]): Promise<boolean> {
+    const checks = await mapConcurrent(stamps, IO_CONCURRENCY, async (stamp) => {
+      const current = await captureStamp(stamp.abs, stamp.isDir);
+      if (!current) return false;
+      return (
+        current.mtimeNs === stamp.mtimeNs &&
+        current.ctimeNs === stamp.ctimeNs &&
+        current.size === stamp.size &&
+        current.ino === stamp.ino
+      );
+    });
+    return checks.every(Boolean);
   }
 }

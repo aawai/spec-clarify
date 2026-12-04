@@ -192,7 +192,9 @@ export function collectGalleryItems(
   if (!clicked) return { items: [], index: -1 };
 
   const scope =
-    trigger.closest(".prose.doc, .detail-sheet, .asset-grid--images, .doc-sidebar") ?? doc.body;
+    trigger.closest(
+      ".prose.doc, .detail-sheet, .asset-grid--images, .doc-sidebar, .drawer-scroll",
+    ) ?? doc.body;
   const selector = scope?.matches(".prose, .fields")
     ? "a[data-image-viewer], img"
     : "a[data-image-viewer], .prose img, .fields img";
@@ -258,11 +260,25 @@ export function initImageViewer(
     return { close: () => {}, dispose: () => {} };
   }
 
+  const VIEWER_BG_KEY = "spec-clarify:viewer-bg";
+  const preferredBg = (): "light" | "dark" => {
+    try {
+      const stored = win?.localStorage?.getItem(VIEWER_BG_KEY);
+      if (stored === "light" || stored === "dark") return stored;
+    } catch {
+      // Ignore storage access errors.
+    }
+    const scheme = doc.documentElement?.dataset.colorScheme;
+    if (scheme === "dark") return "dark";
+    if (scheme === "light") return "light";
+    return win?.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light";
+  };
+
   let items: GalleryItem[] = [];
   let currentIndex = -1;
   let loadToken = 0;
   let transform: ViewerTransform = { scale: 1, tx: 0, ty: 0 };
-  let canvasBg: "light" | "dark" = "light";
+  let canvasBg: "light" | "dark" = preferredBg();
 
   const activePointers = new Map<number, { x: number; y: number }>();
   let draggingPointerId: number | null = null;
@@ -301,11 +317,18 @@ export function initImageViewer(
     applyTransform();
   };
 
-  const setCanvasBg = (next: "light" | "dark") => {
+  const setCanvasBg = (next: "light" | "dark", persist = false) => {
     canvasBg = next;
     stageEl.dataset.canvasBg = next;
     if (bgToggleBtn) {
       bgToggleBtn.textContent = next === "light" ? "浅色衬底" : "深色衬底";
+    }
+    if (persist) {
+      try {
+        win?.localStorage?.setItem(VIEWER_BG_KEY, next);
+      } catch {
+        // Ignore storage errors.
+      }
     }
   };
 
@@ -424,7 +447,7 @@ export function initImageViewer(
     else dialog.open = false;
   };
 
-  setCanvasBg("light");
+  setCanvasBg(canvasBg);
   applyTransform();
 
   // Document-level progressive enhancement delegation (works across Master-Detail swaps).
@@ -448,6 +471,14 @@ export function initImageViewer(
       const { items: gallery, index } = collectGalleryItems(trigger, doc, win);
       if (gallery.length === 0 || index < 0) return;
 
+      const parentDrawer = trigger.closest("ui-drawer") as
+        | (HTMLElement & { open?: boolean; api?: { close?: () => void } })
+        | null;
+      if (parentDrawer?.open) {
+        if (parentDrawer.api?.close) parentDrawer.api.close();
+        else parentDrawer.open = false;
+      }
+
       event.preventDefault();
       openViewer(gallery, index);
     },
@@ -461,7 +492,7 @@ export function initImageViewer(
   fitToggleBtn?.addEventListener("click", () => toggleFitOrActual(), { signal });
   bgToggleBtn?.addEventListener(
     "click",
-    () => setCanvasBg(canvasBg === "light" ? "dark" : "light"),
+    () => setCanvasBg(canvasBg === "light" ? "dark" : "light", true),
     { signal },
   );
   prevBtn?.addEventListener("click", () => stepImage(-1), { signal });
@@ -497,12 +528,21 @@ export function initImageViewer(
   // Pointer drag-to-pan & two-finger pinch-to-zoom.
   const clearPointer = (pointerId: number) => {
     activePointers.delete(pointerId);
-    if (draggingPointerId === pointerId) {
-      draggingPointerId = null;
-      stageEl.dataset.dragging = "false";
-    }
     if (activePointers.size < 2) {
       lastPinchDistance = 0;
+    }
+    if (activePointers.size === 1 && transform.scale > 1.01) {
+      // Seamlessly hand off to single-finger pan when lifting one finger after a pinch.
+      const remainingId = activePointers.keys().next().value;
+      if (remainingId !== undefined) {
+        draggingPointerId = remainingId;
+        stageEl.dataset.dragging = "true";
+        return;
+      }
+    }
+    if (draggingPointerId === pointerId || activePointers.size === 0) {
+      draggingPointerId = null;
+      stageEl.dataset.dragging = "false";
     }
   };
 

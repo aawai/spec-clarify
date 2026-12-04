@@ -1,12 +1,12 @@
 import { html } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
 import { STATUS_LABELS, type ItemStatus } from "../clarification.js";
-import { ROLE_LABELS, type User } from "../store/users.js";
+import { isAdmin, ROLE_LABELS, type User } from "../store/users.js";
 import { CLIENT_SCRIPT, STYLESHEETS } from "./style.js";
 
 export type Html = HtmlEscapedString | Promise<HtmlEscapedString>;
 
-export type NavSection = "items" | "docs" | "account";
+export type NavSection = "items" | "docs" | "activity" | "account" | "admin";
 
 export const THEME_COOKIE = "spec_clarify_theme";
 export const COLOR_SCHEMES = ["system", "light", "dark"] as const;
@@ -345,6 +345,37 @@ function imageViewerDialog(): Html {
   </ui-dialog>`;
 }
 
+function confirmDialog(): Html {
+  return html`<ui-dialog id="confirm-dialog" class="confirm-dialog">
+    <ui-dialog-backdrop hidden></ui-dialog-backdrop>
+    <ui-dialog-content hidden>
+      <div class="dialog-head">
+        <div>
+          <ui-dialog-title data-confirm-title>请确认操作</ui-dialog-title>
+        </div>
+        <ui-dialog-close>
+          <button type="button" class="icon-btn" data-variant="ghost" aria-label="关闭">×</button>
+        </ui-dialog-close>
+      </div>
+      <p class="confirm-dialog__message" data-confirm-message></p>
+      <div class="confirm-dialog__actions">
+        <ui-dialog-close>
+          <ui-button>
+            <button type="button" data-variant="ghost" data-size="sm" data-confirm-cancel>
+              取消
+            </button>
+          </ui-button>
+        </ui-dialog-close>
+        <ui-button>
+          <button type="button" data-variant="solid" data-size="sm" data-confirm-accept>
+            确认
+          </button>
+        </ui-button>
+      </div>
+    </ui-dialog-content>
+  </ui-dialog>`;
+}
+
 export function layout(options: LayoutOptions, body: Html): Html {
   const {
     siteTitle,
@@ -377,7 +408,11 @@ export function layout(options: LayoutOptions, body: Html): Html {
         ${STYLESHEETS.map((sheet) => html`<link rel="stylesheet" href="${sheet.href}" />`)}
         <script type="module" src="${CLIENT_SCRIPT.href}" data-spec-clarify-client></script>
       </head>
-      <body data-page="${pageKind}" ${devReloadId ? html` data-dev-reload="${devReloadId}"` : ""}>
+      <body
+        data-page="${pageKind}"
+        ${user ? html` data-user-id="${user.id}"` : ""}
+        ${devReloadId ? html` data-dev-reload="${devReloadId}"` : ""}
+      >
         <ui-preferences data-color-scheme-host>
           ${
             hideHeader
@@ -397,6 +432,8 @@ export function layout(options: LayoutOptions, body: Html): Html {
                               <nav class="top-nav" aria-label="主导航">
                                 ${navLink("items", "/", "待澄清项")}
                                 ${navLink("docs", "/docs", "项目文档")}
+                                ${navLink("activity", "/activity", "最近动态")}
+                                ${isAdmin(user.role) ? navLink("admin", "/admin/users", "管理后台") : ""}
                               </nav>`
                           : ""
                       }
@@ -473,10 +510,31 @@ export function layout(options: LayoutOptions, body: Html): Html {
                                           <dl class="shortcut-list">
                                             <dt><kbd class="kbd">C</kbd></dt>
                                             <dd>聚焦澄清或评论框</dd>
+                                            <dt><kbd class="kbd">R</kbd></dt>
+                                            <dd>聚焦评论框</dd>
                                             <dt><kbd class="kbd" data-mod-enter>⌘↵</kbd></dt>
                                             <dd>提交当前输入框（澄清且有下一条时自动跳转）</dd>
                                             <dt><kbd class="kbd">?</kbd></dt>
                                             <dd>显示快捷键</dd>
+                                          </dl>
+                                        </div>
+                                        <div class="shortcut-group">
+                                          <h3 class="shortcut-group__title">图片查看器</h3>
+                                          <dl class="shortcut-list">
+                                            <dt>
+                                              <kbd class="kbd">←</kbd><kbd class="kbd">→</kbd>
+                                            </dt>
+                                            <dd>切换上一张 / 下一张图片</dd>
+                                            <dt>
+                                              <kbd class="kbd">+</kbd><kbd class="kbd">−</kbd>
+                                            </dt>
+                                            <dd>放大 / 缩小</dd>
+                                            <dt>
+                                              <kbd class="kbd">0</kbd><kbd class="kbd">1</kbd>
+                                            </dt>
+                                            <dd>适应窗口 / 1:1 原始尺寸</dd>
+                                            <dt><kbd class="kbd">Esc</kbd></dt>
+                                            <dd>关闭查看器</dd>
                                           </dl>
                                         </div>
                                       </div>
@@ -485,6 +543,31 @@ export function layout(options: LayoutOptions, body: Html): Html {
                                 : ""
                             }
                             ${themeMenu(colorScheme)}
+                            <ui-menu class="rail-mobile-menu">
+                              <ui-menu-trigger>
+                                <button
+                                  type="button"
+                                  class="icon-btn"
+                                  data-variant="ghost"
+                                  aria-label="更多功能"
+                                  title="更多功能"
+                                >
+                                  ⋯
+                                </button>
+                              </ui-menu-trigger>
+                              <ui-menu-content side="bottom" align="end" hidden>
+                                <ui-menu-item><a href="/activity">最近动态</a></ui-menu-item>
+                                ${
+                                  isAdmin(user.role)
+                                    ? html`<ui-menu-item
+                                        ><a href="/admin/users">管理后台</a></ui-menu-item
+                                      >`
+                                    : ""
+                                }
+                                <ui-menu-item><a href="/export.md">导出全部记录</a></ui-menu-item>
+                                <ui-menu-item><a href="/account">账号与外观</a></ui-menu-item>
+                              </ui-menu-content>
+                            </ui-menu>
                             <span class="top-rail__sep" aria-hidden="true"></span>
                             <ui-button>
                               <a
@@ -500,7 +583,12 @@ export function layout(options: LayoutOptions, body: Html): Html {
                             </ui-button>
                             <form method="post" action="/logout" class="rail-logout-form">
                               <ui-button>
-                                <button type="submit" data-variant="ghost" data-size="sm">
+                                <button
+                                  type="submit"
+                                  data-variant="ghost"
+                                  data-size="sm"
+                                  data-agent-confirm="退出当前登录会话"
+                                >
                                   退出登录
                                 </button>
                               </ui-button>
@@ -510,7 +598,13 @@ export function layout(options: LayoutOptions, body: Html): Html {
                     }
                   </header>
                   <main class="app-stage">${body}</main>
-                  ${user ? imageViewerDialog() : ""}`
+                  <div
+                    id="sr-announcer"
+                    class="sr-only"
+                    aria-live="polite"
+                    aria-atomic="true"
+                  ></div>
+                  ${user ? html`${imageViewerDialog()}${confirmDialog()}` : ""}`
           }
         </ui-preferences>
       </body>

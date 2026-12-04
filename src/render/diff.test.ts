@@ -60,3 +60,17 @@ test("formatUnifiedDiff renders standard hunks with context and handles added/un
   assert.match(patch, /-row 2\n\+row 2b/);
   assert.match(patch, /-row 14\n\+row 14b/);
 });
+
+test("diffLines and renderDiffHtml degrade cleanly on very large rewrites without OOM", () => {
+  const oldDoc = Array.from({ length: 5000 }, (_, i) => `old-line-${i}`).join("\n");
+  const newDoc = Array.from({ length: 5000 }, (_, i) => `new-line-${i}`).join("\n");
+  const start = Date.now();
+  const lines = diffLines(oldDoc, newDoc);
+  const html = renderDiffHtml(oldDoc, newDoc);
+  const elapsed = Date.now() - start;
+  assert.equal(lines.filter((l) => l.type === "del").length, 5000);
+  assert.equal(lines.filter((l) => l.type === "add").length, 5000);
+  assert.match(html, /diff__row--del/);
+  assert.match(html, /diff__row--add/);
+  assert.ok(elapsed < 5000, `Expected bounded runtime, took ${elapsed}ms`);
+});

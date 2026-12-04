@@ -3,7 +3,13 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { buildConfigJsonSchema, loadProjectConfig, loadWorkspace, SourceError } from "./project.js";
+import {
+  buildConfigJsonSchema,
+  loadProjectConfig,
+  loadWorkspace,
+  SourceError,
+  WorkspaceCache,
+} from "./project.js";
 
 async function withProject(
   files: Record<string, string>,
@@ -420,6 +426,45 @@ test("auto-discovers document-referenced local attachments as runtime fallback w
         ["docs/小包客户预报及余额监控/图片和附件/模板.xlsx", "config"],
       ],
     );
+
+    // Explicit wildcard assets glob must still exclude dotfiles (.git, .env) and node_modules
+    await mkdir(join(projectDir, ".git"), { recursive: true });
+    await writeFile(join(projectDir, ".git/config"), "[core]\n");
+    await writeFile(join(projectDir, ".env"), "SECRET=1\n");
+    await mkdir(join(projectDir, "node_modules/pkg"), { recursive: true });
+    await writeFile(join(projectDir, "node_modules/pkg/file.png"), Buffer.from([1, 2, 3]));
+    await writeFile(
+      join(projectDir, "spec-clarify.config.json"),
+      JSON.stringify({
+        documents: ["docs/**/*.md"],
+        assets: ["**/*"],
+        reviews: [{ path: "docs/review.md" }],
+      }),
+    );
+    const wildcard = await loadWorkspace(
+      await loadProjectConfig(join(projectDir, "spec-clarify.config.json")),
+    );
+    const wildcardPaths = wildcard.assets.map((a) => a.path);
+    assert.ok(wildcardPaths.includes("docs/小包客户预报及余额监控/图片和附件/001.png"));
+    assert.ok(
+      !wildcardPaths.some((p) => p.includes(".git") || p === ".env" || p.includes("node_modules")),
+    );
+
+    // WorkspaceCache reuses workspace when files are untouched and invalidates immediately on edits
+    const wildcardConfig = await loadProjectConfig(join(projectDir, "spec-clarify.config.json"));
+    const cache = new WorkspaceCache(wildcardConfig);
+    const first = await cache.get();
+    const [second, third] = await Promise.all([cache.get(), cache.get()]);
+    assert.equal(first, second);
+    assert.equal(second, third);
+
+    await writeFile(
+      join(projectDir, "docs/review.md"),
+      "# 审核\n\n## 组\n\n### A1 新标题\n\n- 文档：docs/小包客户预报及余额监控/spec.md\n\n正文已修改\n",
+    );
+    const refreshed = await cache.get();
+    assert.notEqual(refreshed, first);
+    assert.equal(refreshed.review.items[0]?.title, "新标题");
   } finally {
     await rm(outer, { recursive: true, force: true });
   }

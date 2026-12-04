@@ -29,12 +29,12 @@ const RELATED_LABELS = new Set(["相关", "related"]);
 
 /** `path` is the review document's project-relative path; it scopes group keys and line links. */
 export function parseMarkdownReview(source: string, path: string): ParsedReview {
-  const lines = source.split("\n");
+  const lines = source.replace(/\r\n?/g, "\n").split("\n");
   const groups: ReviewGroup[] = [];
   const drafts: ItemDraft[] = [];
   let group: ReviewGroup | undefined;
   let item: { draft: ItemDraft; start: number; metaDone: boolean; body: string[] } | undefined;
-  let fence: string | undefined;
+  let fence: { char: string; length: number; startLine: number } | undefined;
 
   const closeItem = () => {
     if (!item) return;
@@ -45,11 +45,29 @@ export function parseMarkdownReview(source: string, path: string): ParsedReview 
 
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index] ?? "";
-    const fenceMark = /^(`{3,}|~{3,})/.exec(line)?.[1];
-    if (fenceMark && (!fence || fenceMark.startsWith(fence))) {
-      fence = fence ? undefined : fenceMark;
+    let isFenceLine = false;
+    if (fence) {
+      const closeMatch = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
+      if (
+        closeMatch?.[1] &&
+        closeMatch[1][0] === fence.char &&
+        closeMatch[1].length >= fence.length
+      ) {
+        fence = undefined;
+        isFenceLine = true;
+      }
+    } else {
+      const openMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch?.[1]) {
+        const mark = openMatch[1];
+        const info = openMatch[2] ?? "";
+        if (mark[0] !== "`" || !info.includes("`")) {
+          fence = { char: mark[0]!, length: mark.length, startLine: index + 1 };
+          isFenceLine = true;
+        }
+      }
     }
-    const heading = fence || fenceMark ? undefined : /^(#{2,3}) (.+)$/.exec(line);
+    const heading = fence || isFenceLine ? undefined : /^(#{2,3}) (.+)$/.exec(line);
 
     if (heading?.[1] === "##") {
       closeItem();
@@ -108,6 +126,9 @@ export function parseMarkdownReview(source: string, path: string): ParsedReview 
     item.metaDone = true;
     item.body.push(line);
     if (line.trim()) item.draft.endLine = index + 1;
+  }
+  if (fence) {
+    throw new Error(`Line ${fence.startLine}: unclosed fenced code block`);
   }
   closeItem();
   return { groups, drafts };

@@ -13,6 +13,8 @@ export interface ExcerptLine {
   text: string;
   /** Whether a reference points at this line, as opposed to surrounding context. */
   hit: boolean;
+  /** True when the line belongs to a fenced or indented code block and must stay literal. */
+  code?: boolean;
 }
 
 export interface ExcerptWindow {
@@ -37,6 +39,12 @@ const MAX_WINDOW_LINES = 40;
 
 const markdown = new MarkdownIt({ html: true });
 
+export interface ExcerptStructure {
+  headingLines: Set<number>;
+  verbatimLines: Set<number>;
+  codeLines: Set<number>;
+}
+
 /**
  * Source lines around every reference, one excerpt per document in order of first reference.
  * Ranges whose context overlaps or touches share a window, so each line is shown once.
@@ -44,6 +52,7 @@ const markdown = new MarkdownIt({ html: true });
 export function buildExcerpts(
   refs: readonly DocRef[],
   source: (path: string) => string | undefined,
+  structureCache?: Map<string, ExcerptStructure>,
 ): Excerpt[] {
   const byPath = new Map<string, DocRef[]>();
   for (const ref of refs) byPath.set(ref.path, [...(byPath.get(ref.path) ?? []), ref]);
@@ -54,20 +63,28 @@ export function buildExcerpts(
     if (text === undefined) continue;
     const lines = text.split("\n");
     // Use parsed headings rather than a line-only regex so fenced and indented code stays intact.
-    const headingLines = new Set<number>();
-    const verbatimLines = new Set<number>();
-    for (const token of markdown.parse(text, {})) {
-      if (!token.map) continue;
-      if (token.type === "heading_open" && token.markup.startsWith("#")) {
-        headingLines.add(token.map[0] + 1);
-      } else if (
-        token.type === "fence" ||
-        token.type === "code_block" ||
-        token.type === "html_block"
-      ) {
-        for (let line = token.map[0] + 1; line <= token.map[1]; line++) verbatimLines.add(line);
+    let structure = structureCache?.get(path);
+    if (!structure) {
+      const headingLines = new Set<number>();
+      const verbatimLines = new Set<number>();
+      const codeLines = new Set<number>();
+      for (const token of markdown.parse(text, {})) {
+        if (!token.map) continue;
+        if (token.type === "heading_open" && token.markup.startsWith("#")) {
+          headingLines.add(token.map[0] + 1);
+        } else if (token.type === "fence" || token.type === "code_block") {
+          for (let line = token.map[0] + 1; line <= token.map[1]; line++) {
+            verbatimLines.add(line);
+            codeLines.add(line);
+          }
+        } else if (token.type === "html_block") {
+          for (let line = token.map[0] + 1; line <= token.map[1]; line++) verbatimLines.add(line);
+        }
       }
+      structure = { headingLines, verbatimLines, codeLines };
+      structureCache?.set(path, structure);
     }
+    const { headingLines, verbatimLines, codeLines } = structure;
     const hits = new Set<number>();
     const spans: { start: number; end: number }[] = [];
     for (const ref of [...docRefs].sort((a, b) => a.start - b.start)) {
@@ -87,6 +104,7 @@ export function buildExcerpts(
             ? line.replace(/^ {0,3}#{1,6}(?:[ \t]+|$)/, "").replace(/[ \t]+#+[ \t]*$/, "")
             : line,
           hit: hits.has(number),
+          ...(codeLines.has(number) ? { code: true } : {}),
         };
       });
       // Keep referenced blank lines, but suppress redundant and edge-only context whitespace.
@@ -131,4 +149,157 @@ export function parseAnchoredComment(body: string): AnchoredComment | undefined 
   const content = match[3]?.trim() ?? "";
   if (!path || !Number.isSafeInteger(line) || line < 1 || !content) return undefined;
   return { path, line, body: content };
+}
+
+export interface AnchorContext {
+  lineText: string;
+  contextBefore: string;
+  contextAfter: string;
+}
+
+export interface AnchorSignature extends AnchorContext {
+  lineNumber: number;
+}
+
+export type RelocatedAnchor =
+  | { status: "exact"; line: number }
+  | { status: "relocated"; line: number; originalLine: number }
+  | { status: "drifted"; originalLine: number };
+
+const ANCHOR_CONTEXT_RADIUS = 2;
+
+function normalizeAnchorLine(text: string): string {
+  return text.replace(/\r\n/g, "\n").trim();
+}
+
+function splitSourceLines(source: string): string[] {
+  return source.replace(/\r\n/g, "\n").split("\n");
+}
+
+/** Extracts the target line and up to 2 lines of surrounding context for anti-drift anchoring. */
+export function extractAnchorContext(
+  source: string,
+  lineNumber: number,
+): AnchorContext | undefined {
+  const lines = splitSourceLines(source);
+  if (!Number.isSafeInteger(lineNumber) || lineNumber < 1 || lineNumber > lines.length) {
+    return undefined;
+  }
+  const lineText = lines[lineNumber - 1] ?? "";
+  const contextBefore = lines
+    .slice(Math.max(0, lineNumber - 1 - ANCHOR_CONTEXT_RADIUS), lineNumber - 1)
+    .join("\n");
+  const contextAfter = lines
+    .slice(lineNumber, Math.min(lines.length, lineNumber + ANCHOR_CONTEXT_RADIUS))
+    .join("\n");
+  return { lineText, contextBefore, contextAfter };
+}
+
+function scoreContextMatch(
+  lines: readonly string[],
+  candidateLine: number,
+  expectedBefore: string,
+  expectedAfter: string,
+): number {
+  const actualBefore = lines
+    .slice(Math.max(0, candidateLine - 1 - ANCHOR_CONTEXT_RADIUS), candidateLine - 1)
+    .map(normalizeAnchorLine);
+  const actualAfter = lines
+    .slice(candidateLine, Math.min(lines.length, candidateLine + ANCHOR_CONTEXT_RADIUS))
+    .map(normalizeAnchorLine);
+  const wantBefore = expectedBefore
+    ? splitSourceLines(expectedBefore).map(normalizeAnchorLine)
+    : [];
+  const wantAfter = expectedAfter ? splitSourceLines(expectedAfter).map(normalizeAnchorLine) : [];
+
+  let score = 0;
+  if (wantBefore.some(Boolean) && actualBefore.join("\n") === wantBefore.join("\n")) {
+    score += 2;
+  }
+  if (wantAfter.some(Boolean) && actualAfter.join("\n") === wantAfter.join("\n")) {
+    score += 2;
+  }
+  // Compare immediate neighbours (closest lines above and below).
+  const wantPrev = wantBefore.at(-1);
+  const actualPrev = actualBefore.at(-1);
+  if (wantPrev && actualPrev === wantPrev) score += 2;
+  const wantNext = wantAfter[0];
+  const actualNext = actualAfter[0];
+  if (wantNext && actualNext === wantNext) score += 2;
+  // Compare second-hop neighbours if present.
+  if (wantBefore.length >= 2 && actualBefore.length >= 2) {
+    const wantPrev2 = wantBefore.at(-2);
+    if (wantPrev2 && actualBefore.at(-2) === wantPrev2) score += 1;
+  }
+  if (wantAfter.length >= 2 && actualAfter.length >= 2) {
+    const wantNext2 = wantAfter[1];
+    if (wantNext2 && actualAfter[1] === wantNext2) score += 1;
+  }
+  return score;
+}
+
+/**
+ * Verifies whether a stored inline comment anchor still points to the same line in `source`,
+ * relocating it within `±windowRadius` lines when surrounding edits shifted line numbers,
+ * or marking it `drifted` when the line was rewritten/removed or cannot be disambiguated.
+ */
+export function relocateAnchor(
+  anchor: AnchorSignature,
+  source: string,
+  windowRadius = 40,
+): RelocatedAnchor {
+  const lines = splitSourceLines(source);
+  const target = normalizeAnchorLine(anchor.lineText);
+  const hasContext = Boolean(
+    normalizeAnchorLine(anchor.contextBefore) || normalizeAnchorLine(anchor.contextAfter),
+  );
+
+  // 1. Exact position check.
+  if (anchor.lineNumber >= 1 && anchor.lineNumber <= lines.length) {
+    if (normalizeAnchorLine(lines[anchor.lineNumber - 1] ?? "") === target) {
+      if (target !== "") {
+        return { status: "exact", line: anchor.lineNumber };
+      }
+      // Blank-line anchors require context agreement to count as exact.
+      const exactScore = scoreContextMatch(
+        lines,
+        anchor.lineNumber,
+        anchor.contextBefore,
+        anchor.contextAfter,
+      );
+      if (exactScore >= 2) return { status: "exact", line: anchor.lineNumber };
+    }
+  }
+
+  // 2. Search within ±windowRadius lines for matching line text.
+  const minLine = Math.max(1, anchor.lineNumber - windowRadius);
+  const maxLine = Math.min(lines.length, anchor.lineNumber + windowRadius);
+  const candidates: Array<{ line: number; score: number; distance: number }> = [];
+  for (let line = minLine; line <= maxLine; line++) {
+    if (normalizeAnchorLine(lines[line - 1] ?? "") !== target) continue;
+    const score = scoreContextMatch(lines, line, anchor.contextBefore, anchor.contextAfter);
+    if (target === "" && score < 2) continue;
+    candidates.push({ line, score, distance: Math.abs(line - anchor.lineNumber) });
+  }
+
+  if (candidates.length === 0) {
+    return { status: "drifted", originalLine: anchor.lineNumber };
+  }
+
+  candidates.sort((a, b) => b.score - a.score || a.distance - b.distance);
+  const best = candidates[0]!;
+  // If multiple identical lines exist and none match any stored context, treat as ambiguous drift.
+  if (candidates.length > 1 && best.score === 0 && hasContext) {
+    return { status: "drifted", originalLine: anchor.lineNumber };
+  }
+  // If top two candidates tie on both context score and distance, refuse to guess.
+  const second = candidates[1];
+  if (second && second.score === best.score && second.distance === best.distance) {
+    return { status: "drifted", originalLine: anchor.lineNumber };
+  }
+
+  if (best.line === anchor.lineNumber) {
+    return { status: "exact", line: best.line };
+  }
+  return { status: "relocated", line: best.line, originalLine: anchor.lineNumber };
 }

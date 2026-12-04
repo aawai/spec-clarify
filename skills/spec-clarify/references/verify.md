@@ -21,16 +21,15 @@
 
 ## 三层检查清单（按序执行）
 
-### 第 1 层：结构、适配器与配置硬校验（阻断级）
+### 第 1 层：结构、适配器与确定性静态硬校验（阻断级）
 
-1. 定位 `spec-clarify.config.json` 并运行校验，记录全部报错与退出码：
+1. 定位 `spec-clarify.config.json` 并优先运行确定性静态质检，记录全部 `error` / `warning` 诊断与退出码：
    ```sh
-   npx --no-install -- spec-clarify check -c <配置文件>
+   npx --no-install -- spec-clarify check --json -c <配置文件>
    ```
-   - 若用户指定了尚未列入 `reviews` 的 `@review.md`（或项目尚无配置），明确指出 `check` 未覆盖该文件，并按 `format.md` 直接核查标题层级、编号格式与唯一性、分组唯一性。
-   - 若 `check` 提示「存在未在配置 `assets` 中声明的引用资源」，记为**警告**并附建议 `assets` glob。
-2. 核查 `reviews[].adapter`：对 `"adapter": "prd-review"` 仅执行 `check` 与引用真实性核验并标明适配器类型，**禁止**套用默认 `markdown` 规则或用 `--fix` 改写；默认 `markdown` 适配器继续执行全部检查。
-3. 若配置了 `severities`，核对所有条目 `严重度` 均在允许列表中（未命中标为**警告**）。
+   - `check --json` 已自动执行结构解析及确定性静态校验：`INVALID_DEFAULT_DOC`、`LINE_OUT_OF_RANGE`、`ORPHAN_BARE_LINE_REF`（阻断级 `error`），以及 `BROKEN_DOC_REF`、`BACKTICK_LINE_REF`、`UNKNOWN_SEVERITY`、`INVALID_RELATED_ID`、`DUPLICATE_META_KEY`、`BROKEN_META_AFTER_BLANK`、`SUSPICIOUS_ITEM_HEADING`、`EXCERPT_TRUNCATED`、`FALLBACK_ASSET`、`UNDECLARED_ASSET_REF`（`warning`，加 `--strict` 可在 CI 中阻断）。
+   - 直接消费 `diagnostics` 列表逐条归类，**无需再用上下文肉眼重复核对上述静态规则**；仅对尚未列入 `reviews` 的 `@review.md`（或项目尚无配置）手工补查。
+2. 核查 `reviews[].adapter`：对 `"adapter": "prd-review"` 仅执行 `check` 与引用真实性核验并标明适配器类型，**禁止**套用默认 `markdown` 规则或用 `--fix` 改写；默认 `markdown` 适配器继续执行第 2–3 层语义与源码核验。
 
 ### 第 2 层：引用真实性与格式软规范（高优先级）
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -479,6 +479,340 @@ test("help, per-command help, typo suggestions, unknown options, user commands, 
     assert.equal(exported.stdout, "");
     assert.match(exported.stderr, /已导出澄清记录/);
     assert.match(await readFile(join(dir, "out.md"), "utf8"), /# 账号测试 澄清记录/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("read-only export and user list do not create an empty database, and export -o creates parent dirs", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-cli-ro-"));
+  try {
+    await writeFile(join(dir, "review.md"), "# 审核\n\n## 组\n\n### A1 标题\n\n正文。\n");
+    await writeFile(
+      join(dir, "spec-clarify.config.json"),
+      JSON.stringify({
+        title: "只读测试",
+        documents: [],
+        reviews: [{ path: "review.md" }],
+        database: "data/spec-clarify.db",
+      }),
+    );
+
+    const exportedStdout = await execFileAsync(process.execPath, [...TSX_ARGS, "export"], {
+      cwd: dir,
+    });
+    assert.match(exportedStdout.stdout, /# 只读测试 澄清记录/);
+    await assert.rejects(() => access(join(dir, "data/spec-clarify.db")));
+
+    const listedUsers = await execFileAsync(process.execPath, [...TSX_ARGS, "user", "list"], {
+      cwd: dir,
+    });
+    assert.match(listedUsers.stdout, /暂无账号|0/);
+    await assert.rejects(() => access(join(dir, "data/spec-clarify.db")));
+
+    const exportedFile = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "export", "-o", "nested/reports/clarifications.md"],
+      { cwd: dir },
+    );
+    assert.match(exportedFile.stderr, /已导出澄清记录/);
+    assert.match(
+      await readFile(join(dir, "nested/reports/clarifications.md"), "utf8"),
+      /# 只读测试 澄清记录/,
+    );
+    await assert.rejects(() => access(join(dir, "data/spec-clarify.db")));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("M1 CLI suite: option whitelist, check --strict/--json, init flags, user rename/import, batch ack, filtered export, backup, mcp formats", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-cli-m1-"));
+  try {
+    // 1. Subcommand option whitelist rejects unrelated flags
+    await assert.rejects(
+      execFileAsync(process.execPath, [...TSX_ARGS, "check", "--port", "8080"], { cwd: dir }),
+      /不支持选项 --port/,
+    );
+
+    // 2. Non-interactive init -y with full automation flags + --json
+    const initOut = await execFileAsync(
+      process.execPath,
+      [
+        ...TSX_ARGS,
+        "init",
+        "-y",
+        "--title",
+        "自动化项目",
+        "--documents",
+        "specs/*.md",
+        "--review",
+        "review.md",
+        "--severities",
+        "高,低",
+        "--gitignore",
+        "--admin-username",
+        "boss",
+        "--admin-name",
+        "负责人",
+        "--json",
+      ],
+      { cwd: dir },
+    );
+    const initJson = JSON.parse(initOut.stdout) as {
+      title: string;
+      gitignoreStatus: string;
+      admin?: { status: string; username: string; password?: string };
+    };
+    assert.equal(initJson.title, "自动化项目");
+    assert.equal(initJson.gitignoreStatus, "created");
+    assert.equal(initJson.admin?.status, "created");
+    assert.equal(initJson.admin?.username, "boss");
+    assert.ok(initJson.admin?.password);
+
+    // 3. check --json and --strict detect diagnostics with proper exit codes
+    await mkdir(join(dir, "specs"), { recursive: true });
+    await writeFile(join(dir, "specs/s.md"), "# 规格\n\n第3行\n");
+    await writeFile(
+      join(dir, "review.md"),
+      "# 审核\n\n## 组\n\n### A1 正常\n\n- 严重度：高\n- 文档：specs/s.md\n\n:3 正常引用。\n\n### A2 警告\n\n- 严重度：未知级别\n- 文档：specs/s.md\n\n:3 另一条。\n",
+    );
+    const checkJsonOut = await execFileAsync(process.execPath, [...TSX_ARGS, "check", "--json"], {
+      cwd: dir,
+    });
+    const checkData = JSON.parse(checkJsonOut.stdout) as {
+      ok: boolean;
+      strictOk: boolean;
+      diagnostics: Array<{ code: string }>;
+    };
+    assert.equal(checkData.ok, true);
+    assert.equal(checkData.strictOk, false);
+    assert.ok(checkData.diagnostics.some((d) => d.code === "UNKNOWN_SEVERITY"));
+
+    await assert.rejects(
+      execFileAsync(process.execPath, [...TSX_ARGS, "check", "--strict", "--json"], { cwd: dir }),
+    );
+
+    // 4. user error ordering, rename, role --role, import CSV, list --json
+    await assert.rejects(
+      execFileAsync(process.execPath, [...TSX_ARGS, "user", "unknowncmd"], { cwd: dir }),
+      /无效的 user 子命令/,
+    );
+    const renamed = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "user", "rename", "boss", "--name", "总负责人", "--json"],
+      { cwd: dir },
+    );
+    assert.equal(JSON.parse(renamed.stdout).displayName, "总负责人");
+
+    const csvPath = join(dir, "users.csv");
+    await writeFile(csvPath, "username,name,role\npm1,产品一,product\ndev1,研发一,engineer\n");
+    const imported = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "user", "import", csvPath, "--json"],
+      { cwd: dir },
+    );
+    assert.equal(JSON.parse(imported.stdout).created.length, 2);
+
+    const listJson = JSON.parse(
+      (await execFileAsync(process.execPath, [...TSX_ARGS, "user", "list", "--json"], { cwd: dir }))
+        .stdout,
+    ) as { users: Array<{ username: string }> };
+    assert.equal(listJson.users.length, 3);
+
+    // 5. Batch ack with ITEM:CLARIFICATION_ID + filtered export + online backup
+    const cfg = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
+    const ws = await loadWorkspace(cfg);
+    const db = await openDatabase(cfg.databasePath);
+    let c1 = 0;
+    let c2 = 0;
+    try {
+      const users = new UserStore(db);
+      const bossUser = (await users.byUsername("boss"))!;
+      const entries = new EntryStore(db);
+      const r1 = await entries.add({
+        itemId: "A1",
+        kind: "clarification",
+        userId: bossUser.id,
+        body: "A1 结论",
+        itemDigest: ws.review.items[0]!.digest,
+        baseClarificationId: 0,
+      });
+      const r2 = await entries.add({
+        itemId: "A2",
+        kind: "clarification",
+        userId: bossUser.id,
+        body: "A2 结论",
+        itemDigest: ws.review.items[1]!.digest,
+        baseClarificationId: 0,
+      });
+      if (r1.ok) c1 = r1.entry.id;
+      if (r2.ok) c2 = r2.entry.id;
+    } finally {
+      db.close();
+    }
+
+    const ackOut = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "ack", `A1:${c1}`, "--by", "qa", "--json"],
+      { cwd: dir },
+    );
+    const ackJson = JSON.parse(ackOut.stdout) as { succeeded: Array<{ itemId: string }> };
+    assert.equal(ackJson.succeeded[0]?.itemId, "A1");
+
+    // Filtered export for unapplied clarified items should include A2 only
+    const filteredExport = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "export", "--status", "clarified", "--applied", "false"],
+      { cwd: dir },
+    );
+    assert.match(filteredExport.stdout, /已按筛选条件导出子集/);
+    assert.match(filteredExport.stdout, /\| A2 \|/);
+    assert.doesNotMatch(filteredExport.stdout, /\| A1 \|/);
+
+    // Batch ack via --input JSON file
+    const batchFile = join(dir, "batch.json");
+    await writeFile(
+      batchFile,
+      JSON.stringify([{ itemId: "A2", clarificationId: c2, note: "批量回执" }]),
+    );
+    const batchAck = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "ack", "--input", batchFile, "--json"],
+      { cwd: dir },
+    );
+    assert.equal(JSON.parse(batchAck.stdout).succeeded[0]?.itemId, "A2");
+
+    // Online WAL-safe backup
+    const backupOut = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "backup", "backups/snap.db", "--json"],
+      { cwd: dir },
+    );
+    const backupJson = JSON.parse(backupOut.stdout) as { destination: string; bytes: number };
+    assert.ok(backupJson.bytes > 0);
+    const backupDb = await openDatabase(backupJson.destination);
+    try {
+      const backupUsers = await new UserStore(backupDb).list();
+      assert.equal(backupUsers.length, 3);
+    } finally {
+      backupDb.close();
+    }
+
+    // 6. mcp --print-config with --http and --format vscode
+    const mcpVsCode = JSON.parse(
+      (
+        await execFileAsync(
+          process.execPath,
+          [
+            ...TSX_ARGS,
+            "mcp",
+            "--print-config",
+            "--http",
+            "https://clarify.example.com/mcp",
+            "--format",
+            "vscode",
+          ],
+          { cwd: dir },
+        )
+      ).stdout,
+    ) as { servers: { "spec-clarify": { type: string; url: string } } };
+    assert.equal(mcpVsCode.servers["spec-clarify"].type, "http");
+    assert.equal(mcpVsCode.servers["spec-clarify"].url, "https://clarify.example.com/mcp");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("M4 CLI: user add --role viewer and token create / list / revoke lifecycle", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-cli-m4-"));
+  try {
+    await execFileAsync(process.execPath, [...TSX_ARGS, "init", "-y"], { cwd: dir });
+    const viewerAdd = JSON.parse(
+      (
+        await execFileAsync(
+          process.execPath,
+          [...TSX_ARGS, "user", "add", "guest", "--name", "只读访客", "--role", "viewer", "--json"],
+          { cwd: dir },
+        )
+      ).stdout,
+    ) as { username: string; role: string };
+    assert.equal(viewerAdd.username, "guest");
+    assert.equal(viewerAdd.role, "viewer");
+
+    const devAdd = JSON.parse(
+      (
+        await execFileAsync(
+          process.execPath,
+          [...TSX_ARGS, "user", "add", "dev", "--name", "开发", "--role", "engineer", "--json"],
+          { cwd: dir },
+        )
+      ).stdout,
+    ) as { username: string; role: string };
+    assert.equal(devAdd.username, "dev");
+
+    // Viewer cannot be granted comment scope
+    await assert.rejects(
+      execFileAsync(
+        process.execPath,
+        [...TSX_ARGS, "token", "create", "guest", "--name", "Bad", "--scopes", "read,comment"],
+        { cwd: dir },
+      ),
+      (err: unknown) => {
+        const e = err as { code?: number; stderr?: string };
+        assert.equal(e.code, 2);
+        assert.match(e.stderr ?? "", /不支持授予令牌权限/);
+        return true;
+      },
+    );
+
+    const created = JSON.parse(
+      (
+        await execFileAsync(
+          process.execPath,
+          [
+            ...TSX_ARGS,
+            "token",
+            "create",
+            "dev",
+            "--name",
+            "Cursor",
+            "--scopes",
+            "read,comment,resolve",
+            "--expires-days",
+            "30",
+            "--json",
+          ],
+          { cwd: dir },
+        )
+      ).stdout,
+    ) as { id: number; token: string; scopes: string[]; expiresAt: string | null };
+    assert.ok(created.token.startsWith("sc_pat_"));
+    assert.deepEqual(created.scopes, ["read", "comment", "resolve"]);
+    assert.ok(created.expiresAt);
+
+    const listed = JSON.parse(
+      (
+        await execFileAsync(
+          process.execPath,
+          [...TSX_ARGS, "token", "list", "--user", "dev", "--json"],
+          { cwd: dir },
+        )
+      ).stdout,
+    ) as { tokens: Array<{ id: number; name: string; revokedAt?: string }> };
+    assert.equal(listed.tokens.length, 1);
+    assert.equal(listed.tokens[0]?.name, "Cursor");
+
+    const revoked = JSON.parse(
+      (
+        await execFileAsync(
+          process.execPath,
+          [...TSX_ARGS, "token", "revoke", String(created.id), "--json"],
+          { cwd: dir },
+        )
+      ).stdout,
+    ) as { id: number; revoked: boolean };
+    assert.equal(revoked.revoked, true);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

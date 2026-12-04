@@ -1,5 +1,13 @@
 export type { AssetKind } from "./assets.js";
 export {
+  checkWorkspace,
+  type CheckDiagnostic,
+  type CheckResult,
+  type CheckSummary,
+  type DiagnosticCode,
+  type DiagnosticSeverity,
+} from "./check.js";
+export {
   itemState,
   STATUS_LABELS,
   STATUSES,
@@ -25,6 +33,7 @@ export {
 export { ADAPTER_NAMES, type AdapterName, type ReviewParser } from "./review/adapters/index.js";
 export {
   buildReview,
+  formatItemSnapshot,
   type ItemDraft,
   type ParsedReview,
   type Review,

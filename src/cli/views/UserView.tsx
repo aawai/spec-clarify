@@ -114,6 +114,7 @@ export function UserPasswordResetView({ username, password }: UserPasswordResetV
 
 export type UserUpdatedAction =
   | { kind: "role"; username: string; previousRole: Role; nextRole: Role }
+  | { kind: "rename"; username: string; previousName: string; nextName: string }
   | { kind: "disable"; username: string }
   | { kind: "enable"; username: string };
 
@@ -130,6 +131,22 @@ export function UserUpdatedView({ action }: { action: UserUpdatedAction }) {
             {ROLE_LABELS[action.nextRole]}
           </Text>
           <Text dimColor>{`（原角色：${ROLE_LABELS[action.previousRole]}）`}</Text>
+        </Text>
+      </Box>
+    );
+  }
+  if (action.kind === "rename") {
+    return (
+      <Box flexDirection="row" gap={1}>
+        <Text bold color={COLORS.success}>
+          {SYMBOLS.ok}
+        </Text>
+        <Text>
+          已将 <Text bold>{action.username}</Text> 姓名修改为{" "}
+          <Text bold color={COLORS.accent}>
+            {action.nextName}
+          </Text>
+          <Text dimColor>{`（原姓名：${action.previousName}）`}</Text>
         </Text>
       </Box>
     );

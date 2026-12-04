@@ -42,9 +42,64 @@ export type ResolveResult =
   | { ok: false; reason: "stale_clarification"; latest: Entry }
   | { ok: false; reason: "stale_item"; latest: Entry };
 
+export type AtomicResolveResult = ResolveResult | { ok: false; reason: "aborted" };
+
 export interface EntryRetraction {
   by: { id: number; username: string; displayName: string; role: Role };
   createdAt: string;
+}
+
+export interface EntryAnchor {
+  docPath: string;
+  lineNumber: number;
+  lineText: string;
+  contextBefore: string;
+  contextAfter: string;
+}
+
+export interface DiscussionAck {
+  id: number;
+  itemId: string;
+  afterEntryId: number;
+  by: { id: number; username: string; displayName: string; role: Role };
+  note: string;
+  createdAt: string;
+}
+
+export interface NewDiscussionAck {
+  itemId: string;
+  userId: number;
+  /** Optimistic check: must match the latest active non-clarifier comment ID on this item. */
+  afterEntryId: number;
+  note?: string;
+}
+
+export type AckDiscussionResult =
+  | { ok: true; ack: DiscussionAck }
+  | { ok: false; reason: "no_question" }
+  | { ok: false; reason: "stale_question"; latestQuestionId: number };
+
+export interface ItemAssignment {
+  id: number;
+  itemId: string;
+  assignee?: { id: number; username: string; displayName: string; role: Role };
+  assignedBy: { id: number; username: string; displayName: string; role: Role };
+  createdAt: string;
+}
+
+export interface NewItemAssignment {
+  itemId: string;
+  /** Target user ID, or `null` to release / unassign the item. */
+  assigneeUserId: number | null;
+  assignedByUserId: number;
+}
+
+export interface StoreVersionSnapshot {
+  maxEntryId: number;
+  maxResolutionId: number;
+  maxAckId: number;
+  maxAssignmentId: number;
+  retractionCount: number;
 }
 
 export interface Entry {
@@ -55,6 +110,10 @@ export interface Entry {
   body: string;
   /** Digest of the item text the author was looking at. */
   itemDigest: string;
+  /** Readable snapshot of item fields/body at the time this clarification was submitted. */
+  itemSnapshot?: string;
+  /** Structured inline anchor metadata captured when submitting a source-line comment. */
+  anchor?: EntryAnchor;
   createdAt: string;
   /** Optional target entry ID within the same item that this entry replies to. */
   replyToId?: number;
@@ -68,6 +127,10 @@ export interface NewEntry {
   userId: number;
   body: string;
   itemDigest: string;
+  /** Optional readable snapshot of item text, persisted for clarifications to diff stale items. */
+  itemSnapshot?: string;
+  /** Optional structured inline anchor metadata, persisted for source-line comments. */
+  anchor?: EntryAnchor;
   /** For clarifications: ID of the latest clarification the author saw (0 if none). */
   baseClarificationId?: number;
   /** Optional target entry ID within the same item that this entry replies to. */
@@ -97,9 +160,16 @@ export type AddResult = { ok: true; entry: Entry } | { ok: false; latest: Entry 
 
 export interface ItemActivity {
   latestClarification?: Entry;
-  /** ID of the latest comment, to tell whether a question came in after the last clarification. */
+  /** ID of the latest active comment (any role). */
   latestCommentId?: number;
+  /**
+   * ID of the latest active comment by a non-clarifier role (`!canClarify(role)`), or `0` when
+   * none exists. Used to determine `awaitingReply`.
+   */
+  latestQuestionCommentId?: number;
+  latestDiscussionAck?: DiscussionAck;
   latestResolution?: Resolution;
+  latestAssignment?: ItemAssignment;
   entryCount: number;
   lastActivity: string;
 }
@@ -110,12 +180,35 @@ const SELECT = `SELECT entries.*, users.username, users.display_name, users.role
     ret.created_at AS retracted_at,
     ret_u.username AS retracted_by_username,
     ret_u.display_name AS retracted_by_display_name,
-    ret_u.role AS retracted_by_role
+    ret_u.role AS retracted_by_role,
+    eis.snapshot_text AS item_snapshot,
+    ea.doc_path AS anchor_doc_path,
+    ea.line_number AS anchor_line_number,
+    ea.line_text AS anchor_line_text,
+    ea.context_before AS anchor_context_before,
+    ea.context_after AS anchor_context_after
   FROM entries
   JOIN users ON users.id = entries.user_id
   LEFT JOIN entry_replies er ON er.entry_id = entries.id
   LEFT JOIN entry_retractions ret ON ret.entry_id = entries.id
-  LEFT JOIN users ret_u ON ret_u.id = ret.user_id`;
+  LEFT JOIN users ret_u ON ret_u.id = ret.user_id
+  LEFT JOIN entry_item_snapshots eis ON eis.entry_id = entries.id
+  LEFT JOIN entry_anchors ea ON ea.entry_id = entries.id`;
+
+const SELECT_ACK = `SELECT da.*, u.username, u.display_name, u.role
+  FROM discussion_acks da
+  JOIN users u ON u.id = da.user_id`;
+
+const SELECT_ASSIGNMENT = `SELECT ia.*,
+    au.username AS assignee_username,
+    au.display_name AS assignee_display_name,
+    au.role AS assignee_role,
+    bu.username AS assigned_by_username,
+    bu.display_name AS assigned_by_display_name,
+    bu.role AS assigned_by_role
+  FROM item_assignments ia
+  LEFT JOIN users au ON au.id = ia.assignee_user_id
+  JOIN users bu ON bu.id = ia.assigned_by_user_id`;
 
 function toEntry(row: Row): Entry {
   const kind = String(row.kind);
@@ -136,6 +229,23 @@ function toEntry(row: Row): Entry {
     itemDigest: String(row.item_digest),
     createdAt: String(row.created_at),
   };
+  if (row.item_snapshot !== null && row.item_snapshot !== undefined) {
+    entry.itemSnapshot = String(row.item_snapshot);
+  }
+  if (
+    row.anchor_doc_path !== null &&
+    row.anchor_doc_path !== undefined &&
+    row.anchor_line_number !== null &&
+    row.anchor_line_number !== undefined
+  ) {
+    entry.anchor = {
+      docPath: String(row.anchor_doc_path),
+      lineNumber: Number(row.anchor_line_number),
+      lineText: String(row.anchor_line_text ?? ""),
+      contextBefore: String(row.anchor_context_before ?? ""),
+      contextAfter: String(row.anchor_context_after ?? ""),
+    };
+  }
   if (row.reply_to_id !== null && row.reply_to_id !== undefined) {
     entry.replyToId = Number(row.reply_to_id);
   }
@@ -154,6 +264,24 @@ function toEntry(row: Row): Entry {
   }
   return entry;
 }
+
+function toDiscussionAck(row: Row): DiscussionAck {
+  const role = String(row.role);
+  if (!isRole(role)) throw new Error(`Unknown role ${role}`);
+  return {
+    id: Number(row.id),
+    itemId: String(row.item_id),
+    afterEntryId: Number(row.after_entry_id),
+    by: {
+      id: Number(row.user_id),
+      username: String(row.username),
+      displayName: String(row.display_name),
+      role,
+    },
+    note: String(row.note),
+    createdAt: String(row.created_at),
+  };
+}
 function toResolution(row: Row): Resolution {
   const action = String(row.action);
   if (action !== "applied" && action !== "reopened") {
@@ -168,6 +296,33 @@ function toResolution(row: Row): Resolution {
     note: String(row.note),
     createdAt: String(row.created_at),
   };
+}
+
+function toAssignment(row: Row): ItemAssignment {
+  const assignedByRole = String(row.assigned_by_role);
+  if (!isRole(assignedByRole)) throw new Error(`Unknown role ${assignedByRole}`);
+  const assignment: ItemAssignment = {
+    id: Number(row.id),
+    itemId: String(row.item_id),
+    assignedBy: {
+      id: Number(row.assigned_by_user_id),
+      username: String(row.assigned_by_username),
+      displayName: String(row.assigned_by_display_name),
+      role: assignedByRole,
+    },
+    createdAt: String(row.created_at),
+  };
+  if (row.assignee_user_id !== null && row.assignee_user_id !== undefined) {
+    const assigneeRole = String(row.assignee_role);
+    if (!isRole(assigneeRole)) throw new Error(`Unknown role ${assigneeRole}`);
+    assignment.assignee = {
+      id: Number(row.assignee_user_id),
+      username: String(row.assignee_username),
+      displayName: String(row.assignee_display_name),
+      role: assigneeRole,
+    };
+  }
+  return assignment;
 }
 
 /**
@@ -221,6 +376,27 @@ export class EntryStore {
         await tx.execute({
           sql: `INSERT INTO entry_replies (entry_id, target_entry_id) VALUES (?, ?)`,
           args: [id, entry.replyToId],
+        });
+      }
+      if (id !== undefined && entry.kind === "clarification" && entry.itemSnapshot !== undefined) {
+        await tx.execute({
+          sql: `INSERT INTO entry_item_snapshots (entry_id, item_digest, snapshot_text)
+                VALUES (?, ?, ?)`,
+          args: [id, entry.itemDigest, entry.itemSnapshot],
+        });
+      }
+      if (id !== undefined && entry.kind === "comment" && entry.anchor !== undefined) {
+        await tx.execute({
+          sql: `INSERT INTO entry_anchors (entry_id, doc_path, line_number, line_text, context_before, context_after)
+                VALUES (?, ?, ?, ?, ?, ?)`,
+          args: [
+            id,
+            entry.anchor.docPath,
+            entry.anchor.lineNumber,
+            entry.anchor.lineText,
+            entry.anchor.contextBefore,
+            entry.anchor.contextAfter,
+          ],
         });
       }
       const row = (await tx.execute({ sql: `${SELECT} WHERE entries.id = ?`, args: [id ?? null] }))
@@ -347,6 +523,92 @@ export class EntryStore {
     }
   }
 
+  /**
+   * Atomically resolves multiple items in a single SQLite write transaction.
+   * If any item fails optimistic validation, rolls back all writes and reports every item's check.
+   */
+  async resolveBatchAtomic(
+    inputs: readonly NewResolution[],
+    now = new Date(),
+  ): Promise<{ committed: boolean; results: AtomicResolveResult[] }> {
+    const tx = await this.client.transaction("write");
+    try {
+      const checked: Array<
+        | { ok: true; input: NewResolution; clarificationId: number }
+        | { ok: false; result: ResolveResult }
+      > = [];
+      let anyFailed = false;
+
+      for (const input of inputs) {
+        const latest = await tx.execute({
+          sql: `${SELECT} WHERE entries.item_id = ? AND entries.kind = 'clarification'
+                ORDER BY entries.id DESC LIMIT 1`,
+          args: [input.itemId],
+        });
+        const latestRow = latest.rows[0];
+        if (!latestRow) {
+          anyFailed = true;
+          checked.push({ ok: false, result: { ok: false, reason: "no_clarification" } });
+          continue;
+        }
+        const clarificationId = Number(latestRow.id);
+        if (input.clarificationId !== undefined && input.clarificationId !== clarificationId) {
+          anyFailed = true;
+          checked.push({
+            ok: false,
+            result: { ok: false, reason: "stale_clarification", latest: toEntry(latestRow) },
+          });
+          continue;
+        }
+        if (input.itemDigest !== undefined && String(latestRow.item_digest) !== input.itemDigest) {
+          anyFailed = true;
+          checked.push({
+            ok: false,
+            result: { ok: false, reason: "stale_item", latest: toEntry(latestRow) },
+          });
+          continue;
+        }
+        checked.push({ ok: true, input, clarificationId });
+      }
+
+      if (anyFailed) {
+        await tx.rollback();
+        return {
+          committed: false,
+          results: checked.map((c) => (c.ok ? { ok: false, reason: "aborted" } : c.result)),
+        };
+      }
+
+      const results: ResolveResult[] = [];
+      const nowIso = now.toISOString();
+      for (const item of checked) {
+        if (!item.ok) continue;
+        const inserted = await tx.execute({
+          sql: `INSERT INTO resolutions (item_id, clarification_id, action, actor, note, created_at)
+                VALUES (?, ?, ?, ?, ?, ?) RETURNING *`,
+          args: [
+            item.input.itemId,
+            item.clarificationId,
+            item.input.action,
+            item.input.actor.trim() || "cli",
+            item.input.note?.trim() ?? "",
+            nowIso,
+          ],
+        });
+        const row = inserted.rows[0];
+        if (!row) throw new Error("INSERT returned no row");
+        results.push({ ok: true, resolution: toResolution(row) });
+      }
+      await tx.commit();
+      return { committed: true, results };
+    } catch (error) {
+      await tx.rollback().catch(() => {});
+      throw error;
+    } finally {
+      tx.close();
+    }
+  }
+
   async resolutionsFor(itemId: string): Promise<Resolution[]> {
     const result = await this.client.execute({
       sql: `SELECT * FROM resolutions WHERE item_id = ? ORDER BY id`,
@@ -360,12 +622,134 @@ export class EntryStore {
     return result.rows.map(toResolution);
   }
 
+  /**
+   * Appends a "discussion answered (conclusion unchanged)" acknowledgement to clear `awaitingReply`
+   * without creating a duplicate clarification entry. Rejects optimistically if a newer question
+   * arrived after `afterEntryId`.
+   */
+  async ackDiscussion(input: NewDiscussionAck, now = new Date()): Promise<AckDiscussionResult> {
+    const tx = await this.client.transaction("write");
+    try {
+      const latest = await tx.execute({
+        sql: `SELECT MAX(entries.id) AS latest_id
+              FROM entries
+              JOIN users ON users.id = entries.user_id
+              LEFT JOIN entry_retractions ret ON ret.entry_id = entries.id
+              WHERE entries.item_id = ?
+                AND entries.kind = 'comment'
+                AND users.role NOT IN ('admin', 'product')
+                AND ret.entry_id IS NULL`,
+        args: [input.itemId],
+      });
+      const rawLatest = latest.rows[0]?.latest_id;
+      if (rawLatest === null || rawLatest === undefined) {
+        await tx.rollback();
+        return { ok: false, reason: "no_question" };
+      }
+      const latestQuestionId = Number(rawLatest);
+      if (latestQuestionId !== input.afterEntryId) {
+        await tx.rollback();
+        return { ok: false, reason: "stale_question", latestQuestionId };
+      }
+      const inserted = await tx.execute({
+        sql: `INSERT INTO discussion_acks (item_id, after_entry_id, user_id, note, created_at)
+              VALUES (?, ?, ?, ?, ?) RETURNING id`,
+        args: [
+          input.itemId,
+          input.afterEntryId,
+          input.userId,
+          input.note?.trim() ?? "",
+          now.toISOString(),
+        ],
+      });
+      const id = inserted.rows[0]?.id;
+      const row = (await tx.execute({ sql: `${SELECT_ACK} WHERE da.id = ?`, args: [id ?? null] }))
+        .rows[0];
+      await tx.commit();
+      if (!row) throw new Error("INSERT returned no row");
+      return { ok: true, ack: toDiscussionAck(row) };
+    } finally {
+      tx.close();
+    }
+  }
+
+  async discussionAcksFor(itemId: string): Promise<DiscussionAck[]> {
+    const result = await this.client.execute({
+      sql: `${SELECT_ACK} WHERE da.item_id = ? ORDER BY da.id`,
+      args: [itemId],
+    });
+    return result.rows.map(toDiscussionAck);
+  }
+
+  async allDiscussionAcks(): Promise<DiscussionAck[]> {
+    const result = await this.client.execute(`${SELECT_ACK} ORDER BY da.item_id, da.id`);
+    return result.rows.map(toDiscussionAck);
+  }
+
+  /** Appends an assignment or unassignment record for an item. */
+  async assignItem(input: NewItemAssignment, now = new Date()): Promise<ItemAssignment> {
+    const inserted = await this.client.execute({
+      sql: `INSERT INTO item_assignments (item_id, assignee_user_id, assigned_by_user_id, created_at)
+            VALUES (?, ?, ?, ?) RETURNING id`,
+      args: [input.itemId, input.assigneeUserId, input.assignedByUserId, now.toISOString()],
+    });
+    const id = inserted.rows[0]?.id;
+    const row = (
+      await this.client.execute({ sql: `${SELECT_ASSIGNMENT} WHERE ia.id = ?`, args: [id ?? null] })
+    ).rows[0];
+    if (!row) throw new Error("INSERT returned no row");
+    return toAssignment(row);
+  }
+
+  async assignmentsFor(itemId: string): Promise<ItemAssignment[]> {
+    const result = await this.client.execute({
+      sql: `${SELECT_ASSIGNMENT} WHERE ia.item_id = ? ORDER BY ia.id`,
+      args: [itemId],
+    });
+    return result.rows.map(toAssignment);
+  }
+
+  async latestAssignments(): Promise<Map<string, ItemAssignment>> {
+    const result = await this.client.execute(
+      `${SELECT_ASSIGNMENT} WHERE ia.id IN (SELECT MAX(id) FROM item_assignments GROUP BY item_id)`,
+    );
+    return new Map(result.rows.map((row) => [String(row.item_id), toAssignment(row)]));
+  }
+
+  /** Lightweight monotonic version counters for non-intrusive live polling. */
+  async versionSnapshot(): Promise<StoreVersionSnapshot> {
+    const result = await this.client.execute(`SELECT
+      (SELECT COALESCE(MAX(id), 0) FROM entries) AS max_entry_id,
+      (SELECT COALESCE(MAX(id), 0) FROM resolutions) AS max_resolution_id,
+      (SELECT COALESCE(MAX(id), 0) FROM discussion_acks) AS max_ack_id,
+      (SELECT COALESCE(MAX(id), 0) FROM item_assignments) AS max_assignment_id,
+      (SELECT COUNT(*) FROM entry_retractions) AS retraction_count`);
+    const row = result.rows[0];
+    return {
+      maxEntryId: Number(row?.max_entry_id ?? 0),
+      maxResolutionId: Number(row?.max_resolution_id ?? 0),
+      maxAckId: Number(row?.max_ack_id ?? 0),
+      maxAssignmentId: Number(row?.max_assignment_id ?? 0),
+      retractionCount: Number(row?.retraction_count ?? 0),
+    };
+  }
+
+  /** Returns every item ID that has any recorded entry (including retracted) or resolution. */
+  async allItemIds(): Promise<string[]> {
+    const result = await this.client.execute(
+      `SELECT item_id FROM entries UNION SELECT item_id FROM resolutions ORDER BY item_id`,
+    );
+    return result.rows.map((row) => String(row.item_id));
+  }
+
   async activity(): Promise<Map<string, ItemActivity>> {
-    const [summary, clarifications, resolutions] = await Promise.all([
+    const [summary, clarifications, resolutions, acks, assignments] = await Promise.all([
       this.client
         .execute(`SELECT entries.item_id, COUNT(*) AS entry_count, MAX(entries.created_at) AS last_activity,
-          MAX(CASE WHEN entries.kind = 'comment' THEN entries.id END) AS latest_comment_id
+          MAX(CASE WHEN entries.kind = 'comment' THEN entries.id END) AS latest_comment_id,
+          MAX(CASE WHEN entries.kind = 'comment' AND users.role NOT IN ('admin', 'product') THEN entries.id END) AS latest_question_comment_id
         FROM entries
+        JOIN users ON users.id = entries.user_id
         LEFT JOIN entry_retractions ret ON ret.entry_id = entries.id
         WHERE ret.entry_id IS NULL
         GROUP BY entries.item_id`),
@@ -373,26 +757,40 @@ export class EntryStore {
           SELECT MAX(id) FROM entries WHERE kind = 'clarification' GROUP BY item_id)`),
       this.client.execute(`SELECT * FROM resolutions WHERE id IN (
           SELECT MAX(id) FROM resolutions GROUP BY item_id)`),
+      this.client.execute(`${SELECT_ACK} WHERE da.id IN (
+          SELECT MAX(id) FROM discussion_acks GROUP BY item_id)`),
+      this.latestAssignments(),
     ]);
     const latest = new Map(clarifications.rows.map((row) => [String(row.item_id), toEntry(row)]));
     const latestResolutions = new Map(
       resolutions.rows.map((row) => [String(row.item_id), toResolution(row)]),
     );
-    return new Map(
-      summary.rows.map((row) => {
-        const itemId = String(row.item_id);
-        const commentId = row.latest_comment_id;
-        return [
-          itemId,
-          {
-            latestClarification: latest.get(itemId),
-            latestCommentId: commentId === null ? undefined : Number(commentId),
-            latestResolution: latestResolutions.get(itemId),
-            entryCount: Number(row.entry_count),
-            lastActivity: String(row.last_activity),
-          },
-        ];
-      }),
-    );
+    const latestAcks = new Map(acks.rows.map((row) => [String(row.item_id), toDiscussionAck(row)]));
+    const map = new Map<string, ItemActivity>();
+    for (const row of summary.rows) {
+      const itemId = String(row.item_id);
+      const commentId = row.latest_comment_id;
+      const questionId = row.latest_question_comment_id;
+      map.set(itemId, {
+        latestClarification: latest.get(itemId),
+        latestCommentId: commentId === null ? undefined : Number(commentId),
+        latestQuestionCommentId: questionId === null ? 0 : Number(questionId),
+        latestDiscussionAck: latestAcks.get(itemId),
+        latestResolution: latestResolutions.get(itemId),
+        latestAssignment: assignments.get(itemId),
+        entryCount: Number(row.entry_count),
+        lastActivity: String(row.last_activity),
+      });
+    }
+    for (const [itemId, assignment] of assignments) {
+      if (!map.has(itemId)) {
+        map.set(itemId, {
+          latestAssignment: assignment,
+          entryCount: 0,
+          lastActivity: "",
+        });
+      }
+    }
+    return map;
   }
 }

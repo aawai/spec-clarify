@@ -1,0 +1,302 @@
+@media print {
+  :root,
+  :root[data-color-scheme] {
+    color-scheme: light;
+    --ink: oklch(0% 0 0);
+    --ink-body: oklch(15% 0 0);
+    --ink-2: oklch(28% 0 0);
+    --ink-3: oklch(44% 0 0);
+    --ink-4: oklch(52% 0 0);
+    --surface-0: oklch(100% 0 0);
+    --surface-1: oklch(100% 0 0);
+    --surface-2: oklch(96% 0 0);
+    --surface-3: oklch(94% 0 0);
+    --surface-code: oklch(96% 0 0);
+    --surface-comment: oklch(98% 0 0);
+    --rule: oklch(85% 0 0);
+    --rule-strong: oklch(68% 0 0);
+    --rule-link: oklch(68% 0 0);
+    --line-number: oklch(48% 0 0);
+    --shadow-card: none;
+    --shadow-card-hover: none;
+    --shadow-chip: none;
+    --ui-shadow: none;
+    --ui-background: oklch(100% 0 0);
+    --ui-foreground: oklch(0% 0 0);
+    --ui-muted: oklch(96% 0 0);
+    --ui-muted-foreground: oklch(44% 0 0);
+    --ui-border: oklch(85% 0 0);
+    --text-2xs: 8pt;
+    --text-xs: 8.5pt;
+    --text-sm: 9.5pt;
+    --text-base: 10pt;
+    --text-reading: 10.5pt;
+  }
+
+  .tag__dot,
+  .tag--sev-0,
+  .tag--applied::before,
+  .doc-item-dot,
+  .alert,
+  .decision-card,
+  .doc .hl,
+  .excerpt__line.is-hit,
+  .diff__row--add,
+  .diff__row--del,
+  .diff__row--add .diff__num,
+  .diff__row--del .diff__num,
+  .diff__row--add ins,
+  .diff__row--del del {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .top-rail,
+  .bare-theme,
+  .skip-link,
+  .group-rail,
+  .detail-back-link,
+  .pager,
+  .mobile-jump,
+  .master-head,
+  .pagination,
+  .doc-sidebar,
+  .doc-toc,
+  .mobile-doc-drawer,
+  .mobile-toc-drawer,
+  .doc-toolbar,
+  .doc-callout,
+  .alert--dismissible,
+  .alert__dismiss,
+  .section-head__hint,
+  .entry__actions,
+  .decision-card__ask,
+  .excerpt__diff,
+  .excerpt__add-btn,
+  .excerpt__comment-badge,
+  .inline-composer,
+  .inline-thread__foot,
+  .resolution-box,
+  .discussion-group__composer,
+  .detail-block--clarify:has(form),
+  .detail-workbench:not(:has(.decision-card, .readonly-note)),
+  .asset-tile__actions,
+  .doc-row__chevron,
+  .settings-section--appearance,
+  .settings-section:has(form),
+  ui-dialog,
+  ui-drawer,
+  [data-slot="menu-content"],
+  [data-slot="select-content"],
+  [data-slot="tooltip-content"],
+  .kbd {
+    display: none;
+  }
+
+  html,
+  body,
+  html:has(body[data-page="list"]),
+  html:has(body[data-page="item"]),
+  body[data-page="list"],
+  body[data-page="item"] {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+    background: var(--surface-0);
+    color: var(--ink);
+  }
+
+  .triage-shell,
+  .triage-panes,
+  .triage-master,
+  .master-list,
+  .triage-detail,
+  .detail-body,
+  .detail-scroll,
+  .detail-context,
+  .detail-workbench,
+  .doc-shell,
+  .doc-main,
+  .doc-workspace,
+  .doc-workspace.docs-layout--with-toc,
+  .doc-workspace.doc-workspace--diff {
+    display: block;
+    position: static;
+    width: auto;
+    max-width: none;
+    height: auto;
+    min-height: 0;
+    max-height: none;
+    overflow: visible;
+    border: 0;
+    background: transparent;
+  }
+
+  body[data-page="item"] .triage-master,
+  body[data-page="list"] .triage-detail {
+    display: none;
+  }
+
+  body[data-page="list"] .queue-item.is-selected {
+    box-shadow: none;
+    background: transparent;
+  }
+
+  body[data-page="list"] .queue-item .item-link {
+    display: block;
+    -webkit-line-clamp: unset;
+    overflow: visible;
+  }
+
+  .detail-strip,
+  .doc-topbar {
+    position: static;
+    min-height: 0;
+    padding: 0 0 8px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .doc-topbar__inner {
+    padding: 0;
+    max-width: none;
+  }
+
+  .detail-context {
+    padding: 0;
+  }
+
+  .detail-sheet {
+    max-width: none;
+    gap: 18px;
+  }
+
+  .detail-workbench {
+    padding: 18px 0 0;
+    margin-top: 18px;
+    border-top: 1px solid var(--rule);
+  }
+
+  .detail-workbench__inner {
+    max-width: none;
+    gap: 16px;
+  }
+
+  .prose a.ref,
+  .fields a.ref,
+  .doc-related a.ref {
+    box-shadow: none;
+  }
+
+  .page-sheet,
+  .page-sheet--narrow {
+    max-width: none;
+    padding: 0;
+    gap: 18px;
+  }
+
+  .doc-workspace {
+    padding: 12px 0 0;
+  }
+
+  .doc {
+    padding-left: 2.8rem;
+  }
+
+  .doc [data-line]::before {
+    width: 2.2rem;
+  }
+
+  .discussion-group__history ui-collapsible-panel,
+  .discussion-group__history ui-collapsible-panel[hidden] {
+    display: block;
+    content-visibility: visible;
+    height: auto;
+    overflow: visible;
+  }
+
+  .discussion-group__history [data-slot="collapsible-trigger"]::after {
+    display: none;
+  }
+
+  .doc-table-scroll {
+    overflow: visible;
+    background: none;
+  }
+
+  .doc-table-scroll > table {
+    width: 100%;
+  }
+
+  .doc-table-scroll th {
+    white-space: normal;
+  }
+
+  .doc-table-scroll td {
+    max-width: none;
+  }
+
+  .prose thead {
+    display: table-header-group;
+  }
+
+  .prose pre,
+  .excerpt__lines {
+    overflow: visible;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .excerpt__line {
+    grid-template-columns: 36px minmax(0, 1fr);
+    padding: 2px 8px;
+  }
+
+  .inline-thread {
+    margin: 6px 10px 10px 44px;
+    box-shadow: none;
+  }
+
+  .inline-thread::before {
+    left: -12px;
+  }
+
+  .diff {
+    overflow: visible;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  .section-title,
+  .item-head,
+  .excerpt__head,
+  .inline-thread__head {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .decision-card,
+  .alert,
+  .inline-thread__item,
+  .entry,
+  .queue-item,
+  .doc-row,
+  .doc-related__row,
+  .asset-tile--image,
+  .prose blockquote,
+  .prose pre,
+  .prose img,
+  .prose tr,
+  .diff__row {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  p,
+  li {
+    orphans: 3;
+    widows: 3;
+  }
+}

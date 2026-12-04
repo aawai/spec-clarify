@@ -1,5 +1,6 @@
 import { Box, Text } from "ink";
 import { suggestAssetGlobs } from "../../assets.js";
+import { checkWorkspace, type CheckResult } from "../../check.js";
 import type { ProjectConfig, Workspace } from "../../project.js";
 import { Callout, DataTable } from "../ui/primitives.js";
 import { COLORS, SYMBOLS } from "../ui/theme.js";
@@ -8,6 +9,8 @@ export interface CheckViewProps {
   config: ProjectConfig;
   configPath: string;
   workspace: Workspace;
+  result?: CheckResult;
+  strict?: boolean;
 }
 
 const BAR_WIDTH = 14;
@@ -18,7 +21,8 @@ function buildBar(count: number, maxCount: number): string {
   return SYMBOLS.barFilled.repeat(filled) + SYMBOLS.barEmpty.repeat(BAR_WIDTH - filled);
 }
 
-export function CheckView({ config, configPath, workspace }: CheckViewProps) {
+export function CheckView({ config, configPath, workspace, result, strict }: CheckViewProps) {
+  const report = result ?? checkWorkspace(config, workspace);
   const { review, reviews, documents, assets } = workspace;
   const sourceDocCount = documents.length - reviews.length;
   const revisionFiles = documents.reduce((sum, doc) => sum + (doc.revisions?.length ?? 0), 0);
@@ -46,12 +50,24 @@ export function CheckView({ config, configPath, workspace }: CheckViewProps) {
   const maxCount = Math.max(1, ...groupRows.map((entry) => entry.count));
   const showSource = reviews.length > 1;
 
-  const severityCounts = config.severities
-    .map((sev) => ({
-      name: sev,
-      count: review.items.filter((item) => item.severity === sev).length,
-    }))
-    .filter((entry) => entry.count > 0);
+  const severityCounts = [
+    ...config.severities
+      .map((sev) => ({
+        name: sev,
+        count: review.items.filter((item) => item.severity === sev).length,
+      }))
+      .filter((entry) => entry.count > 0),
+    ...report.unknownSeverities.map((entry) => ({
+      name: `${entry.name}（未配置）`,
+      count: entry.count,
+    })),
+  ];
+
+  const errorDiags = report.diagnostics.filter((d) => d.severity === "error");
+  const warningDiags = report.diagnostics.filter(
+    (d) => d.severity === "warning" && d.code !== "FALLBACK_ASSET",
+  );
+  const passed = strict ? report.strictOk : report.ok;
 
   const columns = [
     ...(showSource ? [{ key: "source", header: "审核文档" }] : []),
@@ -82,8 +98,10 @@ export function CheckView({ config, configPath, workspace }: CheckViewProps) {
   return (
     <Box flexDirection="column">
       <Box flexDirection="row" gap={1}>
-        <Text bold color={COLORS.success}>
-          {`${SYMBOLS.ok} 校验通过`}
+        <Text bold color={passed ? COLORS.success : COLORS.error}>
+          {passed
+            ? `${SYMBOLS.ok} 校验通过`
+            : `${SYMBOLS.fail} 校验未通过（${report.summary.errors} 个错误，${report.summary.warnings} 个警告）`}
         </Text>
         <Text dimColor>·</Text>
         <Text bold>{config.title}</Text>
@@ -108,6 +126,40 @@ export function CheckView({ config, configPath, workspace }: CheckViewProps) {
           {`共 ${review.items.length} 个条目、${review.groups.length} 个分组；${reviews.length} 份审核文档、${sourceDocCount} 份源文档${revisionNote}${assetNote}`}
         </Text>
       </Box>
+
+      {errorDiags.length > 0 ? (
+        <Callout variant="error" title={`静态质检错误（${errorDiags.length}）`} marginTop={1}>
+          {errorDiags.slice(0, 20).map((diag, idx) => (
+            <Box key={`${diag.code}-${idx}`} flexDirection="column">
+              <Text color={COLORS.error}>
+                {`  ${SYMBOLS.fail} [${diag.code}] ${diag.file}${diag.line ? `:${diag.line}` : ""} ${diag.message}`}
+              </Text>
+              {diag.suggestion ? <Text dimColor>{`    建议：${diag.suggestion}`}</Text> : null}
+            </Box>
+          ))}
+          {errorDiags.length > 20 ? (
+            <Text dimColor>{`  … 其余 ${errorDiags.length - 20} 项请加 --json 查看完整输出`}</Text>
+          ) : null}
+        </Callout>
+      ) : null}
+
+      {warningDiags.length > 0 ? (
+        <Callout variant="warning" title={`静态质检警告（${warningDiags.length}）`} marginTop={1}>
+          {warningDiags.slice(0, 20).map((diag, idx) => (
+            <Box key={`${diag.code}-${idx}`} flexDirection="column">
+              <Text color={COLORS.warning}>
+                {`  ${SYMBOLS.info} [${diag.code}] ${diag.file}${diag.line ? `:${diag.line}` : ""} ${diag.message}`}
+              </Text>
+              {diag.suggestion ? <Text dimColor>{`    建议：${diag.suggestion}`}</Text> : null}
+            </Box>
+          ))}
+          {warningDiags.length > 20 ? (
+            <Text
+              dimColor
+            >{`  … 其余 ${warningDiags.length - 20} 项请加 --json 查看完整输出`}</Text>
+          ) : null}
+        </Callout>
+      ) : null}
 
       {fallbackAssets.length > 0 ? (
         <Callout variant="warning" title="存在未在配置 assets 中声明的引用资源" marginTop={1}>

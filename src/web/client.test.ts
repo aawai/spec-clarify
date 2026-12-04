@@ -259,7 +259,15 @@ test("list page is agent-ready, keeps agent select changes non-submitting, and w
   try {
     const components = assertAllLabeled();
     const labels = components.map((entry) => entry.label);
-    for (const expected of ["严重度", "关键词", "筛选", "快捷键"]) {
+    for (const expected of [
+      "严重度",
+      "落地状态",
+      "负责人",
+      "排序方式",
+      "关键词",
+      "筛选",
+      "快捷键",
+    ]) {
       assert.ok(
         labels.includes(expected),
         `${expected} missing from snapshot: ${labels.join(", ")}`,
@@ -1200,5 +1208,386 @@ test("in-window image viewer opens local & external images, navigates gallery, z
   } finally {
     imgCleanup?.();
     await rm(imgDir, { recursive: true, force: true });
+  }
+});
+
+test("inline thread reply opens in-place inline composer with replyTo, restores draft status, and confirms before replacing non-empty composer", async () => {
+  // Seed an inline comment on A1 line 3 via HTTP POST so the inline thread is rendered.
+  const pageHtml = await (
+    await app.request("/items/A1?status=all", { headers: { Cookie: pmCookie } })
+  ).text();
+  const digest = /name="digest" value="([^"]+)"/.exec(pageHtml)?.[1] ?? "";
+  assert.ok(digest);
+  const posted = await app.request("/items/A1/comments", {
+    method: "POST",
+    headers: {
+      Cookie: pmCookie,
+      Origin: "http://localhost",
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({
+      digest,
+      anchorPath: "specs/login.md",
+      anchorLine: "3",
+      body: "行内原评论",
+    }),
+  });
+  assert.equal(posted.status, 303);
+
+  const unmount = await mountRoute("/items/A1?status=all");
+  const originalConfirm = win.confirm;
+  try {
+    const inlineReplyBtn = win.document.querySelector<HTMLButtonElement>(
+      '[data-inline-thread="specs/login.md:3"] [data-reply-trigger][data-reply-target="comment"]',
+    );
+    assert.ok(inlineReplyBtn, "expected inline reply button");
+    assert.equal(inlineReplyBtn.dataset.replyAnchorPath, "specs/login.md");
+    assert.equal(inlineReplyBtn.dataset.replyAnchorLine, "3");
+
+    inlineReplyBtn.click();
+
+    const composer = win.document.querySelector<HTMLElement>(
+      '[data-inline-thread="specs/login.md:3"] [data-inline-composer]',
+    );
+    assert.ok(composer, "expected inline composer to open inside the inline thread");
+    const replyInput = composer.querySelector<HTMLInputElement>("[data-reply-input]")!;
+    const replyBanner = composer.querySelector<HTMLElement>("[data-reply-banner]")!;
+    assert.equal(replyInput.value, inlineReplyBtn.dataset.replyId);
+    assert.equal(replyBanner.hidden, false);
+
+    // Clearing the reply banner resets replyTo.
+    composer.querySelector<HTMLButtonElement>("[data-reply-clear]")!.click();
+    assert.equal(replyInput.value, "");
+    assert.equal(replyBanner.hidden, true);
+
+    // Typing unsaved content then clicking another line's + prompts confirm before switching.
+    const textarea = composer.querySelector<HTMLTextAreaElement>("textarea[name='body']")!;
+    textarea.value = "未提交的行内草稿";
+    textarea.dispatchEvent(new win.Event("input", { bubbles: true }));
+
+    let confirmCount = 0;
+    win.confirm = () => {
+      confirmCount++;
+      return false;
+    };
+    const line1Trigger = win.document.querySelector<HTMLButtonElement>(
+      '[data-inline-comment-trigger][data-anchor-line="1"]',
+    );
+    assert.ok(line1Trigger);
+    line1Trigger.click();
+    assert.equal(confirmCount, 1);
+    // Because confirm returned false, line 3 composer stays open with its text.
+    assert.equal(
+      win.document.querySelector<HTMLElement>("[data-inline-composer]")?.dataset.anchorLine,
+      "3",
+    );
+
+    // Accepting switch opens line 1 composer; reopening line 3 restores saved draft & shows draft status bar.
+    win.confirm = () => true;
+    line1Trigger.click();
+    assert.equal(
+      win.document.querySelector<HTMLElement>("[data-inline-composer]")?.dataset.anchorLine,
+      "1",
+    );
+
+    inlineReplyBtn.click();
+    const reopened = win.document.querySelector<HTMLElement>(
+      '[data-inline-thread="specs/login.md:3"] [data-inline-composer]',
+    )!;
+    const restoredTa = reopened.querySelector<HTMLTextAreaElement>("textarea[name='body']")!;
+    const draftStatus = reopened.querySelector<HTMLElement>("[data-inline-draft-status]")!;
+    assert.equal(restoredTa.value, "未提交的行内草稿");
+    assert.equal(draftStatus.hidden, false);
+    draftStatus.querySelector<HTMLButtonElement>("button")!.click();
+    assert.equal(restoredTa.value, "");
+    assert.equal(draftStatus.hidden, true);
+  } finally {
+    win.confirm = originalConfirm;
+    unmount();
+  }
+});
+
+test("M3.2 client UX: editor preview, insert-ref, draft badge, confirm dialog, and r shortcut work cleanly", async () => {
+  win.sessionStorage.clear();
+  const extraDocPath = join(dir, "specs/session.md");
+  await writeFile(extraDocPath, "# 会话\n\n默认 30 分钟过期。\n");
+  const unmount = await mountRoute("/items/A1?status=all");
+  const originalFetch = win.fetch;
+  try {
+    // 0. Severity filter default item uses concise label "全部".
+    const severityAllItem = win.document.querySelector<HTMLElement>(
+      'ui-select[name="severity"] ui-select-item[value="__all__"]',
+    );
+    assert.ok(severityAllItem);
+    assert.equal(severityAllItem.textContent?.trim(), "全部");
+
+    // 1. Insert ref menu lists current doc (`specs/login.md:`) and other known project docs (`specs/session.md:`).
+    const clarifyTa = win.document.querySelector<HTMLTextAreaElement>("#clarify-body")!;
+    const insertMenu = win.document.querySelector<HTMLElement>(
+      '[data-editor-target="clarify-body"] [data-insert-ref-menu]',
+    )!;
+    assert.ok(insertMenu);
+    const defaultRefItem = insertMenu.querySelector<HTMLElement>(
+      '[data-insert-ref-item="specs/login.md:"]',
+    );
+    const otherRefItem = insertMenu.querySelector<HTMLElement>(
+      '[data-insert-ref-item="specs/session.md:"]',
+    );
+    assert.ok(defaultRefItem);
+    assert.ok(otherRefItem);
+
+    clarifyTa.value = "详见 ";
+    clarifyTa.setSelectionRange?.(3, 3);
+    defaultRefItem.querySelector<HTMLElement>(".editor-ref-menu__title")!.click();
+    assert.equal(clarifyTa.value, "详见 specs/login.md:");
+
+    // Selecting another known document inserts its relative path prefix (with leading space if needed).
+    clarifyTa.setSelectionRange?.(clarifyTa.value.length, clarifyTa.value.length);
+    otherRefItem.querySelector<HTMLElement>(".editor-ref-menu__path")!.click();
+    assert.equal(clarifyTa.value, "详见 specs/login.md: specs/session.md:");
+
+    const draftBadge = win.document.querySelector<HTMLElement>(
+      '[data-item-row][data-item-id="A1"] [data-draft-badge]',
+    )!;
+    assert.equal(draftBadge.hidden, false);
+
+    // 2. Preview tab calls POST /items/A1/preview and renders server HTML + warnings.
+    win.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const headers = new Headers(init?.headers);
+      headers.set("Cookie", pmCookie);
+      headers.set("Origin", "http://localhost");
+      return app.request(url, {
+        method: init?.method ?? "GET",
+        headers,
+        body: init?.body as BodyInit | null | undefined,
+      });
+    }) as typeof win.fetch;
+
+    clarifyTa.value = "见 :3 和 :999";
+    const previewTab = win.document.querySelector<HTMLButtonElement>(
+      '[data-editor-target="clarify-body"] [data-editor-tab="preview"]',
+    )!;
+    previewTab.click();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const previewPane = win.document.querySelector<HTMLElement>(
+      '[data-preview-pane="clarify-body"]',
+    )!;
+    assert.equal(previewPane.hidden, false);
+    assert.match(previewPane.innerHTML, /class="ref"/);
+    assert.match(previewPane.innerHTML, /引用检查提示/);
+    assert.match(previewPane.innerHTML, /:999/);
+
+    // Switch back to Edit tab.
+    win.document
+      .querySelector<HTMLButtonElement>(
+        '[data-editor-target="clarify-body"] [data-editor-tab="edit"]',
+      )!
+      .click();
+    assert.equal(previewPane.hidden, true);
+
+    // Clear draft so subsequent tests start clean.
+    clarifyTa.value = "";
+    clarifyTa.dispatchEvent(new win.Event("input", { bubbles: true }));
+    assert.equal(draftBadge.hidden, true);
+
+    // 3. Pressing `r` focuses #comment-body directly.
+    win.document.body.focus();
+    win.document.body.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "r", bubbles: true, cancelable: true }),
+    );
+    assert.equal(win.document.activeElement, win.document.getElementById("comment-body"));
+  } finally {
+    win.fetch = originalFetch;
+    unmount();
+    await rm(extraDocPath, { force: true });
+  }
+});
+
+test("M4.3: 409 conflict copy buttons merge into draft and live version poller shows non-intrusive banner without touching draft", async () => {
+  const unmount = await mountRoute("/items/A1");
+  const originalFetch = win.fetch;
+  try {
+    win.sessionStorage.clear();
+    const clarifyTa = win.document.getElementById("clarify-body") as HTMLTextAreaElement;
+    clarifyTa.value = "本地未保存草稿";
+    clarifyTa.dispatchEvent(new win.Event("input", { bubbles: true }));
+
+    // Inject a rendered 409 conflict merge block and verify append / replace copy buttons
+    const form = clarifyTa.closest("form")!;
+    const conflictWrap = win.document.createElement("div");
+    conflictWrap.innerHTML = `<div class="conflict-merge" data-conflict-merge>
+      <template data-conflict-latest-source>对方最新结论内容</template>
+      <button type="button" data-conflict-copy="append">追加到草稿</button>
+      <button type="button" data-conflict-copy="replace">覆盖草稿</button>
+    </div>`;
+    form.prepend(conflictWrap);
+
+    let versionTick = 0;
+    win.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/api/version")) {
+        versionTick++;
+        return new Response(
+          JSON.stringify({
+            maxEntryId: versionTick >= 2 ? 99 : 1,
+            maxResolutionId: 0,
+            maxAckId: 0,
+            maxAssignmentId: 0,
+            retractionCount: 0,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return app.request(url, { headers: { Cookie: pmCookie } });
+    }) as typeof win.fetch;
+
+    const { initPage } = await import("./client.js");
+    win.document.body.dataset.userId = "1";
+    const stop = initPage(win.document, { pollIntervalMs: 25 });
+    try {
+      // Test conflict copy buttons (append then replace)
+      win.document.querySelector<HTMLButtonElement>('[data-conflict-copy="append"]')!.click();
+      assert.equal(clarifyTa.value, "本地未保存草稿\n\n对方最新结论内容");
+
+      win.document.querySelector<HTMLButtonElement>('[data-conflict-copy="replace"]')!.click();
+      assert.equal(clarifyTa.value, "对方最新结论内容");
+
+      // Wait for live poller to detect version bump and render non-intrusive banner
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      const banner = win.document.getElementById("live-update-banner");
+      assert.ok(banner, "expected #live-update-banner after remote version bump");
+      assert.match(banner.textContent ?? "", /有新的澄清、评论或认领动态/);
+      // Active textarea draft must remain untouched
+      assert.equal(clarifyTa.value, "对方最新结论内容");
+    } finally {
+      stop();
+      delete win.document.body.dataset.userId;
+    }
+  } finally {
+    win.fetch = originalFetch;
+    unmount();
+  }
+});
+
+test("activity page is agent-ready with searchable actor input group and role select", async () => {
+  const unmount = await mountRoute("/activity");
+  try {
+    const components = assertAllLabeled();
+    const labels = components.map((entry) => entry.label);
+    for (const expected of ["成员筛选", "角色筛选", "筛选"]) {
+      assert.ok(
+        labels.includes(expected),
+        `${expected} missing from snapshot: ${labels.join(", ")}`,
+      );
+    }
+    const result = await agent.act({
+      steps: [
+        { ref: "成员筛选", action: "setValue", args: ["产品"] },
+        { ref: "角色筛选", action: "setValue", args: ["product"] },
+      ],
+    });
+    assert.equal(result.ok, true, result.error?.message);
+    assert.equal(
+      win.document.querySelector<HTMLInputElement>('input[name="actor"]')?.value,
+      "产品",
+    );
+  } finally {
+    unmount();
+  }
+});
+
+test("triage filters swap via Ajax without remounting controls and debounce live search while respecting IME", async () => {
+  const unmount = await mountRoute("/");
+  const originalFetch = win.fetch;
+  const fetchedUrls: string[] = [];
+  try {
+    win.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      fetchedUrls.push(url);
+      const parsed = new URL(url, win.location.href);
+      const res = await app.request(`${parsed.pathname}${parsed.search}`, {
+        headers: { Cookie: pmCookie },
+      });
+      const body = await res.text();
+      return {
+        ok: res.ok,
+        status: res.status,
+        url: parsed.href,
+        headers: res.headers,
+        text: async () => body,
+      } as unknown as Response;
+    }) as typeof win.fetch;
+
+    const searchInput = win.document.querySelector<HTMLInputElement>('input[name="q"]')!;
+    const uiInput = searchInput.closest("ui-input")!;
+    const severitySelect = win.document.querySelector<HTMLElement>('ui-select[name="severity"]')!;
+
+    // IME composition must not trigger debounced search mid-composition
+    searchInput.focus();
+    searchInput.dispatchEvent(new win.Event("compositionstart", { bubbles: true }));
+    searchInput.value = "锁";
+    uiInput.dispatchEvent(
+      new win.CustomEvent("valuechange", { detail: { value: "锁", source: "keyboard" } }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(fetchedUrls.length, 0, "IME composition must suppress debounced search");
+
+    // Ending composition triggers debounced Ajax search and keeps the exact same input & select nodes
+    searchInput.value = "锁定";
+    searchInput.dispatchEvent(new win.Event("compositionend", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    assert.equal(fetchedUrls.length, 1, "debounced search should fetch via Ajax");
+    assert.match(fetchedUrls[0] ?? "", /[?&]q=%E9%94%81%E5%AE%9A/);
+    assert.equal(
+      win.document.querySelector<HTMLInputElement>('input[name="q"]'),
+      searchInput,
+      "search input DOM node must be preserved across Ajax filter updates",
+    );
+    assert.equal(
+      win.document.querySelector<HTMLElement>('ui-select[name="severity"]'),
+      severitySelect,
+      "filter select DOM nodes must be preserved across Ajax filter updates",
+    );
+    assert.equal(win.document.activeElement, searchInput, "search input must keep focus");
+    assert.ok(
+      win.document.querySelector(".master-active-bar"),
+      "active filter summary bar should appear after Ajax search",
+    );
+
+    // Clicking a status tab swaps via Ajax instead of full navigation
+    const allTab = [
+      ...win.document.querySelectorAll<HTMLAnchorElement>("#master-queue a.status-tab"),
+    ].find((a) => a.href.includes("status=all"));
+    assert.ok(allTab, "expected status=all tab");
+    allTab.dispatchEvent(
+      new win.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(fetchedUrls.length, 2, "status tab click should fetch via Ajax");
+    assert.match(fetchedUrls[1] ?? "", /status=all/);
+
+    // Selecting a filter inside the popover syncs the filter badge and renders removable filter chips
+    const appliedSelect = win.document.querySelector<HTMLElement & { value?: string }>(
+      'ui-select[name="applied"]',
+    )!;
+    appliedSelect.value = "unapplied";
+    appliedSelect.dispatchEvent(
+      new win.CustomEvent("valuechange", { detail: { value: "unapplied", source: "pointer" } }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(fetchedUrls.length, 3, "select filter change should fetch via Ajax");
+    const filterTrigger = win.document.querySelector<HTMLButtonElement>("[data-filter-trigger]")!;
+    assert.equal(filterTrigger.getAttribute("data-filter-active"), "true");
+    assert.equal(filterTrigger.querySelector("[data-filter-count]")?.textContent?.trim(), "1");
+    const chip = win.document.querySelector<HTMLAnchorElement>("[data-filter-chip]");
+    assert.ok(chip, "expected removable filter chip in active bar");
+    chip.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(fetchedUrls.length, 4, "clicking filter chip should remove filter via Ajax");
+    assert.doesNotMatch(fetchedUrls[3] ?? "", /applied=/);
+  } finally {
+    win.fetch = originalFetch;
+    unmount();
   }
 });

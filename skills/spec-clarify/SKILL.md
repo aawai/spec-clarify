@@ -38,8 +38,8 @@ description: 执行 spec-clarify 澄清工作流：配置 MCP 接入（mcp）、
 - **CLI 原生命令识别**（勿判为未知 Skill 子命令）：
   - `ack` / `reopen`：按 [references/apply.md](./references/apply.md) 处理（优先可写 MCP，严禁跳过三态与本地/远程核验直跑本地 CLI）。
   - `export`：先遵守下方「三态数据源」核实本地 SQLite 文件存在后方可执行；本地无库时严禁运行 `npx --no-install -- spec-clarify export`（远程站点请引导从顶栏「导出」下载，或改用 `status` / `list`）。
-  - `init`、`serve`、`check`、`skill`、`user`、`-v`/`--version`：说明其为 CLI 命令并给出 `npx spec-clarify <命令>` 用法；无库副作用的只读命令（如 `check`、`skill check`）可按需代为执行（注意 `user` 系列包括 `user list` 均会打开/新建数据库，无本地库时勿代跑）。
-  - 代为执行 `init` 时注意 AI 终端无 TTY：须显式传 `-y --title <名称> --review <文件> --documents <glob>`（多个 glob 须重复 `--documents`，不可逗号拼接）；且 `-y` 不会自动修改 `.gitignore`，执行后须补检 `.gitignore` 是否忽略数据库文件。
+  - `init`、`serve`、`check`、`backup`、`skill`、`user`、`-v`/`--version`：说明其为 CLI 命令并给出 `npx spec-clarify <命令>` 用法；无库副作用的只读命令（如 `check`、`skill check`、`user list`）可按需代为执行（写命令如 `user add` 会创建/修改数据库，无本地库时勿代跑）。
+  - 代为执行 `init` 时注意 AI 终端无 TTY：可显式传 `-y --title <名称> --review <文件> --documents <glob> --gitignore`（支持多 `--documents` 或逗号分隔，`--gitignore` 直接更新 `.gitignore`，支持 `--admin-username` 与 `--json`）。
   - `spec-clarify mcp` 默认按 [references/mcp.md](./references/mcp.md) 配置当前工具；仅显式带 `--print-config` 或询问终端 stdio 启动方式时给出 CLI 用法。
 - **未知子命令**：按 `spec-clarify <词>` 调用且 `<词>` 既不在路由表也非 CLI 原生命令（且非明确自然语言请求）时，**立即停止、不猜测意图**，给出相近拼写建议与速查表。
 - **缺少必选参数**（立即停止，不盲扫全仓或改文件，提示补参）：
@@ -55,6 +55,6 @@ description: 执行 spec-clarify 澄清工作流：配置 MCP 接入（mcp）、
 2. **三态数据源与防静默建空库**：
    - **状态 1（首选 MCP）**：实时读取工作区与数据库。
    - **状态 2（无 MCP + 本地 SQLite 文件已存在）**：确认配置 `database` 解析后的文件在磁盘上真实存在后，方可用 `export` / `ack` / `reopen`；**严禁**将仓库里历史残留的静态导出 Markdown 当作实时状态（除非用户显式指定该离线文件并标明快照性质）。
-   - **状态 3（无 MCP + 本地 SQLite 文件不存在）**：**严禁执行 `export`、`ack`、`reopen` 或启动本地 stdio `mcp`**（否则 `openDatabase` 会静默新建空库污染工作区并把远程项目误判为全未澄清）。此时对既有审核文档中的正式条目遵循**保守假设（Fail-Safe）**，一律按“可能已在线澄清”对待——修改会改变 `digest` 的字段/正文或删除前须列清单请用户确认（唯独 `spec-clarify init` 生成的初始占位模板 `### EX1 示例待澄清项` 在首次正式审阅时可直接替换）。
+   - **状态 3（无 MCP + 本地 SQLite 文件不存在）**：只读 `export`、`user list` 与只读 `mcp` 虽不会静默建空库，但仍看不到远程站点的在线记录——**严禁**执行本地写命令（`ack` / `reopen` / `mcp --write`）或将本地空结果误判为远程项目全未澄清。此时对既有审核文档中的正式条目遵循**保守假设（Fail-Safe）**，一律按“可能已在线澄清”对待——修改会改变 `digest` 的字段/正文或删除前须列清单请用户确认（唯独 `spec-clarify init` 生成的初始占位模板 `### EX1 示例待澄清项` 在首次正式审阅时可直接替换）。
 3. **编号、格式与 MCP 契约归口**：所有审核文档编写、行号引用、`digest` 触发条件、配置 schema 与 MCP 翻页/回执规则以 [references/format.md](./references/format.md) 为唯一权威标准。条目编号全局唯一且**发布后绝不改动或复用**（含历史已删编号）。
 4. **改后必校验**：新建或修改审核文档与配置后，必须运行 `npx --no-install -- spec-clarify check -c <配置文件>` 通过后再交付。

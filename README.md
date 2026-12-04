@@ -23,7 +23,7 @@ A self-hosted site that turns one or more Markdown reviews of your specs into st
 npm install --save-dev github:aawai/spec-clarify
 ```
 
-> **提示**：npm 12 默认禁止 git 依赖，需先在项目的 `.npmrc` 中添加 `allow-git=root`；使用 pnpm v10+ 时需在 `package.json` 的 `pnpm.onlyBuiltDependencies` 中放行 `spec-clarify`，以确保安装时通过 `prepare` 自动构建 `dist/`。建议在 `package.json` 中将依赖固定到发布 tag 或具体提交，例如 `github:aawai/spec-clarify#v0.6.1`。
+> **提示**：npm 12 默认禁止 git 依赖，需先在项目的 `.npmrc` 中添加 `allow-git=root`；使用 pnpm v10+ 时需在 `package.json` 的 `pnpm.onlyBuiltDependencies` 中放行 `spec-clarify`，以确保安装时通过 `prepare` 自动构建 `dist/`。建议在 `package.json` 中将依赖固定到发布 tag 或具体提交，例如 `github:aawai/spec-clarify#v0.7.0`。
 
 ### 在项目中启动
 
@@ -43,11 +43,10 @@ npx spec-clarify serve                                     # 启动站点，默�
 ```sh
 git clone https://github.com/aawai/spec-clarify && cd spec-clarify
 npm install
-npx tsx src/cli.ts user add demo --name 演示 --role product -c examples/basic/spec-clarify.config.json
 npm run dev
 ```
 
-使用命令行输出的初始密码登录 `http://127.0.0.1:3100` 即可体验。
+首次运行 `npm run dev` 若示例项目尚无账号，会自动初始化本地演示账号（`admin` / `admin1234`、`pm` / `pm123456`、`dev` / `dev123456`）并在终端打印；访问 `http://127.0.0.1:3100` 即可体验。
 
 ## 协作流程
 
@@ -60,18 +59,18 @@ npm run dev
 
 命令行与服务默认读取当前目录下的 `spec-clarify.config.json`（可通过 `-c` / `--config` 指定路径）。配置文件采用严格模式校验（拒绝未定义字段），其中所有相对路径均相对于配置文件所在目录解析：
 
-| 字段                  | 默认值                 | 说明                                                                                                        |
-| --------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `$schema`             | —                      | 可选 JSON Schema 路径或 URL（如 `./node_modules/spec-clarify/dist/config.schema.json`），供编辑器补全与校验 |
-| `title`               | `规格澄清`             | 站点名称，显示于页头、页面标题及导出文件中                                                                  |
-| `documents`           | `[]`                   | 源文档的 glob 列表，例如 `["specs/**/*.md"]`；审核文档与修订目录的处理规则见下文                            |
-| `assets`              | `[]`                   | 项目文件资源（图片、PDF、附件等）的 glob 列表，例如 `["specs/**/*.{png,jpg,pdf}"]`                          |
-| `revisions`           | `[]`                   | 有序的源文档修订集（稀疏覆盖目录），详见[源文档修订集](#源文档修订集revisions)                              |
-| `reviews`             | 必填，至少一项         | 本站点纳入澄清的审核文档列表，每项字段见下表                                                                |
-| `severities`          | `[]`                   | 严重度从高到低排列，例如 `["阻塞", "高", "中", "低"]`；决定标识配色与待处理排序                             |
-| `database`            | `data/spec-clarify.db` | SQLite 文件路径（支持相对或绝对路径）；一个数据库对应一个项目                                               |
-| `trustDocumentHtml`   | `false`                | 是否渲染源文档中的原始 HTML；默认按纯文本转义，仅对完全可信的源文档开启                                     |
-| `allowExternalImages` | `false`                | 是否允许源文档加载外链图片；默认仅允许同源与 `data:` 图片（受 CSP 限制）                                    |
+| 字段                  | 默认值                 | 说明                                                                                                                                                                                           |
+| --------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$schema`             | —                      | 可选 JSON Schema 路径或 URL（如 `./node_modules/spec-clarify/dist/config.schema.json`），供编辑器补全与校验                                                                                    |
+| `title`               | `规格澄清`             | 站点名称，显示于页头、页面标题及导出文件中                                                                                                                                                     |
+| `documents`           | `[]`                   | 源文档的 glob 列表，例如 `["specs/**/*.md"]`；审核文档与修订目录的处理规则见下文                                                                                                               |
+| `assets`              | `[]`                   | 项目文件资源（图片、PDF、附件等）的 glob 列表，例如 `["specs/**/*.{png,jpg,pdf}"]`                                                                                                             |
+| `revisions`           | `[]`                   | 有序的源文档修订集（稀疏覆盖目录），详见[源文档修订集](#源文档修订集revisions)                                                                                                                 |
+| `reviews`             | 必填，至少一项         | 本站点纳入澄清的审核文档列表，每项字段见下表                                                                                                                                                   |
+| `severities`          | `[]`                   | 严重度从高到低排列，例如 `["阻塞", "高", "中", "低"]`；决定标识配色与待处理排序                                                                                                                |
+| `database`            | `data/spec-clarify.db` | SQLite 文件路径（支持相对或绝对路径）；一个数据库对应一个项目                                                                                                                                  |
+| `trustDocumentHtml`   | `false`                | 是否渲染源文档中的任意原始 HTML；默认仅安全渲染白名单内联排版标记（如 `<font>`/`<span>` 颜色与背景、`<u>`、`<br>`、`<sub>`、`<sup>`、`<mark>` 等）并对其余 HTML 转义，仅对完全可信的源文档开启 |
+| `allowExternalImages` | `false`                | 是否允许源文档加载外链图片；默认仅允许同源与 `data:` 图片（受 CSP 限制）                                                                                                                       |
 
 `reviews` 数组每项字段说明：
 
@@ -101,16 +100,18 @@ npm run dev
 
 配置 `revisions` 后，可在同一站点中切换并对比多版源文档的变更：
 
-| 字段    | 默认值 | 说明                                                                            |
-| ------- | ------ | ------------------------------------------------------------------------------- |
-| `id`    | 必填   | 修订版标识（仅限英文字母、数字、`_`、`-`），项目内唯一，用于 URL 与文档引用     |
-| `label` | 必填   | 界面展示名称，例如 `V1`                                                         |
-| `dir`   | 必填   | 修订目录路径，须在项目目录内（不能为 `.`），且不与 `reviews` 或其他修订目录重叠 |
+| 字段      | 默认值 | 说明                                                                                               |
+| --------- | ------ | -------------------------------------------------------------------------------------------------- |
+| `id`      | 必填   | 修订版标识（仅限英文字母、数字、`_`、`-`），项目内唯一，用于 URL 与文档引用                        |
+| `label`   | 必填   | 界面展示名称，例如 `V1`                                                                            |
+| `dir`     | 必填   | 修订目录路径，须在项目目录内（不能为 `.`），且不与 `reviews` 或其他修订目录重叠                    |
+| `baseDir` | 无     | 可选基线目录，用于平行目录结构（如基线在 `docs/v0`、修订在 `docs/v1` 时配置 `baseDir: "docs/v0"`） |
+| `removed` | `[]`   | 可选基线文档路径列表，显式声明在当前修订版中已移除/废止的文档（在文档总览与 Diff 中标出）          |
 
 路径映射与使用规则：
 
 - `documents` 会自动排除各 `revisions[].dir` 下的文件；审核文档本身则自动纳入项目文档列表。
-- 修订目录采用稀疏覆盖机制，仅需放置相对基线有修改或新增的 `.md` 文件（固定扫描目录内 `**/*.md`）。修订文件通过两种方式匹配基线：目录内相对路径 `relPath` 与基线路径一致，或 `dirname(rev.dir) + "/" + relPath` 与基线路径一致。推荐以下两种目录结构之一：
+- 修订目录采用稀疏覆盖机制，仅需放置相对基线有修改或新增的 `.md` 文件（固定扫描目录内 `**/*.md`），并通过 `removed` 声明被删除/废止的文档。修订文件按以下顺序匹配基线：`baseDir + "/" + relPath` → `relPath` → `dirname(rev.dir) + "/" + relPath`。推荐以下三种目录结构之一：
 
 ```text
 # 方式 A：修订目录与基线文档同级（specs/v1/login.md 匹配 specs/login.md）
@@ -120,10 +121,15 @@ specs/v1/login.md
 # 方式 B：独立修订根目录（revisions/v1/specs/login.md 匹配 specs/login.md）
 specs/login.md
 revisions/v1/specs/login.md
+
+# 方式 C：平行目录结构（配置 baseDir: "docs/v0"，docs/v1/login.md 匹配 docs/v0/login.md）
+docs/v0/login.md
+docs/v1/login.md
 ```
 
-- 短文件名（如 `login.md:12`）始终锚定基线版本与审核文档，不会因修订版出现同名文件而产生歧义。
-- 文档阅读页提供版本切换与纯服务端渲染的变更对比（Diff）视图，默认对比上一存在该文件的修订版（无更早修订时对比基线）。
+- 短文件名（如 `login.md:12`）始终锚定基线版本与审核文档，不会因修订版出现同名文件而产生歧义；引用未改动文档的稀疏修订路径（如 `v2/未改动.md:10`）自动继承并解析至有效版本。
+- 修订文档引用相对路径本地资源（如 `img/flow.png`）时，若修订目录内不存在会自动回退到基线文档对应目录解析。
+- 「项目文档」页支持按关键词搜索及按修订版筛选变更文档；文档阅读页支持任意跨版本 Diff 对比（`?base=<baseline|revId>`）、变更块跳转、展开/折叠全部与点击行号直达正文，并在源文档正文旁内联展示关联审核条目徽标。
 
 ### 本地图片与文件资源（`assets`）
 
@@ -197,39 +203,40 @@ revisions/v1/specs/login.md
 
 ### 账号与角色
 
-| 角色            | 提交 / 更新澄清 | 评论 / 追问 | 标记已落地 |
-| --------------- | --------------- | ----------- | ---------- |
-| `product` 产品  | ✓               | ✓           | ✓          |
-| `admin` 管理员  | ✓               | ✓           | ✓          |
-| `engineer` 工程 | —               | ✓           | ✓          |
+| 角色            | 提交 / 更新澄清 | 评论 / 追问 / 认领 | 标记已落地 | 管理后台 |
+| --------------- | --------------- | ------------------ | ---------- | -------- |
+| `admin` 管理员  | ✓               | ✓                  | ✓          | ✓        |
+| `product` 产品  | ✓               | ✓                  | ✓          | —        |
+| `engineer` 工程 | —               | ✓                  | ✓          | —        |
+| `viewer` 只读   | —               | —                  | —          | —        |
 
-账号通过命令行创建与管理，系统随机生成初始密码且仅在创建或重置时打印一次。用户登录后可在「账号」页修改密码（至少 8 位），改密后其他设备上的登录会话随之失效。会话有效期为 30 天；同一用户名连续 5 次登录失败后锁定 15 分钟（失败计数保存在进程内存中，重启清零）。
+账号既可通过命令行创建与管理，也可由 `admin` 在站内「管理后台」（`/admin/users`、`/admin/tokens`）创建成员、修改姓名与角色、重置密码、启停账号与审计吊销令牌（系统禁止降级或停用最后一个启用中的管理员；随机生成的初始密码与重置密码仅展示一次）。用户登录后可在「账号」页（`/account`）自助修改显示名称、修改密码（至少 8 位，改密后其他设备会话失效）、查看与下线活跃会话，以及按角色上限创建和吊销个人访问令牌（PAT）。已登录用户访问 `/login` 自动重定向至目标页；数据库尚无账号时 `/login` 显示初始化引导。会话有效期为 30 天；登录、改密与 `/mcp` 鉴权均启用滑动窗口限流（返回 `429` 与 `Retry-After`）。
 
 ### 状态流转与只追加记录
 
-- **状态推导**：**澄清**决定条目状态（`未澄清` → `已澄清`；条目内容在澄清后被修改则为 `需复核`）；**评论 / 追问**仅追加讨论，在产品方提交新澄清回复前条目标为「待回复」（包括未澄清条目下的评论）。
+- **状态推导**：**澄清**决定条目状态（`未澄清` → `已澄清`；条目内容在澄清后被修改则为 `需复核`，系统自动展示上次澄清时的条目快照 Diff，并支持「核对无实质变更 · 维持原结论」一键追加确认）；**评论 / 追问**仅追加讨论，仅当非澄清角色（如 `engineer`）在最新澄清与最近一次「已答复」确认之后发表评论时，条目标为「待回复」（`product` / `admin` 补充评论不触发「待回复」）；若答复讨论后原结论无需修改，产品与管理员可点击「标记已答复（结论不变）」以只追加记录消除「待回复」。
 - **只追加存储**：数据库触发器拒绝针对记录表的 `UPDATE` 与 `DELETE`。如需更正结论，再次提交新版澄清即可；从审核文档中删除条目不会删除其历史记录。
 - **评论撤回（只追加软删除）**：仅支持撤回评论，澄清记录不可撤回。评论之后尚无更新澄清或有效评论时，评论作者本人与 `admin` 可撤回；一旦之后已有新澄清或有效评论，普通作者不可撤回，仅 `admin` 可强制撤回（只撤回该条评论本身，不影响后续澄清与评论）。撤回后系统自动重算「待回复」状态，详情页「处理记录」与导出 Markdown 均保留一行撤回记录（隐藏原正文、行内线程中移除），MCP `get_item` / `list_items` 自动排除已撤回评论。
-- **回复指向与澄清/评论联动**：每条澄清与评论均带 `#编号`；任意未撤回记录均可点击「回复」（产品与管理员在评论上还可选「回复并澄清」），在正文上方展示单层引用条并支持点击定位（不点回复直接提交仍作为针对整条目的普通评论）；右侧「当前澄清」卡片在存在新追问时自动提示条数并支持一键跳转，处理记录同步标出当前澄清后的「待回复」追问。
+- **回复指向与澄清/评论联动**：每条澄清与评论均带 `#编号`；任意未撤回记录均可点击「回复」（行内讨论中的「回复」就地打开当前行内评论框并保持同锚点，产品与管理员在评论上还可选「回复并澄清」跳至澄清工作台），在正文上方展示单层引用条并支持点击定位（不点回复直接提交仍作为针对整条目的普通评论）；右侧「当前澄清」卡片在存在新追问时自动提示条数、支持一键跳转与「标记已答复（结论不变）」，处理记录同步标出当前待回复追问。
 - **已落地回执**：已澄清条目可通过站内「标记已落地」、`spec-clarify ack` 或 MCP `resolve_items` 绑定当前澄清 ID 标记为「已落地」；若随后出现新版澄清或条目内容变更需复核，该标记自动失效，避免遗漏后续批次。也可通过「取消已落地」或 `spec-clarify reopen` 撤销标记。
 
 ### 工作台交互与快捷键
 
-- **队列与分页**：产品与管理员默认进入「待处理」视图（未澄清、需复核与待回复条目的去重并集，按 `severities` 从高到低排序），工程角色默认查看「全部」；支持按分组、状态、严重度与关键词筛选，每页 50 条（`?page=`），变更筛选条件自动回到第 1 页。
-- **连续处理与表单**：详情页存在后续匹配条目时提供「提交并继续」（更新时为「更新并继续」），提交后自动进入下一条并保留筛选条件与页码，同时展示上一条提交回执；已是最后一条时仅显示「提交澄清」或「更新澄清」。初次澄清表单默认展开；已有澄清在「待回复」或「需复核」时自动展开「更新澄清」（支持一键载入上一版正文）；评论框常驻显示。
-- **原文对照与行内评论**：引用窗口（含上下各 3 行上下文）超过 40 行时，「原文对照」自动展示首尾各 20 行并在中间提供原文跳转；悬停对照区行首即可在对应源文档行下直接发表行内评论（评论正文以 `> 定位：<路径>:<行号>` 锚定）。
+- **队列、统一搜索、排序、认领指派与批量落地**：产品与管理员默认进入「待处理」视图，工程与只读角色默认查看「全部」；支持按分组、状态、落地状态（`全部 / 未落地 / 已落地`）、负责人（`全部 / 我负责 / 未认领`）、严重度与**多关键词 AND 搜索**（覆盖编号、标题、字段、正文、澄清正文、未撤回评论与作者名，与 MCP `list_items` 口径完全一致）筛选，并支持按默认、严重度优先、最近活动、评论最多、文档原序排序；每页 50 条（`?page=`），非只读角色可在条目页「认领 / 释放 / 指派」负责人（记录只追加留痕于 `item_assignments`）及本页「批量落地」多选提交（按条乐观并发校验并分项反馈）；顶栏另提供「最近动态」（`/activity`）全局时间线页，工作台在标签页可见时每 30 秒静默轮询 `GET /api/version`，有远端新动态时展示可关闭提示条（不干扰未提交草稿）。
+- **连续处理、实时预览与表单**：详情页存在后续匹配条目时提供「提交并继续」（更新时为「更新并继续」），在队列末尾自动检查前方是否仍有剩余项并回绕至队列开头；澄清与评论输入框提供服务端实时「编辑 / 预览」切换（同时检测未命中与越界行号引用）与「插入引用」快捷按钮，草稿自动留存正文与回复指向并在左栏队列展示「草稿」徽标，存在未提交内容时离开页面触发防误丢提醒，评论撤回使用站内确认弹窗。
+- **原文对照与行内评论**：引用窗口（含上下各 3 行上下文）超过 40 行时，「原文对照」自动展示首尾各 20 行并在中间提供原文跳转；悬停对照区行首即可在对应源文档行下直接发表行内评论（同时保存结构化行文本与上下文锚点）。当源文档发生插入/删除导致行号偏移时，系统自动在邻近窗口内按上下文重定位并显示 `原 :旧行 → 现 :新行` 标记；若原文该行已被改写或删除，行内评论不再误挂到错误行，而是退回底部时间线并标注「原锚定行已变动」。行内评论框支持本地草稿恢复/清除提示与切换防误丢确认。
 - **键盘快捷键**：
-  - **单键与组合键**（渐进增强，列表与详情工作台支持按 `?` 查看快捷键弹窗）：`/` 聚焦搜索框，`J` / `K` 上下移动条目并按 `Enter` 打开，`P` / `N` 切换上一条 / 下一条，`C` 聚焦澄清或评论输入框，`⌘+Enter`（Windows/Linux 为 `Ctrl+Enter`）提交当前输入框（澄清且存在下一条时自动跳转）。
+  - **单键与组合键**（渐进增强，列表与详情工作台支持按 `?` 查看快捷键弹窗）：`/` 聚焦搜索框，`J` / `K` 上下移动条目（到页首/页尾自动翻页）并按 `Enter` 打开，`P` / `N` 切换上一条 / 下一条，`C` 聚焦澄清或评论输入框，`R` 直达评论框，`⌘+Enter`（Windows/Linux 为 `Ctrl+Enter`）提交当前输入框（澄清且存在下一条时自动跳转）；图片查看器支持 `←` / `→`、`+` / `-`、`0` / `1`、`Esc`。
   - **无脚本降级**：同时保留原生 `accesskey`（需配合浏览器修饰键，如 macOS 下 `Control+Option+键`、Windows/Linux 下 `Alt+键`）：`q` 聚焦搜索框，`c` 聚焦输入框，`p` / `n` 切换上 / 下一条或翻页，`s` 提交并继续；详情页顶部另提供键盘跳过链接直达输入区。
 
 ### 并发与故障保护
 
-- **乐观并发保护**：浏览或撰写澄清期间，若其他成员已提交更新的澄清或审核文档中的条目内容发生改动，提交将返回 HTTP `409` 并拒绝覆盖，系统会保留当前草稿并展示对方最新澄清摘要。
+- **乐观并发保护与并排合并**：浏览或撰写澄清期间，若其他成员已提交更新的澄清或审核文档中的条目内容发生改动，提交将返回 HTTP `409` 并拒绝覆盖；当他人已提交新澄清时，系统会保留你的草稿并并排展示「最新结论」与「你的草稿」，提供「追加到草稿 / 覆盖草稿」快捷按钮并自动更新表单基准版本，合并确认后即可提交新版本。
 - **源文档故障熔断**：当任意源文档或审核文档无法读取或解析时（如编号重复），所有页面、提交与导出均返回 HTTP `503` 并指出错误位置，修复后刷新即恢复，避免将澄清记录错误挂载。
 
 ## 导出记录
 
-在站内点击顶栏「导出」（导出全项目**全部条目**，不受当前筛选条件影响），或在命令行执行：
+在站内点击顶栏「导出」（导出全项目**全部条目**，不受当前筛选条件影响），或在筛选状态下点击「导出筛选」（`/export.md?...`，按当前筛选条件导出子集）；也可在命令行执行：
 
 ```sh
 npx spec-clarify export -o docs/clarifications.md
@@ -265,7 +272,7 @@ npx spec-clarify skill check                                      # 升级依赖
 
 内置 MCP（Model Context Protocol）服务，供 AI 助手实时查询澄清结论、原文对照与源文档修订差异；默认只读，可选开启落地回执写入。已安装内置 Skill 时，可直接在 AI 助手中执行 `spec-clarify mcp` 由其按当前代理/IDE 工具自动完成配置；也可参考下方手动配置：
 
-- **本地模式（stdio）**：在项目根目录 `.mcp.json` 中加入以下配置（可运行 `npx spec-clarify mcp --print-config` 生成，加 `--write` 启用 `resolve_items`；若用于工作目录不在项目根下的全局/桌面 MCP 客户端，可加 `--absolute` 输出 Node 与脚本绝对路径）：
+- **本地模式（stdio）**：在项目根目录 `.mcp.json` 中加入以下配置（可运行 `npx spec-clarify mcp --print-config` 生成，加 `--write` 启用 `resolve_items`，配合 `--user <用户名>` 可绑定审计身份并按角色启用 `add_comment`；若用于工作目录不在项目根下的全局/桌面 MCP 客户端，可加 `--absolute` 输出 Node 与脚本绝对路径）：
 
 ```json
 {
@@ -278,7 +285,7 @@ npx spec-clarify skill check                                      # 升级依赖
 }
 ```
 
-- **远程模式（Streamable HTTP）**：启动站点时通过 `--mcp-token <令牌>` 或 `SPEC_CLARIFY_MCP_TOKEN` 开启 `/mcp` 端点（未配置令牌时默认关闭；如需允许远程 AI 回写「已落地」回执，再加 `--mcp-write` 或 `SPEC_CLARIFY_MCP_WRITE=1`）。客户端配置示例（若客户端不支持 `${...}` 环境变量替换，请直接填写令牌）：
+- **远程模式（Streamable HTTP `/mcp`）**：`spec-clarify serve` 默认启用 `/mcp`，推荐使用**绑定账号的个人访问令牌（PAT，`sc_pat_...`）**经 `Authorization: Bearer` 鉴权（在网页「账号」页或 `spec-clarify token create` 生成，支持 `read` / `comment` / `resolve` 细粒度权限并与账号角色取交集，写入操作自动锁定为令牌所属账号显示名，账号停用或令牌吊销即时失效）。旧版静态 `--mcp-token` / `SPEC_CLARIFY_MCP_TOKEN` 保留为**只读兼容模式**（不再授予写入权限）。客户端配置示例（若客户端不支持 `${...}` 环境变量替换，请直接填写令牌）：
 
 ```json
 {
@@ -294,16 +301,20 @@ npx spec-clarify skill check                                      # 升级依赖
 }
 ```
 
-内置工具列表：
+内置工具列表（错误均返回结构化 JSON `{ code, message, retryable }`）：
 
-- **只读工具**：
-  - `list_items`：按状态（`all` / `pending` / `open` / `clarified` / `stale` / `awaiting`）、已落地状态（`applied`）、分组（`key` / 完整标题 / 短分组名）、严重度、关键词及 `afterClarificationId` 游标筛选条目，并附带已移除条目的历史编号列表（`removedItemIds`）。
-  - `get_item`：获取单条完整审核意见、澄清与评论历史、落地回执、关联条目与原文对照片段。
-  - `list_documents`：列出全部源文档与审核文档，以及各修订版的增删统计。
-  - `get_document`：读取指定版本文档原文（带行号，自动处理未修改文件的版本继承）。
-  - `diff_document`：输出修订版对比的纯文本 Unified Diff。
-- **可选写入工具**（需启用 `mcp --write` 或 `serve --mcp-write`）：
-  - `resolve_items`：批量标记 `applied`（已落地）或 `reopened`（取消已落地），支持传入 `clarificationId` 防止覆盖期间新增的澄清。
+- **只读工具（11 个）**：
+  - `list_items`：按状态、已落地状态（`applied`）、分组、严重度、负责人（`assignee`：`用户名`/`mine`/`unassigned`）、多关键词（`q`）及 `afterClarificationId` 游标筛选条目，并附带已移除条目的历史编号列表（`removedItemIds`）。
+  - `get_item` / `get_items`：获取单个或批量（单次最多 50 条）完整审核意见、澄清与评论历史、负责人、落地回执、关联条目与原文对照片段。
+  - `get_project_info`：返回项目元信息、统计汇总、当前传输模式、鉴权身份与可用权限能力。
+  - `list_documents`：列出全部源文档与审核文档，以及各修订版的增删/移除统计。
+  - `get_document` / `diff_document`：读取指定版本文档原文或输出 Unified Diff（内置 `maxBytes` 字节上限截断保护与续读行号提示）。
+  - `search_documents`：在源文档（或指定修订版）中执行多关键词全文检索并返回命中行号及上下文。
+  - `list_assets` / `get_asset`：列出项目图片与附件资源；`get_asset` 对不超过 1 MiB 的图片自动附带 MCP `image` 内容块供多模态模型直接查看。
+  - `list_activity`：返回全项目最新澄清、评论、撤回、讨论已答复与落地回执动态流（支持 `afterEntryId` 增量游标）。
+- **可选写入工具**（需对应 PAT scope 或 stdio `--write`）：
+  - `resolve_items`（`resolve` scope 或 stdio `--write`）：批量标记 `applied` / `reopened`，支持传入 `clarificationId` 防并发覆盖与 `atomic: true` 单事务全成/全回滚。
+  - `add_comment`（`comment` scope + 非只读角色，或 stdio `--write --user <用户名>`）：以绑定账号身份追加评论或源文档行内追问（支持 `replyToId` 与 `anchor`），绝不覆写正式澄清结论。
 
 多批澄清场景下，AI 助手只需调用 `list_items(status="clarified", applied=false)` 获取尚未落地的澄清条目，完成修改后调用 `resolve_items`（或本地执行 `spec-clarify ack`）即可避免后续重复处理。
 
@@ -311,21 +322,26 @@ npx spec-clarify skill check                                      # 升级依赖
 
 所有子命令均支持通用选项 `-c, --config <文件>`（默认 `./spec-clarify.config.json`）、`-v, --version` 与 `-h, --help`（支持 `spec-clarify <命令> --help` 或 `spec-clarify help <命令>` 查看具体选项与示例）：
 
-| 命令                                                                                            | 说明                                                                                                      |
-| ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `spec-clarify init [-y] [--title <名称>] [--review <文件>] [--documents <glob>] [--with-skill]` | 初始化项目（交互终端下逐步引导配置、`.gitignore`、Skill 与首个管理员账号；`-y` 或非交互环境按默认值执行） |
-| `spec-clarify serve [选项]`                                                                     | 启动 HTTP 站点（选项与环境变量见[部署与运维](#部署与运维)）                                               |
-| `spec-clarify check`                                                                            | 校验配置、源文档、修订目录与审核文档                                                                      |
-| `spec-clarify export [-o <文件>]`                                                               | 导出全项目澄清记录为 Markdown（默认输出至标准输出）                                                       |
-| `spec-clarify ack <编号...> [--clarification <ID>] [--by <操作人>] [--note <说明>]`             | 标记指定条目的最新澄清已落地（`--clarification` 仅支持同时指定单个条目编号）                              |
-| `spec-clarify reopen <编号...> [--clarification <ID>] [--by <操作人>] [--note <说明>]`          | 取消已落地标记，使条目重新进入待落地队列                                                                  |
-| `spec-clarify mcp [--write] [--print-config [--absolute]]`                                      | 以 stdio 模式启动 MCP 服务，或打印 `.mcp.json` 配置片段（`--absolute` 输出绝对路径配置）                  |
-| `spec-clarify skill path` / `install [--target <目录>]` / `check [--target <目录>]`             | 打印内置 Skill 路径、安装/更新 Skill（默认 `.agents/skills/spec-clarify`）或校验是否与当前包一致          |
-| `spec-clarify user add <用户名> --name <姓名> --role <admin\|product\|engineer>`                | 创建账号并打印初始密码                                                                                    |
-| `spec-clarify user reset-password <用户名>`                                                     | 重置密码并打印新密码，同时注销该账号所有已登录会话                                                        |
-| `spec-clarify user role <用户名> <admin\|product\|engineer>`                                    | 修改账号角色                                                                                              |
-| `spec-clarify user disable <用户名>` / `enable <用户名>`                                        | 停用（并注销所有会话）或启用账号                                                                          |
-| `spec-clarify user list`                                                                        | 列出所有账号                                                                                              |
+| 命令                                                                                                                                                                                          | 说明                                                                                                                                                                |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `spec-clarify init [-y] [--title] [--review] [--documents] [--assets] [--severities] [--database] [--gitignore] [--with-skill] [--admin-username] [--admin-name] [--password-stdin] [--json]` | 初始化项目（交互向导支持 `Ctrl+B` 返回上一步与重名预检；失败原子回滚；`-y` 支持全参数自动化初始化）                                                                 |
+| `spec-clarify serve [选项]`                                                                                                                                                                   | 启动 HTTP 站点（选项与环境变量见[部署与运维](#部署与运维)）                                                                                                         |
+| `spec-clarify check [--strict] [--json]`                                                                                                                                                      | 校验配置、源文档、修订目录与审核文档，并执行确定性静态质检（行号越界、孤立裸行号、断链、未知严重度、无效关联等；`--strict` 将警告视为失败，`--json` 输出诊断 JSON） |
+| `spec-clarify export [-o <文件>] [--status] [--group] [--applied <true\|false>] [--severity] [--q]`                                                                                           | 导出全项目或按筛选条件过滤的澄清记录为 Markdown（`-o` 自动创建父目录；省略时输出至标准输出；无库时不创建空库）                                                      |
+| `spec-clarify backup <目标文件> [--json]`                                                                                                                                                     | 基于 SQLite 原生 `VACUUM INTO` 执行 WAL 安全在线热备（零外部 `sqlite3` CLI 依赖，原子写入目标路径）                                                                 |
+| `spec-clarify ack <编号[:澄清ID]...> [--clarification <ID>] [--input <json\|->] [--by] [--note] [--json]`                                                                                     | 标记指定条目的最新澄清已落地（批量带并发保护可用 `L1:12 L2:15` 或 `--input` JSON 数组）                                                                             |
+| `spec-clarify reopen <编号[:澄清ID]...> [--clarification <ID>] [--input <json\|->] [--by] [--note] [--json]`                                                                                  | 取消已落地标记，使条目重新进入待落地队列                                                                                                                            |
+| `spec-clarify mcp [--write] [--user <用户名>] [--print-config [--absolute] [--http <URL>] [--token] [--format <standard\|vscode\|codex\|antigravity>]]`                                       | 以 stdio 模式启动 MCP 服务（`--user` 绑定审计身份并按角色启用 `add_comment`），或打印多客户端本地/远程配置片段                                                      |
+| `spec-clarify skill path` / `install [--target <目录>] [--json]` / `check [--target <目录>] [--json]`                                                                                         | 打印内置 Skill 路径、安装/更新 Skill（默认 `.agents/skills/spec-clarify`）或校验是否与当前包一致                                                                    |
+| `spec-clarify user add <用户名> --name <姓名> --role <admin\|product\|engineer\|viewer> [--password-stdin] [--json]`                                                                          | 创建账号并打印初始密码（或经标准输入设置密码）                                                                                                                      |
+| `spec-clarify user reset-password <用户名> [--password-stdin] [--json]`                                                                                                                       | 重置密码并注销该账号全部已登录会话                                                                                                                                  |
+| `spec-clarify user role <用户名> <admin\|product\|engineer\|viewer> [--json]`                                                                                                                 | 修改账号角色（亦支持 `--role`）                                                                                                                                     |
+| `spec-clarify user rename <用户名> --name <新姓名> [--json]`                                                                                                                                  | 修改账号展示姓名                                                                                                                                                    |
+| `spec-clarify user disable <用户名>` / `enable <用户名> [--json]`                                                                                                                             | 停用（并注销所有会话与 PAT 访问）或启用账号                                                                                                                         |
+| `spec-clarify user import <file.json\|csv\|-> [--json]`                                                                                                                                       | 从 JSON 或 CSV 批量导入账号                                                                                                                                         |
+| `spec-clarify user list [--json]`                                                                                                                                                             | 列出所有账号（无库时不创建空库）                                                                                                                                    |
+| `spec-clarify token create <用户名> --name <名称> [--scopes read,comment,resolve] [--expires-days <天>] [--json]`                                                                             | 为指定启用账号签发个人访问令牌（PAT，明文仅输出一次）                                                                                                               |
+| `spec-clarify token list [--user <用户名>] [--json]` / `revoke <令牌ID> [--json]`                                                                                                             | 查看或立即吊销个人访问令牌                                                                                                                                          |
 
 ## 部署与运维
 
@@ -338,13 +354,15 @@ TZ=Asia/Shanghai npx spec-clarify serve --config /srv/project/spec-clarify.confi
 | `--host`           | `SPEC_CLARIFY_HOST`             | `0.0.0.0` |
 | `--port`           | `SPEC_CLARIFY_PORT`             | `3100`    |
 | `--secure-cookies` | `SPEC_CLARIFY_SECURE_COOKIES=1` | 关闭      |
+| `--origin`         | `SPEC_CLARIFY_ORIGIN`           | 关闭      |
+| `--trust-proxy`    | `SPEC_CLARIFY_TRUST_PROXY=1`    | 关闭      |
 | `--mcp-token`      | `SPEC_CLARIFY_MCP_TOKEN`        | 关闭      |
 | `--mcp-write`      | `SPEC_CLARIFY_MCP_WRITE=1`      | 关闭      |
 
-- **网络与反向代理**：默认监听所有网卡（`0.0.0.0`）；仅限本机访问或前置同机反向代理时建议使用 `--host 127.0.0.1`。经公网或不可信网络访问时，应部署在 HTTPS 反向代理之后并开启 `--secure-cookies`，同时确保反向代理正确透传 `Host` 头以配合表单同源 CSRF 校验。
-- **数据备份**：SQLite 数据库运行于 WAL 模式，备份请使用在线备份命令（`sqlite3 data/spec-clarify.db ".backup backup.db"`），切勿直接复制单个主文件；也可定期导出 Markdown 纳入版本控制。
-- **文档更新与传输**：每次请求均实时读取源文档与审核文档，`git pull` 更新仓库文件后刷新页面即可生效。浏览器支持时，页面与样式默认启用 gzip 压缩传输，前置反向代理无需重复压缩。
-- **优雅退出**：收到 `Ctrl+C`（`SIGINT`）或 `SIGTERM` 时，进程会先关闭 HTTP 服务与数据库连接后再退出。
+- **网络与反向代理**：默认监听所有网卡（`0.0.0.0`）；仅限本机访问或前置同机反向代理时建议使用 `--host 127.0.0.1`。经公网或不可信网络访问时，应部署在 HTTPS 反向代理之后并开启 `--secure-cookies`，同时可开启 `--trust-proxy`（信任 `X-Forwarded-Proto` / `X-Forwarded-Host` / `X-Forwarded-For`）或通过 `--origin` 指定允许的外部来源以配合 CSRF 校验与按客户端 IP 的登录/MCP 限流。另提供免登录的 `GET /healthz` 探活端点。
+- **数据备份**：SQLite 数据库运行于 WAL 模式，可直接运行 `npx spec-clarify backup <目标文件>` 执行在线一致热备（内置 `VACUUM INTO`，无需宿主机安装 `sqlite3` CLI），切勿直接复制单个主文件；也可定期导出 Markdown 纳入版本控制。
+- **文档更新与传输**：站点按文件系统时间戳缓存工作区并在文档或资源变更时即时失效，`git pull` 更新仓库文件后刷新页面即可生效。页面与样式默认启用 gzip 压缩；`/docs/asset` 采用流式传输并支持 HTTP `Range`（`206 Partial Content`）。
+- **优雅退出**：收到 `Ctrl+C`（`SIGINT`）或 `SIGTERM` 时，进程会先关闭 HTTP 服务与数据库连接后再退出（含 5 秒强制超时兜底）。
 
 ## 开发与库 API
 
@@ -363,8 +381,8 @@ npm run verify:pack  # 在临时目录模拟第三方安装 tarball 并做端到
 
 ### 库 API（文档校验与服务端集成）
 
-- **`spec-clarify`**（轻量纯逻辑入口，不引入 HTTP/SQLite 运行时）：导出 `loadProjectConfig`、`loadWorkspace`、`buildConfigJsonSchema`、`buildReview`、`itemState`、`STATUSES`、`STATUS_LABELS`、`renderExport`、`formatTime`、`SourceError` 及模型与适配器类型，适合在自动化测试、CI 校验或自定义适配器脚本中使用。
-- **`spec-clarify/server`**（服务端与存储入口）：导出 `openDatabase`、`EntryStore`、`UserStore`、`createApp`、密码与角色辅助函数，便于将站点挂载至已有 Hono/Node 服务或编写数据库集成脚本。
+- **`spec-clarify`**（轻量纯逻辑入口，不引入 HTTP/SQLite 运行时）：导出 `loadProjectConfig`、`loadWorkspace`、`checkWorkspace`、`buildConfigJsonSchema`、`buildReview`、`itemState`、`STATUSES`、`STATUS_LABELS`、`renderExport`、`formatTime`、`SourceError` 及模型与适配器类型，适合在自动化测试、CI 校验或自定义适配器脚本中使用。
+- **`spec-clarify/server`**（服务端与存储入口）：导出 `openDatabase`、`openDatabaseIfExists`、`backupDatabase`、`runMigrations`、`EntryStore`、`UserStore`、`TokenStore`、`createApp`、密码/令牌与角色辅助函数，便于将站点挂载至已有 Hono/Node 服务或编写数据库集成脚本。
 - **`spec-clarify/config.schema.json`**：配置文件 Draft 2020-12 JSON Schema。
 
 ```ts

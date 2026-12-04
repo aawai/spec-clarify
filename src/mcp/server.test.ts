@@ -12,6 +12,7 @@ import { hashPassword } from "../auth.js";
 import { loadProjectConfig, type ProjectConfig } from "../project.js";
 import { openDatabase } from "../store/database.js";
 import { EntryStore } from "../store/entries.js";
+import { TokenStore } from "../store/tokens.js";
 import { UserStore } from "../store/users.js";
 import { createApp } from "../web/app.js";
 import { getItem, listItems } from "./query.js";
@@ -41,6 +42,7 @@ interface Fixture {
   config: ProjectConfig;
   entries: EntryStore;
   users: UserStore;
+  tokens: TokenStore;
   pmId: number;
   devId: number;
 }
@@ -94,7 +96,8 @@ async function withFixture(run: (fx: Fixture) => Promise<void>) {
         passwordHash,
       });
       const entries = new EntryStore(client);
-      await run({ dir, config, entries, users, pmId: pm.id, devId: dev.id });
+      const tokens = new TokenStore(client);
+      await run({ dir, config, entries, users, tokens, pmId: pm.id, devId: dev.id });
     } finally {
       client.close();
     }
@@ -160,7 +163,19 @@ test("MCP tools expose filtered clarifications, item excerpts, revision status, 
       const tools = await client.listTools();
       assert.deepEqual(
         tools.tools.map((t) => t.name),
-        ["list_items", "get_item", "list_documents", "get_document", "diff_document"],
+        [
+          "list_items",
+          "get_item",
+          "get_items",
+          "get_project_info",
+          "list_documents",
+          "get_document",
+          "diff_document",
+          "search_documents",
+          "list_assets",
+          "get_asset",
+          "list_activity",
+        ],
       );
 
       // 1. list_items filtering
@@ -403,7 +418,7 @@ test("HTTP /mcp endpoint enforces Bearer auth, bypasses web CSRF/cookie guard, a
     await client.connect(transport);
     try {
       const tools = await client.listTools();
-      assert.equal(tools.tools.length, 5);
+      assert.equal(tools.tools.length, 11);
       const doc = parseToolJson<{ path: string; content: string }>(
         (await client.callTool({
           name: "get_document",
@@ -418,12 +433,51 @@ test("HTTP /mcp endpoint enforces Bearer auth, bypasses web CSRF/cookie guard, a
   });
 });
 
-test("MCP applied filtering, afterClarificationId cursor, and opt-in resolve_items workflow", async () => {
-  await withFixture(async ({ dir, config, entries, users, pmId }) => {
-    const token = "secret-mcp-write-token";
-    const app = createApp({ config, entries, users, mcpToken: token, mcpWrite: true });
+test("MCP applied filtering, afterClarificationId cursor, and PAT-scoped resolve_items workflow (legacy --mcp-token stays read-only)", async () => {
+  await withFixture(async ({ dir, config, entries, users, tokens, pmId, devId }) => {
+    const legacyToken = "secret-mcp-legacy-token";
+    const { token: patToken } = await tokens.create({
+      userId: devId,
+      name: "Agent Write PAT",
+      scopes: ["read", "resolve"],
+    });
+    const app = createApp({
+      config,
+      entries,
+      users,
+      tokens,
+      mcpToken: legacyToken,
+      mcpWrite: true,
+    });
+
+    // Legacy static --mcp-token converges to read-only compatibility mode even with mcpWrite: true.
+    const legacyTransport = new StreamableHTTPClientTransport(new URL("http://localhost/mcp"), {
+      requestInit: { headers: { Authorization: `Bearer ${legacyToken}` } },
+      fetch: async (input, init) =>
+        app.request(input instanceof Request ? input : new Request(input, init)),
+    });
+    const legacyClient = new Client({ name: "legacy-client", version: "1.0.0" });
+    await legacyClient.connect(legacyTransport);
+    try {
+      const legacyTools = await legacyClient.listTools();
+      assert.ok(!legacyTools.tools.some((t) => t.name === "resolve_items"));
+      assert.ok(!legacyTools.tools.some((t) => t.name === "add_comment"));
+      const info = parseToolJson<{
+        auth: { mode: string };
+        capabilities: { read: boolean; comment: boolean; resolve: boolean };
+      }>(
+        (await legacyClient.callTool({ name: "get_project_info", arguments: {} })) as {
+          content: Array<{ type: string; text?: string }>;
+        },
+      );
+      assert.equal(info.auth.mode, "legacy_token");
+      assert.deepEqual(info.capabilities, { read: true, comment: false, resolve: false });
+    } finally {
+      await legacyClient.close();
+    }
+
     const transport = new StreamableHTTPClientTransport(new URL("http://localhost/mcp"), {
-      requestInit: { headers: { Authorization: `Bearer ${token}` } },
+      requestInit: { headers: { Authorization: `Bearer ${patToken}` } },
       fetch: async (input, init) =>
         app.request(input instanceof Request ? input : new Request(input, init)),
     });
@@ -432,6 +486,7 @@ test("MCP applied filtering, afterClarificationId cursor, and opt-in resolve_ite
     try {
       const tools = await client.listTools();
       assert.ok(tools.tools.some((t) => t.name === "resolve_items"));
+      assert.ok(!tools.tools.some((t) => t.name === "add_comment"));
 
       const l1 = parseToolJson<{ digest: string }>(
         (await client.callTool({ name: "get_item", arguments: { id: "L1" } })) as {
@@ -568,11 +623,10 @@ test("MCP applied filtering, afterClarificationId cursor, and opt-in resolve_ite
         config: multiConfig,
         entries,
         users,
-        mcpToken: token,
-        mcpWrite: true,
+        tokens,
       });
       const multiTransport = new StreamableHTTPClientTransport(new URL("http://localhost/mcp"), {
-        requestInit: { headers: { Authorization: `Bearer ${token}` } },
+        requestInit: { headers: { Authorization: `Bearer ${patToken}` } },
         fetch: async (input, init) =>
           multiApp.request(input instanceof Request ? input : new Request(input, init)),
       });
@@ -710,5 +764,269 @@ test("MCP list_items and get_item exclude retracted comments and expose replyTo 
       author: "开发乙",
       retracted: true,
     });
+
+    // Product supplementary comment does NOT trigger awaitingReply; engineer question DOES,
+    // and discussion_acks clears awaitingReply and surfaces in get_item.discussionAcks.
+    const pmNote = await entries.add({
+      itemId: "L1",
+      kind: "comment",
+      userId: pm.id,
+      body: "补充说明，无需修改结论",
+      itemDigest: "d1",
+    });
+    assert.ok(pmNote.ok);
+    assert.equal((await listItems(ctx)).items.find((i) => i.id === "L1")?.awaitingReply, false);
+    assert.equal((await getItem(ctx, "L1")).awaitingReply, false);
+
+    const devQuestion = await entries.add({
+      itemId: "L1",
+      kind: "comment",
+      userId: dev.id,
+      body: "追问：锁定时长可配置吗？",
+      itemDigest: "d1",
+    });
+    assert.ok(devQuestion.ok);
+    assert.equal((await listItems(ctx)).items.find((i) => i.id === "L1")?.awaitingReply, true);
+    assert.equal((await getItem(ctx, "L1")).awaitingReply, true);
+
+    const acked = await entries.ackDiscussion({
+      itemId: "L1",
+      userId: pm.id,
+      afterEntryId: devQuestion.entry.id,
+      note: "已答复，暂不做配置化",
+    });
+    assert.ok(acked.ok);
+    assert.equal((await listItems(ctx)).items.find((i) => i.id === "L1")?.awaitingReply, false);
+    const afterAck = await getItem(ctx, "L1");
+    assert.equal(afterAck.awaitingReply, false);
+    assert.equal(afterAck.discussionAcks?.length, 1);
+    assert.equal(afterAck.discussionAcks?.[0]?.afterEntryId, devQuestion.entry.id);
+    assert.equal(afterAck.discussionAcks?.[0]?.note, "已答复，暂不做配置化");
+  });
+});
+
+test("M4.2 MCP PAT scopes, new tools (get_items, assets, activity, search_documents, add_comment), atomic resolve, truncation and structured errors", async () => {
+  await withFixture(async ({ dir, entries, users, tokens, pmId, devId }) => {
+    // Create a tiny 1x1 PNG asset and configure assets glob.
+    await mkdir(join(dir, "assets"), { recursive: true });
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    await writeFile(join(dir, "assets/flow.png"), Buffer.from(pngBase64, "base64"));
+    await writeFile(
+      join(dir, "spec-clarify.config.json"),
+      JSON.stringify({
+        title: "MCP 测试项目",
+        documents: ["specs/**/*.md"],
+        assets: ["assets/**/*"],
+        revisions: [
+          { id: "v1", label: "V1", dir: "specs/v1" },
+          { id: "v2", label: "V2", dir: "specs/v2" },
+        ],
+        reviews: [{ path: "review.md" }],
+        severities: ["高", "低"],
+        database: "data/spec-clarify.db",
+      }),
+    );
+    const updatedConfig = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
+    const { token: fullPat } = await tokens.create({
+      userId: devId,
+      name: "Full Dev PAT",
+      scopes: ["read", "comment", "resolve"],
+    });
+    const app = createApp({ config: updatedConfig, entries, users, tokens });
+    const transport = new StreamableHTTPClientTransport(new URL("http://localhost/mcp"), {
+      requestInit: { headers: { Authorization: `Bearer ${fullPat}` } },
+      fetch: async (input, init) =>
+        app.request(input instanceof Request ? input : new Request(input, init)),
+    });
+    const client = new Client({ name: "m42-client", version: "1.0.0" });
+    await client.connect(transport);
+    try {
+      const info = parseToolJson<{
+        assetCount: number;
+        auth: { mode: string; user: { username: string } };
+        capabilities: { read: boolean; comment: boolean; resolve: boolean };
+      }>(
+        (await client.callTool({ name: "get_project_info", arguments: {} })) as {
+          content: Array<{ type: string; text?: string }>;
+        },
+      );
+      assert.equal(info.assetCount, 1);
+      assert.equal(info.auth.mode, "pat");
+      assert.equal(info.auth.user.username, "dev");
+      assert.deepEqual(info.capabilities, { read: true, comment: true, resolve: true });
+
+      // get_items fetches multiple items + reports missingIds
+      const batch = parseToolJson<{
+        items: Array<{ id: string; digest: string }>;
+        missingIds: string[];
+      }>(
+        (await client.callTool({
+          name: "get_items",
+          arguments: { ids: ["L1", "L2", "NOPE"] },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.deepEqual(
+        batch.items.map((i) => i.id),
+        ["L1", "L2"],
+      );
+      assert.deepEqual(batch.missingIds, ["NOPE"]);
+
+      // add_comment with inline anchor writes as bound PAT user ("工程")
+      const commented = parseToolJson<{
+        ok: boolean;
+        entry: { id: number; author: string; body: string };
+      }>(
+        (await client.callTool({
+          name: "add_comment",
+          arguments: {
+            itemId: "L1",
+            body: "这里需要明确冷却时间",
+            anchor: { path: "specs/login.md", line: 4 },
+          },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.equal(commented.ok, true);
+      assert.equal(commented.entry.author, "工程");
+      assert.match(commented.entry.body, /specs\/login\.md:4/);
+
+      // search_documents finds matching lines across baseline and revision
+      const searched = parseToolJson<{
+        totalMatches: number;
+        documents: Array<{ path: string; matches: Array<{ line: number; text: string }> }>;
+      }>(
+        (await client.callTool({
+          name: "search_documents",
+          arguments: { q: "锁定 15", rev: "v1" },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.equal(searched.totalMatches, 1);
+      assert.equal(searched.documents[0]?.path, "specs/login.md");
+      assert.equal(searched.documents[0]?.matches[0]?.line, 4);
+
+      // list_assets & get_asset (includes MCP image block for <= 1MiB PNG)
+      const assets = parseToolJson<{ assets: Array<{ path: string; kind: string }> }>(
+        (await client.callTool({ name: "list_assets", arguments: {} })) as {
+          content: Array<{ type: string; text?: string }>;
+        },
+      );
+      assert.equal(assets.assets[0]?.path, "assets/flow.png");
+      const assetRes = (await client.callTool({
+        name: "get_asset",
+        arguments: { path: "assets/flow.png" },
+      })) as { content: Array<{ type: string; text?: string; data?: string; mimeType?: string }> };
+      assert.equal(assetRes.content.length, 2);
+      assert.equal(assetRes.content[1]?.type, "image");
+      assert.equal(assetRes.content[1]?.mimeType, "image/png");
+      assert.equal(assetRes.content[1]?.data, pngBase64);
+
+      // list_activity surfaces recent comment
+      const act = parseToolJson<{ events: Array<{ type: string; itemId: string }> }>(
+        (await client.callTool({ name: "list_activity", arguments: { limit: 10 } })) as {
+          content: Array<{ type: string; text?: string }>;
+        },
+      );
+      assert.ok(act.events.some((e) => e.type === "comment" && e.itemId === "L1"));
+
+      // atomic resolve_items rolls back all when one item has no clarification, then commits when all valid
+      const l1Digest = batch.items[0]!.digest;
+      const l2Digest = batch.items[1]!.digest;
+      const c1 = await entries.add({
+        itemId: "L1",
+        kind: "clarification",
+        userId: pmId,
+        body: "锁定 15 分钟",
+        itemDigest: l1Digest,
+        baseClarificationId: 0,
+      });
+      assert.ok(c1.ok);
+
+      const atomicFail = parseToolJson<{
+        committed: boolean;
+        succeeded: number;
+        failed: number;
+        results: Array<{ id: string; ok: boolean; reason?: string }>;
+      }>(
+        (await client.callTool({
+          name: "resolve_items",
+          arguments: {
+            atomic: true,
+            actor: "spoofed-actor",
+            items: [{ id: "L1", clarificationId: c1.entry.id }, { id: "L2" }],
+          },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.equal(atomicFail.committed, false);
+      assert.equal(atomicFail.succeeded, 0);
+      assert.equal(atomicFail.results[0]?.reason, "aborted");
+      assert.equal(atomicFail.results[1]?.reason, "no_clarification");
+      assert.equal((await entries.resolutionsFor("L1")).length, 0);
+
+      // Now clarify L2 and commit atomically; actor is locked to bound PAT displayName ("工程")
+      const c2 = await entries.add({
+        itemId: "L2",
+        kind: "clarification",
+        userId: pmId,
+        body: "7 天滑动续期",
+        itemDigest: l2Digest,
+        baseClarificationId: 0,
+      });
+      assert.ok(c2.ok);
+      const atomicOk = parseToolJson<{
+        committed: boolean;
+        succeeded: number;
+        results: Array<{ id: string; resolution?: { actor: string } }>;
+      }>(
+        (await client.callTool({
+          name: "resolve_items",
+          arguments: {
+            atomic: true,
+            actor: "spoofed-actor",
+            items: [
+              { id: "L1", clarificationId: c1.entry.id },
+              { id: "L2", clarificationId: c2.entry.id },
+            ],
+          },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.equal(atomicOk.committed, true);
+      assert.equal(atomicOk.succeeded, 2);
+      assert.equal(atomicOk.results[0]?.resolution?.actor, "工程");
+
+      // Truncation guard & structured error JSON
+      await writeFile(
+        join(dir, "specs/long.md"),
+        Array.from(
+          { length: 40 },
+          (_, i) => `第 ${i + 1} 行：这是一段较长的测试文本内容用于触发截断。`,
+        ).join("\n"),
+      );
+      const trunc = parseToolJson<{ truncated?: boolean; nextStartLine?: number; endLine: number }>(
+        (await client.callTool({
+          name: "get_document",
+          arguments: { path: "specs/long.md", maxBytes: 300 },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.equal(trunc.truncated, true);
+      assert.equal(trunc.nextStartLine, trunc.endLine + 1);
+
+      const errRes = (await client.callTool({
+        name: "get_item",
+        arguments: { id: "MISSING" },
+      })) as {
+        isError?: boolean;
+        content: Array<{ type: string; text?: string }>;
+      };
+      assert.equal(errRes.isError, true);
+      const errBody = JSON.parse(errRes.content[0]?.text ?? "{}") as {
+        code: string;
+        message: string;
+        retryable: boolean;
+      };
+      assert.equal(errBody.code, "NOT_FOUND");
+      assert.equal(errBody.retryable, false);
+    } finally {
+      await client.close();
+    }
   });
 });

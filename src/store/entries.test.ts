@@ -9,7 +9,7 @@ import { EntryStore, type NewEntry } from "./entries.js";
 import { UserStore } from "./users.js";
 
 async function withStore(
-  run: (entries: EntryStore, userIds: { a: number; b: number }) => Promise<void>,
+  run: (entries: EntryStore, userIds: { a: number; b: number; dev: number }) => Promise<void>,
 ) {
   const dir = await mkdtemp(join(tmpdir(), "spec-clarify-"));
   const client = await openDatabase(join(dir, "db.sqlite"));
@@ -27,7 +27,13 @@ async function withStore(
       role: "product",
       passwordHash: "x",
     });
-    await run(new EntryStore(client), { a: a.id, b: b.id });
+    const dev = await users.create({
+      username: "dev",
+      displayName: "开发",
+      role: "engineer",
+      passwordHash: "x",
+    });
+    await run(new EntryStore(client), { a: a.id, b: b.id, dev: dev.id });
   } finally {
     client.close();
     await rm(dir, { recursive: true, force: true });
@@ -64,22 +70,36 @@ test("a clarification based on an outdated answer is rejected and reports the ne
   });
 });
 
-test("comments never conflict; a comment after the latest clarification awaits a reply", async () => {
+test("comments never conflict; only non-clarifier comments trigger awaitingReply and discussion_acks clear it", async () => {
   await withStore(async (entries, users) => {
     assert.deepEqual(await stateOf(entries), {
       status: "open",
       awaitingReply: false,
       applied: false,
     });
+    // Clarifier (product) comment does NOT trigger awaitingReply.
     assert.ok((await entries.add({ ...clarification({ userId: users.a }), kind: "comment" })).ok);
+    assert.deepEqual(await stateOf(entries), {
+      status: "open",
+      awaitingReply: false,
+      applied: false,
+    });
+
+    // Engineer comment DOES trigger awaitingReply.
+    const q1 = await entries.add({ ...clarification({ userId: users.dev }), kind: "comment" });
+    assert.ok(q1.ok);
     assert.deepEqual(await stateOf(entries), {
       status: "open",
       awaitingReply: true,
       applied: false,
     });
 
-    const answer = await entries.add(clarification({ userId: users.a }));
+    // Clarification clears awaitingReply and stores itemSnapshot.
+    const answer = await entries.add(
+      clarification({ userId: users.a, itemSnapshot: "标题：锁定时长\n\n原正文" }),
+    );
     assert.ok(answer.ok);
+    assert.equal(answer.entry.itemSnapshot, "标题：锁定时长\n\n原正文");
     assert.deepEqual(await stateOf(entries), {
       status: "clarified",
       awaitingReply: false,
@@ -91,7 +111,59 @@ test("comments never conflict; a comment after the latest clarification awaits a
       applied: false,
     });
 
+    // Product supplementary comment after clarification does NOT trigger awaitingReply.
     assert.ok((await entries.add({ ...clarification({ userId: users.b }), kind: "comment" })).ok);
+    assert.deepEqual(await stateOf(entries), {
+      status: "clarified",
+      awaitingReply: false,
+      applied: false,
+    });
+
+    // Engineer follow-up with structured anchor DOES trigger awaitingReply.
+    const q2 = await entries.add({
+      ...clarification({
+        userId: users.dev,
+        anchor: {
+          docPath: "specs/login.md",
+          lineNumber: 3,
+          lineText: "输错 5 次锁定。",
+          contextBefore: "# 登录\n",
+          contextAfter: "",
+        },
+      }),
+      kind: "comment",
+    });
+    assert.ok(q2.ok);
+    assert.equal(q2.entry.anchor?.docPath, "specs/login.md");
+    assert.equal(q2.entry.anchor?.lineNumber, 3);
+    assert.deepEqual(await stateOf(entries), {
+      status: "clarified",
+      awaitingReply: true,
+      applied: false,
+    });
+
+    // Stale afterEntryId is rejected; exact afterEntryId clears awaitingReply.
+    assert.deepEqual(
+      await entries.ackDiscussion({ itemId: "C1", userId: users.a, afterEntryId: q1.entry.id }),
+      { ok: false, reason: "stale_question", latestQuestionId: q2.entry.id },
+    );
+    const acked = await entries.ackDiscussion({
+      itemId: "C1",
+      userId: users.a,
+      afterEntryId: q2.entry.id,
+      note: "已口头说明，结论不变",
+    });
+    assert.ok(acked.ok);
+    assert.equal(acked.ack.note, "已口头说明，结论不变");
+    assert.deepEqual(await stateOf(entries), {
+      status: "clarified",
+      awaitingReply: false,
+      applied: false,
+    });
+
+    // Another engineer follow-up re-triggers awaitingReply.
+    const q3 = await entries.add({ ...clarification({ userId: users.dev }), kind: "comment" });
+    assert.ok(q3.ok);
     assert.deepEqual(await stateOf(entries), {
       status: "clarified",
       awaitingReply: true,

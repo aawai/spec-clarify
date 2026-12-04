@@ -8,6 +8,7 @@ import {
   parseDocumentsInput,
   validateReviewPath,
 } from "../../init.js";
+import { validateUsername } from "../../store/users.js";
 import { DEFAULT_SKILL_TARGET } from "../skill.js";
 import { ConfirmInput, TextInput } from "../ui/inputs.js";
 import { BrandHeader } from "../ui/primitives.js";
@@ -73,6 +74,17 @@ export function InitWizard({ version, ctx, onComplete, onCancel }: InitWizardPro
     if ((key.ctrl && input === "c") || key.escape) {
       onCancel();
       exit();
+      return;
+    }
+    if (key.ctrl && input === "b" && stepIndex > 0) {
+      const prevIndex = stepIndex - 1;
+      const prevStep = steps[prevIndex];
+      const nextSteps = prevStep === "createAdmin" ? steps.slice(0, prevIndex + 1) : steps;
+      setSteps(nextSteps);
+      setStepIndex(prevIndex);
+      setCompleted((prev) => prev.slice(0, prevIndex));
+      setInputValue("");
+      setError(undefined);
     }
   });
 
@@ -279,7 +291,18 @@ export function InitWizard({ version, ctx, onComplete, onCancel }: InitWizardPro
                 defaultValue="admin"
                 error={error}
                 onSubmit={(val) => {
-                  const username = val.trim() || "admin";
+                  const raw = val.trim() || "admin";
+                  let username: string;
+                  try {
+                    username = validateUsername(raw);
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : String(err));
+                    return;
+                  }
+                  if (ctx.existingUsernames.has(username.toLowerCase())) {
+                    setError(`用户名 ${username} 已存在，请换一个用户名`);
+                    return;
+                  }
                   advance(
                     { id: "adminUsername", label: "管理员用户名", displayValue: username },
                     { ...draft, adminUsername: username },
@@ -353,8 +376,8 @@ export function InitWizard({ version, ctx, onComplete, onCancel }: InitWizardPro
       <Box marginTop={1}>
         <Text dimColor>
           {isConfirm
-            ? "←/→ 或 y/n 切换 · Enter 确认 · Esc / Ctrl+C 取消"
-            : "Enter 确认 · 留空使用默认值 · Esc / Ctrl+C 取消"}
+            ? `←/→ 或 y/n 切换 · Enter 确认${stepIndex > 0 ? " · Ctrl+B 上一步" : ""} · Esc / Ctrl+C 取消`
+            : `Enter 确认 · 留空使用默认值${stepIndex > 0 ? " · Ctrl+B 上一步" : ""} · Esc / Ctrl+C 取消`}
         </Text>
       </Box>
     </Box>

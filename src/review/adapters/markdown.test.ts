@@ -79,3 +79,19 @@ test("reformatting whitespace keeps the digest; changing the content does not", 
   assert.equal(spaced?.digest, before?.digest);
   assert.notEqual(edited?.digest, before?.digest);
 });
+
+test("rejects unclosed fenced code blocks and handles nested/indented fences and CRLF", () => {
+  assert.throws(
+    () => parseMarkdownReview("## 组\n\n### A1 标题\n\n```md\n### B1 不应逃逸\n"),
+    /Line 5: unclosed fenced code block/,
+  );
+  const nested =
+    "## 组\r\n\r\n### A1 标题\r\n\r\n````md\r\n```js\r\n### B1 嵌套代码块\r\n```\r\n````\r\n\r\n### A2 下一条\r\n\r\n正文\r\n";
+  const { items } = parseMarkdownReview(nested);
+  assert.deepEqual(
+    items.map((item) => item.id),
+    ["A1", "A2"],
+  );
+  assert.match(items[0]?.body ?? "", /### B1 嵌套代码块/);
+  assert.ok(!items[0]?.body?.includes("\r"));
+});

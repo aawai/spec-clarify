@@ -1,15 +1,18 @@
 import { parseArgs } from "node:util";
+import type { ExportFilter, ExportFilterStatus } from "../export.js";
 
 export const KNOWN_COMMANDS = [
   "init",
   "serve",
   "check",
   "export",
+  "backup",
   "ack",
   "reopen",
   "mcp",
   "skill",
   "user",
+  "token",
   "help",
 ] as const;
 
@@ -71,24 +74,103 @@ const CLI_OPTIONS = {
   host: { type: "string" },
   port: { type: "string" },
   "secure-cookies": { type: "boolean" },
+  origin: { type: "string", multiple: true },
+  "trust-proxy": { type: "boolean" },
   "mcp-token": { type: "string" },
   "mcp-write": { type: "boolean" },
   write: { type: "boolean" },
   clarification: { type: "string" },
   by: { type: "string" },
   note: { type: "string" },
+  input: { type: "string" },
   "print-config": { type: "boolean" },
   absolute: { type: "boolean" },
+  http: { type: "string" },
+  token: { type: "string" },
+  format: { type: "string" },
   target: { type: "string" },
   yes: { type: "boolean", short: "y" },
   title: { type: "string" },
   review: { type: "string" },
   documents: { type: "string", multiple: true },
+  assets: { type: "string", multiple: true },
+  severities: { type: "string" },
+  database: { type: "string" },
+  gitignore: { type: "boolean" },
+  "no-gitignore": { type: "boolean" },
   "with-skill": { type: "boolean" },
+  "admin-username": { type: "string" },
+  "admin-name": { type: "string" },
+  "password-stdin": { type: "boolean" },
   name: { type: "string" },
   role: { type: "string" },
+  user: { type: "string" },
+  scopes: { type: "string" },
+  "expires-days": { type: "string" },
+  strict: { type: "boolean" },
+  json: { type: "boolean" },
+  status: { type: "string" },
+  group: { type: "string" },
+  applied: { type: "string" },
+  severity: { type: "string" },
+  q: { type: "string" },
   help: { type: "boolean", short: "h" },
 } as const;
+
+export type CliOptionName = keyof typeof CLI_OPTIONS;
+
+const COMMAND_ALLOWED_OPTIONS: Record<KnownCommand, ReadonlySet<CliOptionName>> = {
+  init: new Set([
+    "config",
+    "yes",
+    "title",
+    "review",
+    "documents",
+    "assets",
+    "severities",
+    "database",
+    "gitignore",
+    "no-gitignore",
+    "with-skill",
+    "target",
+    "admin-username",
+    "admin-name",
+    "password-stdin",
+    "json",
+    "help",
+  ]),
+  serve: new Set([
+    "config",
+    "host",
+    "port",
+    "secure-cookies",
+    "origin",
+    "trust-proxy",
+    "mcp-token",
+    "mcp-write",
+    "help",
+  ]),
+  check: new Set(["config", "strict", "json", "help"]),
+  export: new Set(["config", "output", "status", "group", "applied", "severity", "q", "help"]),
+  backup: new Set(["config", "json", "help"]),
+  ack: new Set(["config", "clarification", "by", "note", "input", "json", "help"]),
+  reopen: new Set(["config", "clarification", "by", "note", "input", "json", "help"]),
+  mcp: new Set([
+    "config",
+    "write",
+    "user",
+    "print-config",
+    "absolute",
+    "http",
+    "token",
+    "format",
+    "help",
+  ]),
+  skill: new Set(["target", "json", "help"]),
+  user: new Set(["config", "name", "role", "password-stdin", "json", "help"]),
+  token: new Set(["config", "name", "scopes", "expires-days", "user", "json", "help"]),
+  help: new Set(["help"]),
+};
 
 export interface ParsedCliArgs {
   values: {
@@ -98,25 +180,63 @@ export interface ParsedCliArgs {
     host?: string;
     port?: string;
     "secure-cookies"?: boolean;
+    origin?: string[];
+    "trust-proxy"?: boolean;
     "mcp-token"?: string;
     "mcp-write"?: boolean;
     write?: boolean;
     clarification?: string;
     by?: string;
     note?: string;
+    input?: string;
     "print-config"?: boolean;
     absolute?: boolean;
+    http?: string;
+    token?: string;
+    format?: string;
     target?: string;
     yes?: boolean;
     title?: string;
     review?: string;
     documents?: string[];
+    assets?: string[];
+    severities?: string;
+    database?: string;
+    gitignore?: boolean;
+    "no-gitignore"?: boolean;
     "with-skill"?: boolean;
+    "admin-username"?: string;
+    "admin-name"?: string;
+    "password-stdin"?: boolean;
     name?: string;
     role?: string;
+    user?: string;
+    scopes?: string;
+    "expires-days"?: string;
+    strict?: boolean;
+    json?: boolean;
+    status?: string;
+    group?: string;
+    applied?: string;
+    severity?: string;
+    q?: string;
     help?: boolean;
   };
   positionals: string[];
+}
+
+export function validateCommandOptions(
+  command: string | undefined,
+  values: ParsedCliArgs["values"],
+): void {
+  if (!command || values.help || values.version || !isKnownCommand(command)) return;
+  const allowed = COMMAND_ALLOWED_OPTIONS[command];
+  for (const [key, val] of Object.entries(values)) {
+    if (val === undefined) continue;
+    if (!allowed.has(key as CliOptionName)) {
+      throw new UsageError(`命令 "${command}" 不支持选项 --${key}`, { command });
+    }
+  }
 }
 
 function inferCommandFromArgv(argv: string[]): string | undefined {
@@ -176,4 +296,45 @@ export function parsePort(raw: string): number {
     throw new UsageError("端口须为 1–65535 之间的整数", { command: "serve" });
   }
   return Number(raw);
+}
+
+const VALID_EXPORT_STATUSES = new Set<ExportFilterStatus>([
+  "all",
+  "pending",
+  "open",
+  "clarified",
+  "stale",
+  "awaiting",
+]);
+
+export function parseExportFilterOptions(values: {
+  status?: string;
+  group?: string;
+  applied?: string;
+  severity?: string;
+  q?: string;
+}): ExportFilter | undefined {
+  let status: ExportFilterStatus | undefined;
+  if (values.status !== undefined) {
+    const normalized = values.status.trim() as ExportFilterStatus;
+    if (!VALID_EXPORT_STATUSES.has(normalized)) {
+      throw new UsageError(
+        `无效的 --status：${values.status}（须为 all/pending/open/clarified/stale/awaiting 之一）`,
+        { command: "export" },
+      );
+    }
+    status = normalized;
+  }
+  let applied: boolean | undefined;
+  if (values.applied !== undefined) {
+    const normalized = values.applied.trim().toLowerCase();
+    if (normalized === "true" || normalized === "1") applied = true;
+    else if (normalized === "false" || normalized === "0") applied = false;
+    else throw new UsageError("--applied 须为 true 或 false", { command: "export" });
+  }
+  const group = values.group?.trim() || undefined;
+  const severity = values.severity?.trim() || undefined;
+  const q = values.q?.trim() || undefined;
+  if (!status && !group && applied === undefined && !severity && !q) return undefined;
+  return { status, group, applied, severity, q };
 }

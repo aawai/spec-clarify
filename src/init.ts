@@ -1,11 +1,11 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
-import { generatePassword, hashPassword } from "./auth.js";
+import { generatePassword, hashPassword, MIN_PASSWORD_LENGTH } from "./auth.js";
 import type { SkillInstallResult } from "./cli/skill.js";
 import { DEFAULT_CONFIG_FILE, loadProjectConfig } from "./project.js";
-import { openDatabase } from "./store/database.js";
-import { UserStore } from "./store/users.js";
+import { openDatabase, openDatabaseIfExists } from "./store/database.js";
+import { UserStore, validateUsername } from "./store/users.js";
 
 export class InitUsageError extends Error {}
 export class InitCancelledError extends Error {}
@@ -13,12 +13,17 @@ export class InitCancelledError extends Error {}
 export const DEFAULT_REVIEW_PATH = "docs/review.md";
 export const DEFAULT_DOCUMENTS = ["docs/**/*.md"] as const;
 
+export type McpConfigFormat = "standard" | "vscode" | "codex" | "antigravity";
+
 export interface McpServerConfigOptions {
   allowWrite: boolean;
   config?: string;
   absolute: boolean;
   cliPath: string;
   cwd?: string;
+  httpUrl?: string;
+  token?: string;
+  format?: McpConfigFormat;
 }
 
 export interface McpServerEntry {
@@ -48,10 +53,80 @@ export function buildMcpServerConfig(options: McpServerConfigOptions): McpServer
 }
 
 export function buildMcpConfigJson(options: McpServerConfigOptions): string {
+  const format = options.format ?? "standard";
+  const httpUrl = options.httpUrl?.trim();
+  const tokenValue = options.token?.trim() || "${SPEC_CLARIFY_MCP_TOKEN}";
+
+  if (format === "codex") {
+    if (httpUrl) {
+      const lines = [
+        "[mcp_servers.spec-clarify]",
+        `url = ${JSON.stringify(httpUrl)}`,
+        options.token?.trim()
+          ? `http_headers = { Authorization = ${JSON.stringify(`Bearer ${options.token.trim()}`)} }`
+          : `bearer_token_env_var = "SPEC_CLARIFY_MCP_TOKEN"`,
+      ];
+      return lines.join("\n");
+    }
+    const entry = buildMcpServerConfig(options);
+    return [
+      "[mcp_servers.spec-clarify]",
+      `command = ${JSON.stringify(entry.command)}`,
+      `args = ${JSON.stringify(entry.args)}`,
+    ].join("\n");
+  }
+
+  if (httpUrl) {
+    const headers = { Authorization: `Bearer ${tokenValue}` };
+    if (format === "vscode") {
+      return JSON.stringify(
+        {
+          servers: {
+            "spec-clarify": { type: "http", url: httpUrl, headers },
+          },
+        },
+        null,
+        2,
+      );
+    }
+    if (format === "antigravity") {
+      return JSON.stringify(
+        {
+          mcpServers: {
+            "spec-clarify": { httpUrl, headers },
+          },
+        },
+        null,
+        2,
+      );
+    }
+    return JSON.stringify(
+      {
+        mcpServers: {
+          "spec-clarify": { type: "http", url: httpUrl, headers },
+        },
+      },
+      null,
+      2,
+    );
+  }
+
+  const entry = buildMcpServerConfig(options);
+  if (format === "vscode") {
+    return JSON.stringify(
+      {
+        servers: {
+          "spec-clarify": { type: "stdio", ...entry },
+        },
+      },
+      null,
+      2,
+    );
+  }
   return JSON.stringify(
     {
       mcpServers: {
-        "spec-clarify": buildMcpServerConfig(options),
+        "spec-clarify": entry,
       },
     },
     null,
@@ -78,12 +153,16 @@ const GITIGNORE_DB_PATTERNS = new Set([
   "/data/spec-clarify.db*",
   "data/spec-clarify.db",
   "/data/spec-clarify.db",
+  "**/spec-clarify.db*",
+  "**/spec-clarify.db",
   "data/",
   "/data/",
   "data",
   "/data",
   "*.db",
   "*.db*",
+  "**/*.db",
+  "**/*.db*",
 ]);
 
 function toPosix(filePath: string): string {
@@ -172,8 +251,13 @@ export interface PrepareInitOptions {
   title?: string;
   review?: string;
   documents?: string[];
+  assets?: string[];
+  severities?: string[];
+  database?: string;
+  updateGitignore?: boolean;
   withSkill: boolean;
   skillTarget?: string;
+  adminAccount?: { username: string; displayName: string; password?: string };
 }
 
 export interface InitContext {
@@ -184,9 +268,15 @@ export interface InitContext {
   gitignorePath: string;
   existingGitignore?: string;
   alreadyIgnored: boolean;
+  existingUsernames: ReadonlySet<string>;
   explicitTitle?: string;
   explicitDocuments?: string[];
+  explicitAssets?: string[];
+  explicitSeverities?: string[];
+  explicitDatabase?: string;
+  explicitUpdateGitignore?: boolean;
   explicitReview?: { full: string; rel: string };
+  explicitAdmin?: { username: string; displayName: string; password?: string };
   withSkill: boolean;
   skillTarget?: string;
 }
@@ -194,10 +284,13 @@ export interface InitContext {
 export interface InitAnswers {
   title: string;
   documents: string[];
+  assets?: string[];
+  severities?: string[];
+  database?: string;
   review: { full: string; rel: string };
   updateGitignore: boolean;
   installSkill: boolean;
-  adminAccount?: { username: string; displayName: string };
+  adminAccount?: { username: string; displayName: string; password?: string };
 }
 
 export type InitAdminResult =
@@ -230,12 +323,49 @@ export async function prepareInitContext(options: PrepareInitOptions): Promise<I
     throw new InitUsageError("--review 不能为空");
   }
   const explicitDocuments = options.documents?.length
-    ? options.documents.map((pattern) => {
-        const trimmed = pattern.trim();
-        if (!trimmed) throw new InitUsageError("--documents 不能为空");
-        return trimmed;
+    ? options.documents.flatMap((pattern) => {
+        const items = pattern
+          .split(/[,，]/)
+          .map((item) => item.trim())
+          .filter(Boolean);
+        if (!items.length) throw new InitUsageError("--documents 不能为空");
+        return items;
       })
     : undefined;
+  const explicitAssets = options.assets?.length
+    ? options.assets.flatMap((pattern) =>
+        pattern
+          .split(/[,，]/)
+          .map((item) => item.trim())
+          .filter(Boolean),
+      )
+    : undefined;
+  const explicitSeverities = options.severities?.length
+    ? options.severities.map((s) => s.trim()).filter(Boolean)
+    : undefined;
+  const explicitDatabase = options.database?.trim() || undefined;
+  if (options.database !== undefined && !explicitDatabase) {
+    throw new InitUsageError("--database 不能为空");
+  }
+
+  let explicitAdmin: { username: string; displayName: string; password?: string } | undefined;
+  if (options.adminAccount) {
+    let username: string;
+    try {
+      username = validateUsername(options.adminAccount.username);
+    } catch (error) {
+      throw new InitUsageError(error instanceof Error ? error.message : String(error));
+    }
+    const displayName = options.adminAccount.displayName.trim() || "管理员";
+    const password = options.adminAccount.password;
+    if (
+      password !== undefined &&
+      (password.length < MIN_PASSWORD_LENGTH || password.length > 200)
+    ) {
+      throw new InitUsageError(`管理员密码长度须为 ${MIN_PASSWORD_LENGTH}–200 位`);
+    }
+    explicitAdmin = { username, displayName, ...(password !== undefined ? { password } : {}) };
+  }
 
   const root = dirname(configFile);
   const explicitReview =
@@ -248,6 +378,19 @@ export async function prepareInitContext(options: PrepareInitOptions): Promise<I
   const alreadyIgnored =
     existingGitignore !== undefined && gitignoreCoversDatabase(existingGitignore);
 
+  const dbPath = resolve(root, explicitDatabase ?? "data/spec-clarify.db");
+  const existingUsernames = new Set<string>();
+  const existingClient = await openDatabaseIfExists(dbPath);
+  if (existingClient) {
+    try {
+      for (const user of await new UserStore(existingClient).list()) {
+        existingUsernames.add(user.username.toLowerCase());
+      }
+    } finally {
+      existingClient.close();
+    }
+  }
+
   return {
     configFile,
     configPath: options.configPath,
@@ -256,9 +399,15 @@ export async function prepareInitContext(options: PrepareInitOptions): Promise<I
     gitignorePath,
     existingGitignore,
     alreadyIgnored,
+    existingUsernames,
     explicitTitle: options.title?.trim(),
     explicitDocuments,
+    explicitAssets,
+    explicitSeverities,
+    explicitDatabase,
+    explicitUpdateGitignore: options.updateGitignore,
     explicitReview,
+    explicitAdmin,
     withSkill: options.withSkill,
     skillTarget: options.skillTarget,
   };
@@ -268,9 +417,13 @@ export function defaultInitAnswers(ctx: InitContext): InitAnswers {
   return {
     title: ctx.explicitTitle ?? ctx.defaultTitle,
     documents: ctx.explicitDocuments ?? [...DEFAULT_DOCUMENTS],
+    ...(ctx.explicitAssets ? { assets: ctx.explicitAssets } : {}),
+    ...(ctx.explicitSeverities ? { severities: ctx.explicitSeverities } : {}),
+    ...(ctx.explicitDatabase ? { database: ctx.explicitDatabase } : {}),
     review: ctx.explicitReview ?? validateReviewPath(ctx.root, DEFAULT_REVIEW_PATH),
-    updateGitignore: false,
+    updateGitignore: ctx.explicitUpdateGitignore ?? false,
     installSkill: ctx.withSkill,
+    ...(ctx.explicitAdmin ? { adminAccount: ctx.explicitAdmin } : {}),
   };
 }
 
@@ -279,95 +432,125 @@ export async function executeInit(
   answers: InitAnswers,
   installSkillFn: (rawTarget?: string) => Promise<SkillInstallResult>,
 ): Promise<InitResult> {
+  if (answers.adminAccount) {
+    try {
+      answers.adminAccount.username = validateUsername(answers.adminAccount.username);
+    } catch (error) {
+      throw new InitUsageError(error instanceof Error ? error.message : String(error));
+    }
+  }
   const schemaRef = findLocalConfigSchema(ctx.root);
-  const assets = deriveDefaultAssets(answers.documents);
+  const assets = answers.assets ?? deriveDefaultAssets(answers.documents);
+  const database = answers.database ?? "data/spec-clarify.db";
+  const severities = answers.severities ?? ["阻塞", "高", "中", "低"];
   const configData: Record<string, unknown> = {
     ...(schemaRef ? { $schema: schemaRef } : {}),
     title: answers.title,
     documents: answers.documents,
     ...(assets.length ? { assets } : {}),
     reviews: [{ path: answers.review.rel }],
-    severities: ["阻塞", "高", "中", "低"],
-    database: "data/spec-clarify.db",
+    severities,
+    database,
   };
-  await mkdir(ctx.root, { recursive: true });
-  await writeFile(ctx.configFile, `${JSON.stringify(configData, null, 2)}\n`);
 
-  let reviewStatus: "created" | "preserved";
-  if (existsSync(answers.review.full)) {
-    reviewStatus = "preserved";
-  } else {
-    await mkdir(dirname(answers.review.full), { recursive: true });
-    await writeFile(answers.review.full, STARTER_REVIEW);
-    reviewStatus = "created";
-  }
+  // Track newly created/modified files so a late failure rolls back cleanly without leftovers.
+  const createdFiles: string[] = [];
+  let gitignoreTouched = false;
 
-  let gitignoreStatus: InitResult["gitignoreStatus"];
-  if (ctx.alreadyIgnored) {
-    gitignoreStatus = "already_covered";
-  } else if (answers.updateGitignore) {
-    const block = "# spec-clarify local SQLite database\ndata/spec-clarify.db*\n";
-    if (ctx.existingGitignore === undefined) {
-      await writeFile(ctx.gitignorePath, block);
-      gitignoreStatus = "created";
+  try {
+    await mkdir(ctx.root, { recursive: true });
+    await writeFile(ctx.configFile, `${JSON.stringify(configData, null, 2)}\n`);
+    createdFiles.push(ctx.configFile);
+
+    let reviewStatus: "created" | "preserved";
+    if (existsSync(answers.review.full)) {
+      reviewStatus = "preserved";
     } else {
-      const separator =
-        ctx.existingGitignore.length === 0
-          ? ""
-          : ctx.existingGitignore.endsWith("\n")
-            ? "\n"
-            : "\n\n";
-      await writeFile(ctx.gitignorePath, `${ctx.existingGitignore}${separator}${block}`);
-      gitignoreStatus = "updated";
+      await mkdir(dirname(answers.review.full), { recursive: true });
+      await writeFile(answers.review.full, STARTER_REVIEW);
+      createdFiles.push(answers.review.full);
+      reviewStatus = "created";
     }
-  } else {
-    gitignoreStatus = "skipped";
-  }
 
-  let skillResult: SkillInstallResult | undefined;
-  if (answers.installSkill) {
-    skillResult = await installSkillFn(ctx.skillTarget);
-  }
-
-  let admin: InitAdminResult | undefined;
-  if (answers.adminAccount) {
-    const loadedConfig = await loadProjectConfig(ctx.configFile);
-    const client = await openDatabase(loadedConfig.databasePath);
-    try {
-      const users = new UserStore(client);
-      if (await users.byUsername(answers.adminAccount.username)) {
-        admin = { status: "exists", username: answers.adminAccount.username };
+    let gitignoreStatus: InitResult["gitignoreStatus"];
+    if (ctx.alreadyIgnored) {
+      gitignoreStatus = "already_covered";
+    } else if (answers.updateGitignore) {
+      const dbPattern = database.startsWith("/") ? "data/spec-clarify.db*" : `${database}*`;
+      const block = `# spec-clarify local SQLite database\n${dbPattern}\n`;
+      if (ctx.existingGitignore === undefined) {
+        await writeFile(ctx.gitignorePath, block);
+        createdFiles.push(ctx.gitignorePath);
+        gitignoreStatus = "created";
       } else {
-        const password = generatePassword();
-        await users.create({
-          username: answers.adminAccount.username,
-          displayName: answers.adminAccount.displayName,
-          role: "admin",
-          passwordHash: await hashPassword(password),
-        });
-        admin = {
-          status: "created",
-          username: answers.adminAccount.username,
-          displayName: answers.adminAccount.displayName,
-          password,
-        };
+        const separator =
+          ctx.existingGitignore.length === 0
+            ? ""
+            : ctx.existingGitignore.endsWith("\n")
+              ? "\n"
+              : "\n\n";
+        await writeFile(ctx.gitignorePath, `${ctx.existingGitignore}${separator}${block}`);
+        gitignoreTouched = true;
+        gitignoreStatus = "updated";
       }
-    } finally {
-      client.close();
+    } else {
+      gitignoreStatus = "skipped";
     }
-  }
 
-  return {
-    configFile: ctx.configFile,
-    title: answers.title,
-    documents: answers.documents,
-    ...(assets.length ? { assets } : {}),
-    reviewPath: answers.review.full,
-    reviewStatus,
-    gitignorePath: ctx.gitignorePath,
-    gitignoreStatus,
-    skillResult,
-    admin,
-    configFlag: ctx.configPath ? ` -c ${ctx.configPath}` : "",
-  };
+    let skillResult: SkillInstallResult | undefined;
+    if (answers.installSkill) {
+      skillResult = await installSkillFn(ctx.skillTarget);
+    }
+
+    let admin: InitAdminResult | undefined;
+    if (answers.adminAccount) {
+      const loadedConfig = await loadProjectConfig(ctx.configFile);
+      const client = await openDatabase(loadedConfig.databasePath);
+      try {
+        const users = new UserStore(client);
+        if (await users.byUsername(answers.adminAccount.username)) {
+          admin = { status: "exists", username: answers.adminAccount.username };
+        } else {
+          const password = answers.adminAccount.password ?? generatePassword();
+          await users.create({
+            username: answers.adminAccount.username,
+            displayName: answers.adminAccount.displayName,
+            role: "admin",
+            passwordHash: await hashPassword(password),
+          });
+          admin = {
+            status: "created",
+            username: answers.adminAccount.username,
+            displayName: answers.adminAccount.displayName,
+            password,
+          };
+        }
+      } finally {
+        client.close();
+      }
+    }
+
+    return {
+      configFile: ctx.configFile,
+      title: answers.title,
+      documents: answers.documents,
+      ...(assets.length ? { assets } : {}),
+      reviewPath: answers.review.full,
+      reviewStatus,
+      gitignorePath: ctx.gitignorePath,
+      gitignoreStatus,
+      skillResult,
+      admin,
+      configFlag: ctx.configPath ? ` -c ${ctx.configPath}` : "",
+    };
+  } catch (error) {
+    // Roll back any newly created/updated files to guarantee atomic init on failure.
+    if (gitignoreTouched && ctx.existingGitignore !== undefined) {
+      await writeFile(ctx.gitignorePath, ctx.existingGitignore).catch(() => {});
+    }
+    for (const file of createdFiles.reverse()) {
+      await rm(file, { force: true }).catch(() => {});
+    }
+    throw error;
+  }
 }

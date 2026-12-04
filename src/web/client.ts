@@ -7,6 +7,7 @@ import "@ui-sdk/web/field";
 import "@ui-sdk/web/input";
 import "@ui-sdk/web/menu";
 import "@ui-sdk/web/password-input";
+import "@ui-sdk/web/popover";
 import "@ui-sdk/web/preferences";
 import "@ui-sdk/web/progress";
 import "@ui-sdk/web/segmented-control";
@@ -14,9 +15,21 @@ import "@ui-sdk/web/select";
 import "@ui-sdk/web/separator";
 import "@ui-sdk/web/textarea";
 import "@ui-sdk/web/tooltip";
-import { createColorScheme, createCookieStorage, type ColorSchemeValue } from "@ui-sdk/core";
 import { registerShortcut } from "@ui-sdk/web";
 import { createAgent, registerTools } from "@ui-sdk/web/agent";
+import { initDevReload } from "./client/dev-reload.js";
+import {
+  clearAllDrafts,
+  listDraftItemIds,
+  readDraft,
+  readDraftReply,
+  scopedDraftKey,
+  writeDraft,
+  writeDraftReply,
+} from "./client/drafts.js";
+import { startLiveVersionPoller } from "./client/live-poll.js";
+import { initColorScheme } from "./client/theme.js";
+import { initDocToc, openCollapsibleForHash, safeDecodeHash } from "./client/toc.js";
 import { initImageViewer, isPlainLeftClick } from "./image-viewer.js";
 
 interface ChangeDetail {
@@ -28,102 +41,6 @@ interface ChangeDetail {
 interface OpenableElement extends HTMLElement {
   open?: boolean;
   api?: { open(): void; close?(): void };
-}
-
-interface PreferencesHostElement extends HTMLElement {
-  preferences?: readonly unknown[];
-}
-
-interface ValueControlElement extends HTMLElement {
-  value?: string | null;
-}
-
-const DRAFT_PREFIX = "spec-clarify:draft:";
-const THEME_COOKIE = "spec_clarify_theme";
-
-function parseColorSchemeValue(value: unknown): ColorSchemeValue | undefined {
-  return value === "system" || value === "light" || value === "dark" ? value : undefined;
-}
-
-function initColorScheme(doc: Document, win: Window | null, signal: AbortSignal): () => void {
-  const defaultValue = parseColorSchemeValue(doc.documentElement.dataset.colorScheme) ?? "system";
-  const colorScheme = createColorScheme({
-    defaultValue,
-    global: true,
-    storage: createCookieStorage(THEME_COOKIE, { path: "/", sameSite: "lax" }),
-    ...(win ? { view: win } : {}),
-  });
-
-  const prefsHost = doc.querySelector<PreferencesHostElement>(
-    "ui-preferences[data-color-scheme-host]",
-  );
-  if (prefsHost) prefsHost.preferences = [colorScheme];
-
-  const controls = [
-    ...doc.querySelectorAll<ValueControlElement>("[data-theme-menu], [data-theme-control]"),
-  ];
-
-  const syncThemeUi = (value: ColorSchemeValue) => {
-    if (!prefsHost) {
-      doc.documentElement.setAttribute("data-color-scheme", value);
-    }
-    doc
-      .querySelector('meta[name="color-scheme"]')
-      ?.setAttribute("content", value === "system" ? "light dark" : value);
-    for (const control of controls) {
-      if (control.value !== value) control.value = value;
-    }
-  };
-
-  const stopSub = colorScheme.subscribe((state) => syncThemeUi(state.value));
-  syncThemeUi(colorScheme.get().value);
-
-  for (const control of controls) {
-    control.addEventListener(
-      "valuechange",
-      (event) => {
-        const next = parseColorSchemeValue((event as CustomEvent<ChangeDetail>).detail?.value);
-        if (next) colorScheme.set(next, { reason: "item-press" });
-      },
-      { signal },
-    );
-  }
-
-  return () => {
-    stopSub();
-    if (prefsHost) prefsHost.preferences = [];
-  };
-}
-
-function readDraft(win: Window | null, key: string): string {
-  try {
-    return win?.sessionStorage?.getItem(`${DRAFT_PREFIX}${key}`) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function writeDraft(win: Window | null, key: string, value: string) {
-  try {
-    const storage = win?.sessionStorage;
-    if (!storage) return;
-    if (value) storage.setItem(`${DRAFT_PREFIX}${key}`, value);
-    else storage.removeItem(`${DRAFT_PREFIX}${key}`);
-  } catch {
-    // Ignore storage quota or private browsing errors.
-  }
-}
-
-function openCollapsibleForHash(doc: Document, hash: string) {
-  if (!hash || hash.length < 2) return;
-  const id = decodeURIComponent(hash.slice(1));
-  const target = doc.getElementById(id);
-  if (!target) return;
-  const collapsible = target.closest("ui-collapsible") as OpenableElement | null;
-  if (collapsible && !collapsible.open) {
-    collapsible.api?.open();
-    target.scrollIntoView({ block: "nearest" });
-  }
 }
 
 function adaptModEnter(root: ParentNode, win: Window | null) {
@@ -164,7 +81,10 @@ function wireCharCounter(field: HTMLTextAreaElement, counter: HTMLElement, signa
   field.addEventListener("input", updateCount, { signal });
 }
 
-export function initPage(doc: Document = document): () => void {
+export function initPage(
+  doc: Document = document,
+  options?: { pollIntervalMs?: number },
+): () => void {
   const events = new AbortController();
   const { signal } = events;
   const unregisters: Array<() => void> = [];
@@ -175,8 +95,130 @@ export function initPage(doc: Document = document): () => void {
 
   let detailEvents: AbortController | null = null;
   let swapAbort: AbortController | null = null;
+  let livePoller: { resetBaseline: () => void } | null = null;
+
+  const announce = (msg: string) => {
+    const el = doc.getElementById("sr-announcer");
+    if (!el || !msg) return;
+    el.textContent = "";
+    queueMicrotask(() => {
+      if (!signal.aborted) el.textContent = msg;
+    });
+  };
+
+  const stripReceiptParams = () => {
+    if (!win?.history?.replaceState) return;
+    try {
+      const current = new URL(win.location.href);
+      if (!current.searchParams.has("receipt") && !current.searchParams.has("batchReceipt")) return;
+      current.searchParams.delete("receipt");
+      current.searchParams.delete("batchReceipt");
+      const clean = `${current.pathname}${current.search}${current.hash}`;
+      win.history.replaceState(win.history.state, "", clean);
+    } catch {
+      // Ignore invalid URL environments.
+    }
+  };
+
+  const syncDraftBadges = () => {
+    const draftIds = listDraftItemIds(win, doc);
+    for (const row of doc.querySelectorAll<HTMLElement>("[data-item-row]")) {
+      const badge = row.querySelector<HTMLElement>("[data-draft-badge]");
+      if (!badge) continue;
+      const itemId = row.dataset.itemId ?? "";
+      badge.hidden = !itemId || !draftIds.has(itemId);
+    }
+  };
+
+  let pendingConfirmAction: (() => void) | null = null;
+  const confirmDialogEl = doc.getElementById("confirm-dialog") as OpenableElement | null;
+  const confirmMsgEl = confirmDialogEl?.querySelector<HTMLElement>("[data-confirm-message]");
+  const confirmAcceptBtn =
+    confirmDialogEl?.querySelector<HTMLButtonElement>("[data-confirm-accept]");
+  confirmAcceptBtn?.addEventListener(
+    "click",
+    () => {
+      const action = pendingConfirmAction;
+      pendingConfirmAction = null;
+      if (confirmDialogEl?.api?.close) confirmDialogEl.api.close();
+      else if (confirmDialogEl) confirmDialogEl.open = false;
+      action?.();
+    },
+    { signal },
+  );
+
+  const askConfirm = (message: string, onAccept: () => void) => {
+    if (confirmDialogEl && confirmMsgEl && confirmAcceptBtn) {
+      confirmMsgEl.textContent = message;
+      pendingConfirmAction = onAccept;
+      if (confirmDialogEl.api?.open) confirmDialogEl.api.open();
+      else confirmDialogEl.open = true;
+      return;
+    }
+    if (!win || win.confirm(message)) onAccept();
+  };
+
+  let masterListEvents: AbortController | null = null;
+  let searchDebounceTimer: number | null = null;
+
+  const clearSearchDebounce = () => {
+    if (searchDebounceTimer !== null) {
+      win?.clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
+  };
+
+  const buildFilterFormUrl = (form: HTMLFormElement, baseUrl: string): string => {
+    const params = new URLSearchParams();
+    for (const hidden of form.querySelectorAll<HTMLInputElement>('input[type="hidden"][name]')) {
+      const val = hidden.value.trim();
+      if (hidden.name && val) params.set(hidden.name, val);
+    }
+    const qInput = form.querySelector<HTMLInputElement>('input[name="q"]');
+    const q = qInput?.value.trim() ?? "";
+    if (q) params.set("q", q);
+    for (const fieldName of ["severity", "applied", "assignee"]) {
+      const select = form.querySelector<HTMLElement>(`ui-select[name="${fieldName}"]`);
+      const value =
+        select && "value" in select
+          ? String(select.value ?? "")
+          : (select?.getAttribute("default-value") ?? "");
+      if (value && value !== "__all__") params.set(fieldName, value);
+    }
+    const sortSelect = form.querySelector<HTMLElement>('ui-select[name="sort"]');
+    const sortVal =
+      sortSelect && "value" in sortSelect
+        ? String(sortSelect.value ?? "")
+        : (sortSelect?.getAttribute("default-value") ?? "");
+    if (sortVal && sortVal !== "default") params.set("sort", sortVal);
+    const qs = params.toString();
+    return new URL(qs ? `/?${qs}` : "/", baseUrl).href;
+  };
+
+  const wireBatchListCheckboxes = (root: ParentNode) => {
+    masterListEvents?.abort();
+    masterListEvents = new AbortController();
+    const listSignal = masterListEvents.signal;
+    const batchCountEl = root.querySelector<HTMLElement>("[data-batch-count]");
+    const batchSubmitBtn = root.querySelector<HTMLButtonElement>("[data-batch-submit]");
+    const batchBar = root.querySelector<HTMLElement>("[data-batch-bar]");
+    const checkboxes = [...root.querySelectorAll<HTMLInputElement>("[data-batch-checkbox]")];
+    const isBatchOpen = Boolean(batchBar && !batchBar.hidden);
+    const updateCount = () => {
+      const checked = checkboxes.filter((cb) => cb.checked).length;
+      if (batchCountEl) batchCountEl.textContent = `已选 ${checked} 项`;
+      if (batchSubmitBtn) batchSubmitBtn.disabled = checked === 0;
+    };
+    for (const cb of checkboxes) {
+      cb.hidden = !isBatchOpen;
+      cb.addEventListener("change", updateCount, { signal: listSignal });
+    }
+    updateCount();
+  };
 
   const wireMasterControls = (root: ParentNode, ctrlSignal: AbortSignal) => {
+    ctrlSignal.addEventListener("abort", clearSearchDebounce, { once: true });
+
     for (const select of root.querySelectorAll<HTMLElement>("[data-autosubmit-select]")) {
       select.addEventListener(
         "valuechange",
@@ -186,7 +228,7 @@ export function initPage(doc: Document = document): () => void {
           const form = select.closest("form");
           if (!form) return;
           // @ui-sdk/web dispatches `valuechange` before committing the new value to ElementInternals;
-          // defer submission by one microtask so FormData includes the newly selected severity.
+          // defer submission by one microtask so FormData includes the newly selected value.
           queueMicrotask(() => {
             if (!ctrlSignal.aborted && form.isConnected) form.requestSubmit();
           });
@@ -197,22 +239,183 @@ export function initPage(doc: Document = document): () => void {
 
     for (const group of root.querySelectorAll<HTMLElement>("[data-autosubmit-clear]")) {
       const input = group.querySelector("ui-input");
+      const nativeInput = group.querySelector<HTMLInputElement>('input[name="q"]');
+      const form = group.closest<HTMLFormElement>('form[action="/"]');
       if (!input) continue;
+
+      let composing = false;
+      let lastQuery = nativeInput?.value.trim() ?? "";
+
+      const scheduleDebouncedSearch = () => {
+        if (!form || !nativeInput || !win) return;
+        clearSearchDebounce();
+        searchDebounceTimer = win.setTimeout(() => {
+          searchDebounceTimer = null;
+          if (ctrlSignal.aborted || !form.isConnected || composing) return;
+          const nextQuery = nativeInput.value.trim();
+          if (nextQuery === lastQuery) return;
+          lastQuery = nextQuery;
+          form.dataset.debounceSubmit = "1";
+          form.requestSubmit();
+        }, 250);
+      };
+
+      if (nativeInput) {
+        nativeInput.addEventListener(
+          "compositionstart",
+          () => {
+            composing = true;
+            clearSearchDebounce();
+          },
+          { signal: ctrlSignal },
+        );
+        nativeInput.addEventListener(
+          "compositionend",
+          () => {
+            composing = false;
+            scheduleDebouncedSearch();
+          },
+          { signal: ctrlSignal },
+        );
+      }
+
       input.addEventListener(
         "valuechange",
         (event) => {
           const detail = (event as CustomEvent<ChangeDetail>).detail;
-          if (detail?.reason !== "clear-press") return;
-          const form = group.closest("form");
-          if (form?.dataset.activeQuery !== "1") return;
-          queueMicrotask(() => {
-            if (!ctrlSignal.aborted && form.isConnected) form.requestSubmit();
-          });
+          if (detail?.source === "agent" || detail?.source === "programmatic") return;
+          if (detail?.reason === "clear-press") {
+            clearSearchDebounce();
+            lastQuery = "";
+            if (form?.dataset.activeQuery !== "1") return;
+            queueMicrotask(() => {
+              if (!ctrlSignal.aborted && form.isConnected) form.requestSubmit();
+            });
+            return;
+          }
+          if (!composing) scheduleDebouncedSearch();
         },
         { signal: ctrlSignal },
       );
     }
+
+    for (const form of root.querySelectorAll<HTMLFormElement>('form[action="/"]')) {
+      form.addEventListener(
+        "submit",
+        (event) => {
+          clearSearchDebounce();
+          const fromDebounce = form.dataset.debounceSubmit === "1";
+          delete form.dataset.debounceSubmit;
+          if (win && canAjaxSwap()) {
+            event.preventDefault();
+            const targetUrl = buildFilterFormUrl(form, win.location.href);
+            void swapFromUrl(targetUrl, {
+              push: !fromDebounce,
+              updateMaster: true,
+              preserveControls: true,
+              preserveDetailIfSame: true,
+            });
+            return;
+          }
+          for (const fieldName of ["severity", "applied", "assignee"]) {
+            const select = form.querySelector<HTMLElement>(`ui-select[name="${fieldName}"]`);
+            const value = select && "value" in select ? String(select.value ?? "") : "";
+            if (value === "__all__") {
+              select?.removeAttribute("name");
+            }
+          }
+          const sortSelect = form.querySelector<HTMLElement>('ui-select[name="sort"]');
+          const sortVal = sortSelect && "value" in sortSelect ? String(sortSelect.value ?? "") : "";
+          if (sortVal === "default") {
+            sortSelect?.removeAttribute("name");
+          }
+        },
+        { signal: ctrlSignal },
+      );
+    }
+
+    // Batch resolve mode in master queue.
+    const batchBar = root.querySelector<HTMLElement>("[data-batch-bar]");
+    const batchCountEl = root.querySelector<HTMLElement>("[data-batch-count]");
+    const batchSubmitBtn = root.querySelector<HTMLButtonElement>("[data-batch-submit]");
+    const checkboxes = () => [...root.querySelectorAll<HTMLInputElement>("[data-batch-checkbox]")];
+    const updateBatchCount = () => {
+      const checked = checkboxes().filter((cb) => cb.checked).length;
+      if (batchCountEl) batchCountEl.textContent = `已选 ${checked} 项`;
+      if (batchSubmitBtn) batchSubmitBtn.disabled = checked === 0;
+    };
+    const setBatchMode = (open: boolean) => {
+      if (batchBar) batchBar.hidden = !open;
+      for (const cb of checkboxes()) {
+        cb.hidden = !open;
+        if (!open) cb.checked = false;
+      }
+      for (const btn of root.querySelectorAll<HTMLButtonElement>("[data-batch-toggle]")) {
+        btn.setAttribute("aria-expanded", open ? "true" : "false");
+      }
+      updateBatchCount();
+    };
+    for (const toggleBtn of root.querySelectorAll<HTMLButtonElement>("[data-batch-toggle]")) {
+      toggleBtn.addEventListener(
+        "click",
+        () => {
+          const nextOpen = Boolean(batchBar?.hidden);
+          setBatchMode(nextOpen);
+        },
+        { signal: ctrlSignal },
+      );
+    }
+    root.querySelector<HTMLButtonElement>("[data-batch-select-all]")?.addEventListener(
+      "click",
+      () => {
+        for (const cb of checkboxes()) cb.checked = true;
+        updateBatchCount();
+      },
+      { signal: ctrlSignal },
+    );
+    root.querySelector<HTMLButtonElement>("[data-batch-clear]")?.addEventListener(
+      "click",
+      () => {
+        for (const cb of checkboxes()) cb.checked = false;
+        updateBatchCount();
+      },
+      { signal: ctrlSignal },
+    );
+    wireBatchListCheckboxes(root);
+    for (const btn of root.querySelectorAll<HTMLButtonElement>("[data-dismiss-alert]")) {
+      btn.addEventListener("click", () => btn.closest(".alert")?.remove(), { signal: ctrlSignal });
+    }
+
+    // Group rail quick filter (when > 8 groups).
+    const groupFilter = doc.querySelector<HTMLInputElement>("[data-group-filter]");
+    groupFilter?.addEventListener(
+      "input",
+      () => {
+        const needle = groupFilter.value.trim().toLowerCase();
+        for (const link of doc.querySelectorAll<HTMLElement>("[data-group-link]")) {
+          const label = link.dataset.groupLabel ?? "";
+          link.hidden = Boolean(needle && label !== "全部" && !label.includes(needle));
+        }
+      },
+      { signal: ctrlSignal },
+    );
+
+    syncDraftBadges();
   };
+
+  doc.addEventListener(
+    "submit",
+    (event) => {
+      const form = event.target;
+      if (
+        form instanceof HTMLFormElement &&
+        new URL(form.action, win?.location.href ?? "http://localhost").pathname === "/logout"
+      ) {
+        clearAllDrafts(win);
+      }
+    },
+    { signal },
+  );
 
   let masterEvents: AbortController | null = null;
   const rebindMaster = () => {
@@ -223,14 +426,161 @@ export function initPage(doc: Document = document): () => void {
     else wireMasterControls(doc, masterEvents.signal);
   };
 
+  const showInlineAjaxError = (message: string) => {
+    const stage = doc.getElementById("detail-stage");
+    if (!stage) return;
+    stage.classList.remove("is-loading");
+    stage.querySelector("[data-ajax-error]")?.remove();
+    const banner = doc.createElement("div");
+    banner.setAttribute("role", "alert");
+    banner.dataset.ajaxError = "1";
+    banner.className = "alert alert--danger";
+    banner.textContent = message;
+    stage.prepend(banner);
+    banner.scrollIntoView?.({ block: "nearest" });
+  };
+
+  const syncMasterRowFromNextDoc = (nextDoc: Document, itemId: string | undefined) => {
+    if (!itemId) return;
+    const rows = doc.querySelectorAll<HTMLElement>("#master-queue [data-item-row]");
+    const nextRows = nextDoc.querySelectorAll<HTMLElement>("#master-queue [data-item-row]");
+    const currentRow = [...rows].find((el) => el.dataset.itemId === itemId);
+    const nextRow = [...nextRows].find((el) => el.dataset.itemId === itemId);
+    if (currentRow && nextRow) {
+      currentRow.innerHTML = nextRow.innerHTML;
+    }
+  };
+
+  const syncMasterQueuePreservingControls = (currentQueue: HTMLElement, nextQueue: HTMLElement) => {
+    const currentTabs = currentQueue.querySelector<HTMLElement>(".status-tabs");
+    const nextTabs = nextQueue.querySelector<HTMLElement>(".status-tabs");
+    if (currentTabs && nextTabs) currentTabs.innerHTML = nextTabs.innerHTML;
+
+    const currentForm = currentQueue.querySelector<HTMLFormElement>("form.filter-bar");
+    const nextForm = nextQueue.querySelector<HTMLFormElement>("form.filter-bar");
+    if (currentForm && nextForm) {
+      currentForm.dataset.activeQuery = nextForm.dataset.activeQuery ?? "0";
+      for (const fieldName of ["severity", "applied", "assignee", "sort"]) {
+        const curSelect = currentForm.querySelector<HTMLElement>(`ui-select[name="${fieldName}"]`);
+        const nxtSelect = nextForm.querySelector<HTMLElement>(`ui-select[name="${fieldName}"]`);
+        if (!curSelect || !nxtSelect) continue;
+        const curField = curSelect.closest<HTMLElement>(".filter-bar__control");
+        const nxtField = nxtSelect.closest<HTMLElement>(".filter-bar__control");
+        if (curField && nxtField) {
+          if (nxtField.hasAttribute("data-filter-active")) {
+            curField.setAttribute("data-filter-active", "true");
+          } else {
+            curField.removeAttribute("data-filter-active");
+          }
+        }
+        for (const nxtItem of nxtSelect.querySelectorAll<HTMLElement>("ui-select-item")) {
+          const val = nxtItem.getAttribute("value");
+          if (val === null) continue;
+          const curItem = [...curSelect.querySelectorAll<HTMLElement>("ui-select-item")].find(
+            (el) => el.getAttribute("value") === val,
+          );
+          if (!curItem) continue;
+          const nxtText = [...nxtItem.childNodes]
+            .filter((node) => node.nodeType === 3)
+            .map((node) => node.textContent ?? "")
+            .join("");
+          const curTextNode = [...curItem.childNodes].find((node) => node.nodeType === 3);
+          if (curTextNode && nxtText) curTextNode.textContent = nxtText;
+        }
+      }
+      const curFilterBtn = currentForm.querySelector<HTMLButtonElement>("[data-filter-trigger]");
+      const nxtFilterBtn = nextForm.querySelector<HTMLButtonElement>("[data-filter-trigger]");
+      if (curFilterBtn && nxtFilterBtn) {
+        if (nxtFilterBtn.hasAttribute("data-filter-active")) {
+          curFilterBtn.setAttribute("data-filter-active", "true");
+        } else {
+          curFilterBtn.removeAttribute("data-filter-active");
+        }
+        curFilterBtn.title = nxtFilterBtn.title;
+        curFilterBtn.setAttribute("aria-label", nxtFilterBtn.getAttribute("aria-label") ?? "");
+        const curCount = curFilterBtn.querySelector<HTMLElement>("[data-filter-count]");
+        const nxtCount = nxtFilterBtn.querySelector<HTMLElement>("[data-filter-count]");
+        if (curCount && nxtCount) {
+          curCount.textContent = nxtCount.textContent;
+          curCount.hidden = nxtCount.hidden;
+        }
+      }
+      const curFilterReset = currentForm.querySelector<HTMLAnchorElement>("[data-filter-reset]");
+      const nxtFilterReset = nextForm.querySelector<HTMLAnchorElement>("[data-filter-reset]");
+      if (curFilterReset && nxtFilterReset) {
+        curFilterReset.href = nxtFilterReset.href;
+        curFilterReset.hidden = nxtFilterReset.hidden;
+      }
+      const curSortBtn = currentForm.querySelector<HTMLButtonElement>("[data-sort-trigger]");
+      const nxtSortBtn = nextForm.querySelector<HTMLButtonElement>("[data-sort-trigger]");
+      if (curSortBtn && nxtSortBtn) {
+        curSortBtn.title = nxtSortBtn.title;
+        curSortBtn.setAttribute("aria-label", nxtSortBtn.getAttribute("aria-label") ?? "");
+      }
+    }
+
+    const currentActiveBar = currentQueue.querySelector<HTMLElement>(".master-active-bar");
+    const nextActiveBar = nextQueue.querySelector<HTMLElement>(".master-active-bar");
+    if (nextActiveBar) {
+      if (currentActiveBar) {
+        currentActiveBar.innerHTML = nextActiveBar.innerHTML;
+      } else {
+        const cloned = doc.importNode(nextActiveBar, true);
+        currentForm?.insertAdjacentElement("afterend", cloned);
+      }
+    } else {
+      currentActiveBar?.remove();
+    }
+
+    const currentList = currentQueue.querySelector<HTMLElement>(".master-list");
+    const nextList = nextQueue.querySelector<HTMLElement>(".master-list");
+    if (currentList && nextList) {
+      currentList.innerHTML = nextList.innerHTML;
+      currentList.scrollTop = 0;
+      currentList.classList.remove("is-loading");
+    }
+
+    const currentFoot = currentQueue.querySelector<HTMLElement>(".master-foot");
+    const nextFoot = nextQueue.querySelector<HTMLElement>(".master-foot");
+    if (nextFoot) {
+      if (currentFoot) {
+        currentFoot.innerHTML = nextFoot.innerHTML;
+      } else {
+        currentQueue.appendChild(doc.importNode(nextFoot, true));
+      }
+    } else {
+      currentFoot?.remove();
+    }
+
+    wireBatchListCheckboxes(currentQueue);
+  };
+
   const applyParsedResponse = (
     nextDoc: Document,
     targetUrl: string,
-    opts: { updateMaster: boolean; push: boolean },
+    opts: {
+      updateMaster: boolean;
+      push: boolean;
+      allowNavigateFallback?: boolean;
+      preserveControls?: boolean;
+      preserveDetailIfSame?: boolean;
+    },
   ) => {
     const currentStage = doc.getElementById("detail-stage");
     const nextStage = nextDoc.getElementById("detail-stage");
     if (!currentStage || !nextStage) {
+      if (opts.allowNavigateFallback === false) {
+        const nextMain = nextDoc.querySelector("main.app-stage, main.app-main");
+        const currentMain = doc.querySelector("main.app-stage, main.app-main");
+        if (currentMain && nextMain) {
+          currentMain.innerHTML = nextMain.innerHTML;
+          if (nextDoc.title) doc.title = nextDoc.title;
+        } else {
+          showInlineAjaxError("请求失败，请刷新页面后重试（草稿已保留）");
+        }
+        currentStage?.classList.remove("is-loading");
+        return;
+      }
       if (win) win.location.href = targetUrl;
       return;
     }
@@ -239,11 +589,16 @@ export function initPage(doc: Document = document): () => void {
       const currentQueue = doc.getElementById("master-queue");
       const nextQueue = nextDoc.getElementById("master-queue");
       if (currentQueue && nextQueue) {
-        const prevScroll = currentQueue.querySelector<HTMLElement>(".master-list")?.scrollTop ?? 0;
-        currentQueue.innerHTML = nextQueue.innerHTML;
-        const nextList = currentQueue.querySelector<HTMLElement>(".master-list");
-        if (nextList) nextList.scrollTop = prevScroll;
-        rebindMaster();
+        if (opts.preserveControls) {
+          syncMasterQueuePreservingControls(currentQueue, nextQueue);
+        } else {
+          const prevScroll =
+            currentQueue.querySelector<HTMLElement>(".master-list")?.scrollTop ?? 0;
+          currentQueue.innerHTML = nextQueue.innerHTML;
+          const nextList = currentQueue.querySelector<HTMLElement>(".master-list");
+          if (nextList) nextList.scrollTop = opts.preserveDetailIfSame ? 0 : prevScroll;
+          rebindMaster();
+        }
       }
       const currentProgress = doc.getElementById("top-progress");
       const nextProgress = nextDoc.getElementById("top-progress");
@@ -255,14 +610,46 @@ export function initPage(doc: Document = document): () => void {
       if (currentGroupRail && nextGroupRail) {
         const prevScrollLeft = currentGroupRail.scrollLeft;
         const prevScrollTop = currentGroupRail.scrollTop;
+        const prevGroupFilter =
+          currentGroupRail.querySelector<HTMLInputElement>("[data-group-filter]")?.value ?? "";
         currentGroupRail.innerHTML = nextGroupRail.innerHTML;
         currentGroupRail.scrollLeft = prevScrollLeft;
         currentGroupRail.scrollTop = prevScrollTop;
+        if (prevGroupFilter) {
+          const restoredInput =
+            currentGroupRail.querySelector<HTMLInputElement>("[data-group-filter]");
+          if (restoredInput) {
+            restoredInput.value = prevGroupFilter;
+            const needle = prevGroupFilter.trim().toLowerCase();
+            for (const link of currentGroupRail.querySelectorAll<HTMLElement>(
+              "[data-group-link]",
+            )) {
+              const label = link.dataset.groupLabel ?? "";
+              link.hidden = Boolean(needle && label !== "全部" && !label.includes(needle));
+            }
+          }
+        }
       }
     }
 
-    currentStage.innerHTML = nextStage.innerHTML;
-    currentStage.classList.remove("is-loading");
+    const currentActiveId =
+      currentStage.querySelector<HTMLElement>("[data-item-id]")?.dataset.itemId;
+    const nextActiveId = nextStage.querySelector<HTMLElement>("[data-item-id]")?.dataset.itemId;
+    const keepDetail = Boolean(
+      opts.preserveDetailIfSame && currentActiveId && currentActiveId === nextActiveId,
+    );
+
+    if (keepDetail) {
+      const currentPager = currentStage.querySelector<HTMLElement>(".pager");
+      const nextPager = nextStage.querySelector<HTMLElement>(".pager");
+      if (currentPager && nextPager) {
+        currentPager.innerHTML = nextPager.innerHTML;
+      }
+      currentStage.classList.remove("is-loading");
+    } else {
+      currentStage.innerHTML = nextStage.innerHTML;
+      currentStage.classList.remove("is-loading");
+    }
 
     const nextPageKind = nextDoc.body?.dataset.page;
     if (nextPageKind && doc.body) {
@@ -272,32 +659,50 @@ export function initPage(doc: Document = document): () => void {
     if (nextDoc.title) doc.title = nextDoc.title;
 
     const activeItemId = currentStage.querySelector<HTMLElement>("[data-item-id]")?.dataset.itemId;
+    if (!opts.updateMaster) {
+      syncMasterRowFromNextDoc(nextDoc, activeItemId);
+    }
     syncSelectedRow(doc, activeItemId, true);
 
     if (win?.history) {
       if (opts.push) win.history.pushState({ url: targetUrl }, "", targetUrl);
       else win.history.replaceState({ url: targetUrl }, "", targetUrl);
+      stripReceiptParams();
     }
 
-    rebindDetail();
+    if (!keepDetail) {
+      rebindDetail();
+    }
+    syncDraftBadges();
 
-    const parsedUrl = win ? new URL(targetUrl, win.location.href) : null;
-    if (parsedUrl?.hash) {
-      openCollapsibleForHash(doc, parsedUrl.hash);
-      const hashTarget = doc.getElementById(decodeURIComponent(parsedUrl.hash.slice(1)));
-      hashTarget?.scrollIntoView({ block: "nearest" });
-    } else {
-      for (const scroller of currentStage.querySelectorAll<HTMLElement>(
-        ".detail-body, .detail-scroll",
-      )) {
-        scroller.scrollTop = 0;
-      }
-      if (win && win.scrollY > 0 && typeof win.scrollTo === "function") {
-        try {
-          win.scrollTo(0, 0);
-        } catch {
-          // Ignore non-browser environments (e.g. jsdom).
+    if (!keepDetail) {
+      const parsedUrl = win ? new URL(targetUrl, win.location.href) : null;
+      if (parsedUrl?.hash) {
+        openCollapsibleForHash(doc, parsedUrl.hash);
+        const hashId = safeDecodeHash(parsedUrl.hash);
+        const hashTarget = hashId ? doc.getElementById(hashId) : null;
+        hashTarget?.scrollIntoView({ block: "nearest" });
+      } else {
+        for (const scroller of currentStage.querySelectorAll<HTMLElement>(
+          ".detail-body, .detail-scroll",
+        )) {
+          scroller.scrollTop = 0;
         }
+        if (win && win.scrollY > 0 && typeof win.scrollTo === "function") {
+          try {
+            win.scrollTo(0, 0);
+          } catch {
+            // Ignore non-browser environments (e.g. jsdom).
+          }
+        }
+        const heading = currentStage.querySelector<HTMLElement>(".item-head h1");
+        if (heading && opts.push && !opts.preserveControls) {
+          heading.setAttribute("tabindex", "-1");
+          heading.focus({ preventScroll: true });
+        }
+      }
+      if (activeItemId) {
+        announce(`已切换至条目 ${activeItemId}`);
       }
     }
   };
@@ -311,7 +716,16 @@ export function initPage(doc: Document = document): () => void {
       doc.getElementById("master-queue"),
     );
 
-  const swapFromUrl = async (url: string, opts: { push: boolean; optimisticId?: string }) => {
+  const swapFromUrl = async (
+    url: string,
+    opts: {
+      push: boolean;
+      optimisticId?: string;
+      updateMaster?: boolean;
+      preserveControls?: boolean;
+      preserveDetailIfSame?: boolean;
+    },
+  ) => {
     imageViewer.close();
     if (!win || !canAjaxSwap()) {
       if (win) win.location.href = url;
@@ -322,7 +736,12 @@ export function initPage(doc: Document = document): () => void {
     swapAbort = controller;
 
     const stage = doc.getElementById("detail-stage");
-    stage?.classList.add("is-loading");
+    const masterList = doc.querySelector<HTMLElement>("#master-queue .master-list");
+    if (opts.updateMaster) {
+      masterList?.classList.add("is-loading");
+    } else {
+      stage?.classList.add("is-loading");
+    }
     if (opts.optimisticId) syncSelectedRow(doc, opts.optimisticId);
 
     try {
@@ -340,16 +759,25 @@ export function initPage(doc: Document = document): () => void {
       const htmlText = await response.text();
       if (controller.signal.aborted) return;
       const nextDoc = new win.DOMParser().parseFromString(htmlText, "text/html");
-      applyParsedResponse(nextDoc, finalUrl, { updateMaster: false, push: opts.push });
+      applyParsedResponse(nextDoc, finalUrl, {
+        updateMaster: Boolean(opts.updateMaster),
+        push: opts.push,
+        preserveControls: opts.preserveControls,
+        preserveDetailIfSame: opts.preserveDetailIfSame,
+      });
     } catch {
       if (controller.signal.aborted) return;
       stage?.classList.remove("is-loading");
+      masterList?.classList.remove("is-loading");
       win.location.href = url;
     }
   };
 
   const submitDetailFormAjax = async (form: HTMLFormElement, submitter: HTMLElement | null) => {
     if (!win || !canAjaxSwap()) return;
+    swapAbort?.abort();
+    const controller = new AbortController();
+    swapAbort = controller;
     const stage = doc.getElementById("detail-stage");
     stage?.classList.add("is-loading");
 
@@ -371,29 +799,55 @@ export function initPage(doc: Document = document): () => void {
           Accept: "text/html",
         },
         body,
+        signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
       const finalUrl = response.url || win.location.href;
-      if (new URL(finalUrl, win.location.href).pathname === "/login" || response.status >= 500) {
+      if (new URL(finalUrl, win.location.href).pathname === "/login") {
         win.location.href = finalUrl;
+        return;
+      }
+      const htmlText = await response.text();
+      if (controller.signal.aborted) return;
+      if (response.status >= 500 || response.status === 403) {
+        delete form.dataset.submitting;
+        const contentType = response.headers.get("content-type") ?? "";
+        if (contentType.includes("text/html")) {
+          const errDoc = new win.DOMParser().parseFromString(htmlText, "text/html");
+          applyParsedResponse(errDoc, win.location.href, {
+            updateMaster: false,
+            push: false,
+            allowNavigateFallback: false,
+          });
+        } else {
+          showInlineAjaxError(
+            response.status === 403
+              ? "请求被拒绝（权限不足或校验失效），请刷新页面后重试（草稿已保留）"
+              : "服务暂时不可用，请稍后重试（草稿已保留）",
+          );
+        }
         return;
       }
       if (response.ok) {
         for (const field of form.querySelectorAll<HTMLTextAreaElement>(
           "textarea[data-draft-key]",
         )) {
-          if (field.dataset.draftKey) writeDraft(win, field.dataset.draftKey, "");
+          if (field.dataset.draftKey) {
+            writeDraft(win, scopedDraftKey(doc, field.dataset.draftKey), "");
+          }
         }
       }
-      const htmlText = await response.text();
       const nextDoc = new win.DOMParser().parseFromString(htmlText, "text/html");
       applyParsedResponse(nextDoc, finalUrl, {
-        updateMaster: response.ok,
+        updateMaster: response.ok || response.status === 409,
         push: response.ok && finalUrl !== win.location.href,
+        allowNavigateFallback: false,
       });
+      if (response.ok) livePoller?.resetBaseline();
     } catch {
+      if (controller.signal.aborted) return;
       delete form.dataset.submitting;
-      stage?.classList.remove("is-loading");
-      form.submit();
+      showInlineAjaxError("网络连接失败，请检查网络后重试（草稿已保留）");
     }
   };
 
@@ -423,18 +877,35 @@ export function initPage(doc: Document = document): () => void {
       wireCharCounter(field, counter, scopeSignal);
     }
 
-    // Local draft persistence via sessionStorage.
+    // Local draft persistence via sessionStorage (scoped by signed-in user ID), including replyTo.
     for (const field of scope.querySelectorAll<HTMLTextAreaElement>("textarea[data-draft-key]")) {
-      const key = field.dataset.draftKey;
-      if (!key) continue;
+      const rawKey = field.dataset.draftKey;
+      if (!rawKey) continue;
+      const key = scopedDraftKey(doc, rawKey);
       const statusEl = field.id
         ? doc.querySelector<HTMLElement>(`[data-draft-status-for="${field.id}"]`)
         : null;
+      const parentForm = field.closest<HTMLFormElement>("form");
       if (!field.value && field.dataset.serverValue !== "1") {
         const saved = readDraft(win, key);
         if (saved) {
           field.value = saved;
           field.dispatchEvent(new Event("input", { bubbles: true }));
+          const savedReply = readDraftReply(win, key);
+          if (savedReply && parentForm) {
+            const replyInput = parentForm.querySelector<HTMLInputElement>("[data-reply-input]");
+            const replyBanner = parentForm.querySelector<HTMLElement>("[data-reply-banner]");
+            const replyBannerText = parentForm.querySelector<HTMLElement>(
+              "[data-reply-banner-text]",
+            );
+            if (replyInput && !replyInput.value) {
+              replyInput.value = savedReply.id;
+              if (replyBannerText) {
+                replyBannerText.textContent = `正在回复 ${savedReply.label}${savedReply.snippet ? `：${savedReply.snippet}` : ""}`;
+              }
+              if (replyBanner) replyBanner.hidden = false;
+            }
+          }
           if (statusEl) {
             statusEl.textContent = "已恢复本地草稿 · ";
             const clearBtn = doc.createElement("button");
@@ -447,6 +918,7 @@ export function initPage(doc: Document = document): () => void {
                 field.value = "";
                 writeDraft(win, key, "");
                 field.dispatchEvent(new Event("input", { bubbles: true }));
+                syncDraftBadges();
                 statusEl.hidden = true;
                 field.focus();
               },
@@ -461,6 +933,127 @@ export function initPage(doc: Document = document): () => void {
         "input",
         () => {
           writeDraft(win, key, field.value);
+          syncDraftBadges();
+        },
+        { signal: scopeSignal },
+      );
+    }
+
+    // Markdown editor Edit/Preview tabs (server-rendered preview via POST /items/:id/preview) + insert ref.
+    for (const toolbar of scope.querySelectorAll<HTMLElement>("[data-editor-toolbar]")) {
+      const targetId = toolbar.dataset.editorTarget;
+      const previewUrl = toolbar.dataset.previewUrl;
+      const textarea = targetId ? doc.getElementById(targetId) : null;
+      const previewPane = targetId
+        ? scope.querySelector<HTMLElement>(`[data-preview-pane="${CSS.escape(targetId)}"]`)
+        : null;
+      if (!(textarea instanceof HTMLTextAreaElement) || !previewPane) continue;
+      const textareaHost = textarea.closest<HTMLElement>("ui-textarea") ?? textarea;
+      const editTab = toolbar.querySelector<HTMLButtonElement>('[data-editor-tab="edit"]');
+      const previewTab = toolbar.querySelector<HTMLButtonElement>('[data-editor-tab="preview"]');
+
+      const setMode = async (mode: "edit" | "preview") => {
+        editTab?.setAttribute("aria-selected", mode === "edit" ? "true" : "false");
+        previewTab?.setAttribute("aria-selected", mode === "preview" ? "true" : "false");
+        if (mode === "edit") {
+          textareaHost.hidden = false;
+          previewPane.hidden = true;
+          textarea.focus();
+          return;
+        }
+        textareaHost.hidden = true;
+        previewPane.hidden = false;
+        if (!textarea.value.trim()) {
+          previewPane.innerHTML = `<p class="muted">暂无内容可预览</p>`;
+          return;
+        }
+        if (!win?.fetch || !previewUrl) return;
+        previewPane.innerHTML = `<p class="muted">正在生成预览…</p>`;
+        try {
+          const res = await win.fetch(previewUrl, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({ body: textarea.value }),
+            signal: scopeSignal,
+          });
+          if (!res.ok) {
+            previewPane.innerHTML = `<p class="muted">预览加载失败（HTTP ${res.status}）</p>`;
+            return;
+          }
+          const data = (await res.json()) as { html?: string; warnings?: string[] };
+          const warningBlock =
+            data.warnings && data.warnings.length > 0
+              ? `<div class="alert alert--accent editor-preview__warnings" role="status"><p class="alert__title">引用检查提示</p><ul>${data.warnings.map((w) => `<li>${w.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</li>`).join("")}</ul></div>`
+              : "";
+          previewPane.innerHTML = `${warningBlock}${data.html || '<p class="muted">暂无内容可预览</p>'}`;
+        } catch {
+          if (!scopeSignal.aborted) {
+            previewPane.innerHTML = `<p class="muted">预览请求失败，请检查网络连接</p>`;
+          }
+        }
+      };
+
+      editTab?.addEventListener("click", () => void setMode("edit"), { signal: scopeSignal });
+      previewTab?.addEventListener("click", () => void setMode("preview"), { signal: scopeSignal });
+
+      const insertRefSnippet = (snippet: string) => {
+        if (!snippet) return;
+        if (textareaHost.hidden) void setMode("edit");
+        const startPos = textarea.selectionStart ?? textarea.value.length;
+        const endPos = textarea.selectionEnd ?? textarea.value.length;
+        const before = textarea.value.slice(0, startPos);
+        const after = textarea.value.slice(endPos);
+        const needsLeadingSpace = before.length > 0 && !/\s$/.test(before);
+        const inserted = `${needsLeadingSpace ? " " : ""}${snippet}`;
+        textarea.value = `${before}${inserted}${after}`;
+        const nextCursor = startPos + inserted.length;
+        textarea.setSelectionRange?.(nextCursor, nextCursor);
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+        textarea.focus();
+        // ui-menu restores focus to its trigger on close; refocus textarea on next microtask.
+        queueMicrotask(() => {
+          if (scopeSignal.aborted || !textarea.isConnected) return;
+          textarea.focus();
+          textarea.setSelectionRange?.(nextCursor, nextCursor);
+        });
+      };
+
+      const insertMenu = toolbar.querySelector<HTMLElement>("[data-insert-ref-menu]");
+      insertMenu?.addEventListener(
+        "action",
+        (event) => {
+          const snippet = String((event as CustomEvent<ChangeDetail>).detail?.value ?? "");
+          insertRefSnippet(snippet);
+        },
+        { signal: scopeSignal },
+      );
+
+      const insertBtn = toolbar.querySelector<HTMLButtonElement>("[data-insert-ref]");
+      insertBtn?.addEventListener(
+        "click",
+        () => {
+          insertRefSnippet(insertBtn.dataset.insertRef ?? "");
+        },
+        { signal: scopeSignal },
+      );
+    }
+
+    for (const assignRadio of scope.querySelectorAll<HTMLElement>("[data-assign-radio]")) {
+      assignRadio.addEventListener(
+        "valuechange",
+        (event) => {
+          const detail = (event as CustomEvent<ChangeDetail>).detail;
+          if (detail?.source === "programmatic") return;
+          const form = assignRadio.closest<HTMLFormElement>("form[data-assign-form]");
+          const input = form?.querySelector<HTMLInputElement>("[data-assign-input]");
+          if (!form || !input) return;
+          const nextValue = typeof detail?.value === "string" ? detail.value : "";
+          if (input.value === nextValue) return;
+          input.value = nextValue;
+          queueMicrotask(() => {
+            if (!scopeSignal.aborted && form.isConnected) form.requestSubmit();
+          });
         },
         { signal: scopeSignal },
       );
@@ -521,22 +1114,26 @@ export function initPage(doc: Document = document): () => void {
             event.preventDefault();
             return;
           }
-          const confirmMsg = form.dataset.confirm;
-          if (confirmMsg && win && !win.confirm(confirmMsg)) {
+          const submitEvent = event as SubmitEvent;
+          const submitter = submitEvent.submitter ?? null;
+          const confirmMsg =
+            form.dataset.confirm ||
+            (submitter instanceof HTMLElement ? submitter.dataset.confirm : undefined);
+          if (confirmMsg && form.dataset.confirmed !== "1") {
             event.preventDefault();
+            askConfirm(confirmMsg, () => {
+              form.dataset.confirmed = "1";
+              form.requestSubmit(submitter instanceof HTMLElement ? submitter : undefined);
+            });
             return;
           }
+          delete form.dataset.confirmed;
           form.dataset.submitting = "1";
           if (form.hasAttribute("data-ajax-detail") && canAjaxSwap()) {
             event.preventDefault();
             const submitEvent = event as SubmitEvent;
             void submitDetailFormAjax(form, submitEvent.submitter ?? null);
             return;
-          }
-          for (const field of form.querySelectorAll<HTMLTextAreaElement>(
-            "textarea[data-draft-key]",
-          )) {
-            if (field.dataset.draftKey) writeDraft(win, field.dataset.draftKey, "");
           }
         },
         { signal: scopeSignal },
@@ -567,8 +1164,47 @@ export function initPage(doc: Document = document): () => void {
       }
     };
 
+    const wireReplyClear = (root: ParentNode) => {
+      for (const clearBtn of root.querySelectorAll<HTMLButtonElement>("[data-reply-clear]")) {
+        clearBtn.addEventListener(
+          "click",
+          () => {
+            const form = clearBtn.closest("form");
+            const input = form?.querySelector<HTMLInputElement>("[data-reply-input]");
+            const banner = form?.querySelector<HTMLElement>("[data-reply-banner]");
+            if (input) input.value = "";
+            if (banner) banner.hidden = true;
+            const ta = form?.querySelector<HTMLTextAreaElement>("textarea[data-draft-key]");
+            if (ta?.dataset.draftKey) {
+              writeDraftReply(win, scopedDraftKey(doc, ta.dataset.draftKey), undefined);
+            }
+          },
+          { signal: scopeSignal },
+        );
+      }
+    };
+
+    const setReplyTarget = (
+      targetForm: HTMLFormElement,
+      reply: { id: string; label: string; snippet: string },
+    ) => {
+      const input = targetForm.querySelector<HTMLInputElement>("[data-reply-input]");
+      const banner = targetForm.querySelector<HTMLElement>("[data-reply-banner]");
+      const bannerText = targetForm.querySelector<HTMLElement>("[data-reply-banner-text]");
+      if (input) input.value = reply.id;
+      if (bannerText) {
+        bannerText.textContent = `正在回复 ${reply.label}${reply.snippet ? `：${reply.snippet}` : ""}`;
+      }
+      if (banner) banner.hidden = false;
+      const ta = targetForm.querySelector<HTMLTextAreaElement>("textarea[data-draft-key]");
+      if (ta?.dataset.draftKey) {
+        writeDraftReply(win, scopedDraftKey(doc, ta.dataset.draftKey), reply);
+      }
+    };
+
     const wireInlineComposer = (composer: HTMLElement, returnFocusTo?: HTMLElement | null) => {
       adaptModEnter(composer, win);
+      wireReplyClear(composer);
       const inlineField = composer.querySelector<HTMLTextAreaElement>("textarea[name='body']");
       const inlineCounter = composer.querySelector<HTMLElement>("[data-inline-char-count]");
       if (inlineField && inlineCounter) {
@@ -603,6 +1239,129 @@ export function initPage(doc: Document = document): () => void {
       wireInlineComposer(existing);
     }
 
+    const openInlineComposer = (opts: {
+      anchorPath: string;
+      anchorLine: string;
+      returnFocusTo?: HTMLElement | null;
+      reply?: { id: string; label: string; snippet: string };
+    }) => {
+      const { anchorPath, anchorLine, returnFocusTo, reply } = opts;
+      const alreadyOpen = scope.querySelector<HTMLElement>(
+        `[data-inline-composer][data-anchor-path="${CSS.escape(anchorPath)}"][data-anchor-line="${CSS.escape(anchorLine)}"]`,
+      );
+      if (alreadyOpen) {
+        if (reply) {
+          const form = alreadyOpen.querySelector<HTMLFormElement>("form");
+          if (form) setReplyTarget(form, reply);
+        }
+        const openTextarea = alreadyOpen.querySelector<HTMLTextAreaElement>("textarea");
+        openTextarea?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+        openTextarea?.focus();
+        return;
+      }
+
+      const openOther = scope.querySelector<HTMLElement>("[data-inline-composer]");
+      if (openOther) {
+        const openText =
+          openOther.querySelector<HTMLTextAreaElement>("textarea[name='body']")?.value.trim() ?? "";
+        if (
+          openText &&
+          win &&
+          !win.confirm("当前行内评论框有未提交内容（草稿已本地暂存），确认切换到另一行？")
+        ) {
+          openOther.querySelector<HTMLTextAreaElement>("textarea[name='body']")?.focus();
+          return;
+        }
+      }
+
+      const template = doc.getElementById("inline-comment-template");
+      if (!(template instanceof HTMLTemplateElement)) return;
+      closeInlineComposers();
+
+      const fragment = template.content.cloneNode(true) as DocumentFragment;
+      const composer = fragment.querySelector<HTMLElement>("[data-inline-composer]");
+      if (!composer) return;
+
+      composer.dataset.anchorPath = anchorPath;
+      composer.dataset.anchorLine = anchorLine;
+      const lineLabel = composer.querySelector<HTMLElement>("[data-inline-line-label]");
+      if (lineLabel) lineLabel.textContent = anchorLine;
+      const pathInput = composer.querySelector<HTMLInputElement>('input[name="anchorPath"]');
+      if (pathInput) pathInput.value = anchorPath;
+      const lineInput = composer.querySelector<HTMLInputElement>('input[name="anchorLine"]');
+      if (lineInput) lineInput.value = anchorLine;
+
+      const form = composer.querySelector<HTMLFormElement>("form");
+      if (form && reply) setReplyTarget(form, reply);
+
+      const itemId =
+        doc.querySelector<HTMLElement>(".detail-sheet[data-item-id]")?.dataset.itemId ?? "";
+      const textarea = composer.querySelector<HTMLTextAreaElement>("textarea[name='body']");
+      const draftStatusEl = composer.querySelector<HTMLElement>("[data-inline-draft-status]");
+      if (textarea && itemId) {
+        const draftKey = `comment:${itemId}:${anchorPath}:${anchorLine}`;
+        textarea.dataset.draftKey = draftKey;
+        const scopedKey = scopedDraftKey(doc, draftKey);
+        const saved = readDraft(win, scopedKey);
+        if (saved) {
+          textarea.value = saved;
+          if (draftStatusEl) {
+            draftStatusEl.textContent = "已恢复本地草稿 · ";
+            const clearBtn = doc.createElement("button");
+            clearBtn.type = "button";
+            clearBtn.className = "field-action";
+            clearBtn.textContent = "清除";
+            clearBtn.addEventListener(
+              "click",
+              () => {
+                textarea.value = "";
+                writeDraft(win, scopedKey, "");
+                textarea.dispatchEvent(new Event("input", { bubbles: true }));
+                draftStatusEl.hidden = true;
+                textarea.focus();
+              },
+              { signal: scopeSignal },
+            );
+            draftStatusEl.append(clearBtn);
+            draftStatusEl.hidden = false;
+          }
+        }
+        textarea.addEventListener(
+          "input",
+          () => {
+            writeDraft(win, scopedKey, textarea.value);
+          },
+          { signal: scopeSignal },
+        );
+      }
+
+      const excerptEl = scope.querySelector<HTMLElement>(
+        `[data-excerpt-path="${CSS.escape(anchorPath)}"]`,
+      );
+      const lineEl = excerptEl?.querySelector<HTMLElement>(
+        `[data-excerpt-line="${CSS.escape(anchorLine)}"]`,
+      );
+      lineEl?.classList.add("is-commenting");
+
+      const anchorKey = `${anchorPath}:${anchorLine}`;
+      const thread = scope.querySelector<HTMLElement>(
+        `[data-inline-thread="${CSS.escape(anchorKey)}"]`,
+      );
+      if (thread) {
+        const foot = thread.querySelector<HTMLElement>(".inline-thread__foot");
+        if (foot) foot.hidden = true;
+        thread.append(composer);
+      } else {
+        if (!lineEl) return;
+        lineEl.insertAdjacentElement("afterend", composer);
+      }
+
+      if (form) attachFormSubmit(form);
+      wireInlineComposer(composer, returnFocusTo);
+      textarea?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+      textarea?.focus();
+    };
+
     const scopeEl = scope instanceof Element ? scope : doc.body;
     scopeEl?.addEventListener(
       "click",
@@ -614,92 +1373,13 @@ export function initPage(doc: Document = document): () => void {
         const anchorPath = trigger.dataset.anchorPath;
         const anchorLine = trigger.dataset.anchorLine;
         if (!anchorPath || !anchorLine) return;
-
-        const alreadyOpen = scope.querySelector<HTMLElement>(
-          `[data-inline-composer][data-anchor-path="${CSS.escape(anchorPath)}"][data-anchor-line="${CSS.escape(anchorLine)}"]`,
-        );
-        if (alreadyOpen) {
-          alreadyOpen.querySelector<HTMLTextAreaElement>("textarea")?.focus();
-          return;
-        }
-
-        const template = doc.getElementById("inline-comment-template");
-        if (!(template instanceof HTMLTemplateElement)) return;
-        closeInlineComposers();
-
-        const fragment = template.content.cloneNode(true) as DocumentFragment;
-        const composer = fragment.querySelector<HTMLElement>("[data-inline-composer]");
-        if (!composer) return;
-
-        composer.dataset.anchorPath = anchorPath;
-        composer.dataset.anchorLine = anchorLine;
-        const lineLabel = composer.querySelector<HTMLElement>("[data-inline-line-label]");
-        if (lineLabel) lineLabel.textContent = anchorLine;
-        const pathInput = composer.querySelector<HTMLInputElement>('input[name="anchorPath"]');
-        if (pathInput) pathInput.value = anchorPath;
-        const lineInput = composer.querySelector<HTMLInputElement>('input[name="anchorLine"]');
-        if (lineInput) lineInput.value = anchorLine;
-
-        const itemId =
-          doc.querySelector<HTMLElement>(".detail-sheet[data-item-id]")?.dataset.itemId ?? "";
-        const textarea = composer.querySelector<HTMLTextAreaElement>("textarea[name='body']");
-        if (textarea && itemId) {
-          const draftKey = `comment:${itemId}:${anchorPath}:${anchorLine}`;
-          textarea.dataset.draftKey = draftKey;
-          const saved = readDraft(win, draftKey);
-          if (saved) textarea.value = saved;
-          textarea.addEventListener(
-            "input",
-            () => {
-              writeDraft(win, draftKey, textarea.value);
-            },
-            { signal: scopeSignal },
-          );
-        }
-
-        const excerptEl = scope.querySelector<HTMLElement>(
-          `[data-excerpt-path="${CSS.escape(anchorPath)}"]`,
-        );
-        const lineEl = excerptEl?.querySelector<HTMLElement>(
-          `[data-excerpt-line="${CSS.escape(anchorLine)}"]`,
-        );
-        lineEl?.classList.add("is-commenting");
-
-        const anchorKey = `${anchorPath}:${anchorLine}`;
-        const thread = scope.querySelector<HTMLElement>(
-          `[data-inline-thread="${CSS.escape(anchorKey)}"]`,
-        );
-        if (thread) {
-          const foot = thread.querySelector<HTMLElement>(".inline-thread__foot");
-          if (foot) foot.hidden = true;
-          thread.append(composer);
-        } else {
-          if (!lineEl) return;
-          lineEl.insertAdjacentElement("afterend", composer);
-        }
-
-        const form = composer.querySelector<HTMLFormElement>("form");
-        if (form) attachFormSubmit(form);
-        wireInlineComposer(composer, trigger);
-        textarea?.focus();
+        openInlineComposer({ anchorPath, anchorLine, returnFocusTo: trigger });
       },
       { signal: scopeSignal },
     );
 
     // Reply-to-entry triggers, clear buttons, and entry jump links.
-    for (const clearBtn of scope.querySelectorAll<HTMLButtonElement>("[data-reply-clear]")) {
-      clearBtn.addEventListener(
-        "click",
-        () => {
-          const form = clearBtn.closest("form");
-          const input = form?.querySelector<HTMLInputElement>("[data-reply-input]");
-          const banner = form?.querySelector<HTMLElement>("[data-reply-banner]");
-          if (input) input.value = "";
-          if (banner) banner.hidden = true;
-        },
-        { signal: scopeSignal },
-      );
-    }
+    wireReplyClear(scope);
 
     for (const replyTrigger of scope.querySelectorAll<HTMLButtonElement>("[data-reply-trigger]")) {
       replyTrigger.addEventListener(
@@ -708,22 +1388,26 @@ export function initPage(doc: Document = document): () => void {
           const targetKind = replyTrigger.dataset.replyTarget ?? "comment";
           const replyId = replyTrigger.dataset.replyId ?? "";
           if (!replyId) return;
+          const label = replyTrigger.dataset.replyLabel ?? `#${replyId}`;
+          const snippet = replyTrigger.dataset.replySnippet ?? "";
+          const replyAnchorPath = replyTrigger.dataset.replyAnchorPath;
+          const replyAnchorLine = replyTrigger.dataset.replyAnchorLine;
+          if (targetKind === "comment" && replyAnchorPath && replyAnchorLine) {
+            openInlineComposer({
+              anchorPath: replyAnchorPath,
+              anchorLine: replyAnchorLine,
+              returnFocusTo: replyTrigger,
+              reply: { id: replyId, label, snippet },
+            });
+            return;
+          }
           const targetForm = doc.querySelector<HTMLFormElement>(
             `form[data-reply-form="${CSS.escape(targetKind)}"]`,
           );
           if (!targetForm) return;
           const collapsible = targetForm.closest("ui-collapsible") as OpenableElement | null;
           if (collapsible && !collapsible.open) collapsible.api?.open();
-          const input = targetForm.querySelector<HTMLInputElement>("[data-reply-input]");
-          const banner = targetForm.querySelector<HTMLElement>("[data-reply-banner]");
-          const bannerText = targetForm.querySelector<HTMLElement>("[data-reply-banner-text]");
-          if (input) input.value = replyId;
-          const label = replyTrigger.dataset.replyLabel ?? `#${replyId}`;
-          const snippet = replyTrigger.dataset.replySnippet ?? "";
-          if (bannerText) {
-            bannerText.textContent = `正在回复 ${label}${snippet ? `：${snippet}` : ""}`;
-          }
-          if (banner) banner.hidden = false;
+          setReplyTarget(targetForm, { id: replyId, label, snippet });
           const textarea = targetForm.querySelector<HTMLTextAreaElement>("textarea[name='body']");
           if (textarea) {
             textarea.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -765,6 +1449,34 @@ export function initPage(doc: Document = document): () => void {
         { signal: scopeSignal },
       );
     }
+
+    // 409 side-by-side conflict merge helper buttons ("追加到草稿" / "覆盖草稿").
+    for (const btn of scope.querySelectorAll<HTMLButtonElement>("[data-conflict-copy]")) {
+      btn.addEventListener(
+        "click",
+        () => {
+          const mode = btn.dataset.conflictCopy;
+          const mergeBox = btn.closest<HTMLElement>("[data-conflict-merge]");
+          const template = mergeBox?.querySelector<HTMLTemplateElement>(
+            "template[data-conflict-latest-source]",
+          );
+          const textarea = doc.getElementById("clarify-body");
+          if (!template || !(textarea instanceof HTMLTextAreaElement)) return;
+          const latestText = template.content.textContent ?? "";
+          if (!latestText) return;
+          if (mode === "replace") {
+            textarea.value = latestText;
+          } else {
+            const existing = textarea.value.trim();
+            textarea.value = existing ? `${textarea.value.trimEnd()}\n\n${latestText}` : latestText;
+          }
+          textarea.dispatchEvent(new Event("input", { bubbles: true }));
+          textarea.focus();
+          announce(mode === "replace" ? "已用最新澄清内容替换草稿" : "已将最新澄清内容追加到草稿");
+        },
+        { signal: scopeSignal },
+      );
+    }
   };
 
   const rebindDetail = () => {
@@ -787,18 +1499,35 @@ export function initPage(doc: Document = document): () => void {
     activeGroup?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
   }
 
-  // Master-Detail instant item navigation on click (queue rows, detail pager, related items & receipts).
+  // Master-Detail instant item & filter navigation on click (queue rows, tabs, group rail, pagination, detail pager, related items & receipts).
   doc.addEventListener(
     "click",
     (event) => {
       if (!canAjaxSwap() || !isPlainLeftClick(event)) return;
       const target = event.target;
       if (!(target instanceof Element)) return;
+      if (!win) return;
+
+      const filterAnchor = target.closest<HTMLAnchorElement>(
+        '#group-rail a.group-nav__link, #master-queue a.status-tab, #master-queue .master-active-bar a[href="/"], #master-queue .master-active-bar a[data-filter-chip], #master-queue a[data-filter-reset], #master-queue .pagination a, #master-queue .empty-state a[href^="/"], #detail-stage .empty-state a[href^="/"]',
+      );
+      if (filterAnchor && filterAnchor.target !== "_blank") {
+        const dest = new URL(filterAnchor.href, win.location.href);
+        if (dest.origin === win.location.origin && dest.pathname === "/") {
+          event.preventDefault();
+          void swapFromUrl(dest.href, {
+            push: true,
+            updateMaster: true,
+            preserveDetailIfSame: true,
+          });
+          return;
+        }
+      }
+
       const anchor = target.closest<HTMLAnchorElement>(
         "#master-queue a.item-link, #detail-stage .pager a[href^='/items/'], #detail-stage .links-row a[href^='/items/'], #detail-stage .alert a[href^='/items/']",
       );
       if (!anchor || anchor.target === "_blank") return;
-      if (!win) return;
       const dest = new URL(anchor.href, win.location.href);
       if (dest.origin !== win.location.origin) return;
       event.preventDefault();
@@ -840,11 +1569,15 @@ export function initPage(doc: Document = document): () => void {
     );
   }
 
+  const isMobileListHiddenDetail = () =>
+    doc.body?.dataset.page === "list" && Boolean(win?.matchMedia?.("(max-width: 900px)")?.matches);
+
   if (doc.querySelector("#clarify-body, #comment-body, #detail-stage")) {
     unregisters.push(
       registerShortcut(
         "c",
         () => {
+          if (isMobileListHiddenDetail()) return;
           const clarifyInput =
             doc.querySelector<HTMLTextAreaElement>("#clarify-body") ??
             doc.querySelector<HTMLTextAreaElement>("#comment-body");
@@ -855,6 +1588,19 @@ export function initPage(doc: Document = document): () => void {
         },
         { description: "聚焦澄清或评论框" },
       ),
+      registerShortcut(
+        "r",
+        () => {
+          if (isMobileListHiddenDetail()) return;
+          const commentInput = doc.querySelector<HTMLTextAreaElement>("#comment-body");
+          if (!commentInput) return;
+          const collapsible = commentInput.closest("ui-collapsible") as OpenableElement | null;
+          if (collapsible && !collapsible.open) collapsible.api?.open();
+          commentInput.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+          commentInput.focus();
+        },
+        { description: "聚焦评论框" },
+      ),
     );
   }
 
@@ -863,6 +1609,7 @@ export function initPage(doc: Document = document): () => void {
       registerShortcut(
         "p",
         () => {
+          if (isMobileListHiddenDetail()) return;
           doc.querySelector<HTMLAnchorElement>('a[data-shortcut-target="prev"]')?.click();
         },
         { description: "上一条" },
@@ -875,6 +1622,7 @@ export function initPage(doc: Document = document): () => void {
       registerShortcut(
         "n",
         () => {
+          if (isMobileListHiddenDetail()) return;
           doc.querySelector<HTMLAnchorElement>('a[data-shortcut-target="next"]')?.click();
         },
         { description: "下一条" },
@@ -898,6 +1646,20 @@ export function initPage(doc: Document = document): () => void {
       const links = itemLinks();
       if (links.length === 0) return;
       const current = links.indexOf(doc.activeElement as HTMLAnchorElement);
+      if (delta > 0 && current === links.length - 1) {
+        const nextPage = doc.querySelector<HTMLAnchorElement>('.pagination a[title="下一页"]');
+        if (nextPage) {
+          nextPage.click();
+          return;
+        }
+      }
+      if (delta < 0 && current === 0) {
+        const prevPage = doc.querySelector<HTMLAnchorElement>('.pagination a[title="上一页"]');
+        if (prevPage) {
+          prevPage.click();
+          return;
+        }
+      }
       const nextIndex =
         current < 0
           ? delta > 0
@@ -935,8 +1697,127 @@ export function initPage(doc: Document = document): () => void {
   }
 
   if (win) {
+    stripReceiptParams();
     initDevReload(doc, win, signal);
     initDocToc(doc, win, signal);
+
+    // Diff toolbar progressive enhancements (hunk navigation & expand/collapse all folds).
+    const diffRoot = doc.querySelector<HTMLElement>(".diff");
+    const diffToolbar = doc.querySelector<HTMLElement>("[data-diff-toolbar]");
+    if (diffRoot && diffToolbar) {
+      const hunks = [...diffRoot.querySelectorAll<HTMLElement>("[data-diff-hunk]")];
+      let hunkIdx = -1;
+      const counter = diffToolbar.querySelector<HTMLElement>("[data-diff-hunk-counter]");
+      const updateCounter = () => {
+        if (!counter) return;
+        counter.textContent =
+          hunks.length > 0
+            ? hunkIdx >= 0
+              ? `${hunkIdx + 1} / ${hunks.length} 处变更`
+              : `共 ${hunks.length} 处变更`
+            : "无变更";
+      };
+      const jumpHunk = (delta: 1 | -1) => {
+        if (hunks.length === 0) return;
+        hunkIdx =
+          hunkIdx < 0
+            ? delta > 0
+              ? 0
+              : hunks.length - 1
+            : (hunkIdx + delta + hunks.length) % hunks.length;
+        const target = hunks[hunkIdx];
+        target?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+        updateCounter();
+      };
+      updateCounter();
+      diffToolbar
+        .querySelector<HTMLButtonElement>("[data-diff-prev]")
+        ?.addEventListener("click", () => jumpHunk(-1), { signal });
+      diffToolbar
+        .querySelector<HTMLButtonElement>("[data-diff-next]")
+        ?.addEventListener("click", () => jumpHunk(1), { signal });
+      diffToolbar.querySelector<HTMLButtonElement>("[data-diff-expand-all]")?.addEventListener(
+        "click",
+        () => {
+          for (const details of diffRoot.querySelectorAll<HTMLDetailsElement>(
+            "details.diff__fold",
+          )) {
+            details.open = true;
+          }
+        },
+        { signal },
+      );
+      diffToolbar.querySelector<HTMLButtonElement>("[data-diff-collapse-all]")?.addEventListener(
+        "click",
+        () => {
+          for (const details of diffRoot.querySelectorAll<HTMLDetailsElement>(
+            "details.diff__fold",
+          )) {
+            details.open = false;
+          }
+        },
+        { signal },
+      );
+    }
+
+    // Warn before leaving the page when any draft textarea has unsaved input.
+    win.addEventListener(
+      "beforeunload",
+      (event) => {
+        if (doc.querySelector('form[data-submitting="1"]')) return;
+        const hasUnsaved = [
+          ...doc.querySelectorAll<HTMLTextAreaElement>("textarea[data-draft-key]"),
+        ].some((ta) => ta.value.trim().length > 0);
+        if (hasUnsaved) {
+          event.preventDefault();
+          event.returnValue = "";
+        }
+      },
+      { signal },
+    );
+
+    // Restore mobile master list scroll position when returning from item detail.
+    const LIST_SCROLL_KEY = "spec-clarify:list-scroll";
+    const masterListEl = doc.querySelector<HTMLElement>(".master-list");
+    if (masterListEl && doc.body?.dataset.page === "list") {
+      try {
+        const savedScroll = Number(win.sessionStorage?.getItem(LIST_SCROLL_KEY) ?? "0");
+        if (savedScroll > 0) masterListEl.scrollTop = savedScroll;
+      } catch {
+        // Ignore storage errors.
+      }
+      masterListEl.addEventListener(
+        "scroll",
+        () => {
+          try {
+            win.sessionStorage?.setItem(LIST_SCROLL_KEY, String(masterListEl.scrollTop));
+          } catch {
+            // Ignore storage errors.
+          }
+        },
+        { passive: true, signal },
+      );
+    }
+
+    if (
+      doc.getElementById("master-queue") &&
+      doc.body?.dataset.userId &&
+      !doc.body.dataset.devReload &&
+      typeof win.fetch === "function"
+    ) {
+      livePoller = startLiveVersionPoller(doc, win, {
+        intervalMs: options?.pollIntervalMs,
+        signal,
+        onRefresh: () => {
+          if (canAjaxSwap()) {
+            void swapFromUrl(win.location.href, { push: false });
+          } else {
+            win.location.reload();
+          }
+        },
+      });
+    }
+
     openCollapsibleForHash(doc, win.location.hash);
     win.addEventListener("hashchange", () => openCollapsibleForHash(doc, win.location.hash), {
       signal,
@@ -946,7 +1827,7 @@ export function initPage(doc: Document = document): () => void {
       () => {
         imageViewer.close();
         if (canAjaxSwap()) {
-          void swapFromUrl(win.location.href, { push: false });
+          void swapFromUrl(win.location.href, { push: false, updateMaster: true });
         }
       },
       { signal },
@@ -964,297 +1845,14 @@ export function initPage(doc: Document = document): () => void {
 
   return () => {
     stopTheme();
+    clearSearchDebounce();
     events.abort();
     masterEvents?.abort();
+    masterListEvents?.abort();
     detailEvents?.abort();
     swapAbort?.abort();
     for (const off of unregisters) off();
   };
-}
-
-function initDocToc(doc: Document, win: Window, signal: AbortSignal): void {
-  const allLinks = [...doc.querySelectorAll<HTMLAnchorElement>('.doc-toc__link[href^="#"]')];
-  if (allLinks.length === 0) return;
-
-  const linksById = new Map<string, HTMLAnchorElement[]>();
-  const targets: Array<{ id: string; el: HTMLElement }> = [];
-  for (const link of allLinks) {
-    const rawHref = link.getAttribute("href") ?? "";
-    if (rawHref.length < 2) continue;
-    const id = decodeURIComponent(rawHref.slice(1));
-    let group = linksById.get(id);
-    if (!group) {
-      group = [];
-      linksById.set(id, group);
-      const target = doc.getElementById(id);
-      if (target) targets.push({ id, el: target });
-    }
-    group.push(link);
-  }
-  if (targets.length === 0) return;
-
-  let activeId = "";
-  const setActive = (nextId: string) => {
-    if (!nextId || nextId === activeId) return;
-    activeId = nextId;
-    for (const [id, group] of linksById) {
-      const matched = id === nextId;
-      for (const link of group) {
-        link.classList.toggle("is-active", matched);
-        if (matched) link.setAttribute("aria-current", "location");
-        else link.removeAttribute("aria-current");
-      }
-    }
-  };
-
-  const syncFromScroll = () => {
-    if ((win.scrollY ?? 0) <= 1) {
-      setActive(targets[0]?.id ?? "");
-      return;
-    }
-    const threshold = 128;
-    let current = targets[0]?.id ?? "";
-    for (const { id, el } of targets) {
-      if (el.getBoundingClientRect().top <= threshold) current = id;
-      else break;
-    }
-    setActive(current);
-  };
-
-  const syncFromHash = () => {
-    const hash = win.location.hash;
-    if (hash.length > 1) {
-      const id = decodeURIComponent(hash.slice(1));
-      if (linksById.has(id)) {
-        setActive(id);
-        return;
-      }
-    }
-    syncFromScroll();
-  };
-
-  let rafId: number | null = null;
-  const scheduleScrollSync = () => {
-    if (rafId !== null) return;
-    if (typeof win.requestAnimationFrame === "function") {
-      rafId = win.requestAnimationFrame(() => {
-        rafId = null;
-        if (!signal.aborted) syncFromScroll();
-      });
-    } else {
-      syncFromScroll();
-    }
-  };
-
-  win.addEventListener("scroll", scheduleScrollSync, { passive: true, signal });
-  win.addEventListener("hashchange", syncFromHash, { signal });
-  signal.addEventListener(
-    "abort",
-    () => {
-      if (rafId !== null && typeof win.cancelAnimationFrame === "function") {
-        win.cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-    },
-    { once: true },
-  );
-
-  const tocDrawer = doc.querySelector<OpenableElement>("[data-doc-toc-drawer]");
-  if (tocDrawer) {
-    tocDrawer.addEventListener(
-      "click",
-      (event) => {
-        const target = event.target;
-        if (!(target instanceof Element)) return;
-        const link = target.closest<HTMLAnchorElement>('.doc-toc__link[href^="#"]');
-        if (!link) return;
-        const rawHref = link.getAttribute("href") ?? "";
-        if (rawHref.length > 1) setActive(decodeURIComponent(rawHref.slice(1)));
-        tocDrawer.api?.close?.();
-      },
-      { signal },
-    );
-  }
-
-  syncFromHash();
-}
-
-const DEV_RELOAD_CHANNEL = "spec-clarify-dev-reload";
-const DEV_RELOAD_LOCK = "spec-clarify-dev-reload";
-const BEFOREUNLOAD_RECONNECT_MS = 2500;
-
-interface DevReloadWindow extends Window {
-  EventSource?: typeof EventSource;
-  BroadcastChannel?: typeof BroadcastChannel;
-}
-
-function initDevReload(doc: Document, win: Window, signal: AbortSignal): void {
-  const bootId = doc.body?.dataset.devReload;
-  const devWin = win as DevReloadWindow;
-  const EventSourceCtor =
-    devWin.EventSource ?? (typeof EventSource === "function" ? EventSource : undefined);
-  if (!bootId || typeof EventSourceCtor !== "function") return;
-
-  const BroadcastChannelCtor =
-    devWin.BroadcastChannel ??
-    (typeof BroadcastChannel === "function" ? BroadcastChannel : undefined);
-  const locks = win.navigator?.locks;
-
-  let source: EventSource | null = null;
-  let channel: BroadcastChannel | null =
-    typeof BroadcastChannelCtor === "function"
-      ? new BroadcastChannelCtor(DEV_RELOAD_CHANNEL)
-      : null;
-  let lockAbort: AbortController | null = null;
-  let releaseLock: (() => void) | null = null;
-  let reconnectTimer: number | null = null;
-  let connecting = false;
-  let reloading = false;
-
-  const useLeaderLock = Boolean(locks && typeof locks.request === "function" && channel);
-
-  const clearReconnectTimer = () => {
-    if (reconnectTimer !== null) {
-      win.clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-    }
-  };
-
-  const closeSource = () => {
-    source?.close();
-    source = null;
-  };
-
-  const disconnect = () => {
-    clearReconnectTimer();
-    closeSource();
-    lockAbort?.abort();
-    lockAbort = null;
-    const release = releaseLock;
-    releaseLock = null;
-    release?.();
-    connecting = false;
-  };
-
-  const triggerReload = () => {
-    if (reloading || signal.aborted) return;
-    reloading = true;
-    disconnect();
-    win.location.reload();
-  };
-
-  const handleBootId = (incoming: unknown, broadcast: boolean) => {
-    if (typeof incoming !== "string" || !incoming) return;
-    if (broadcast && channel) {
-      try {
-        channel.postMessage({ bootId: incoming });
-      } catch {
-        // Ignore postMessage errors if channel is already closed.
-      }
-    }
-    if (incoming !== bootId) {
-      triggerReload();
-    }
-  };
-
-  const openSource = () => {
-    if (signal.aborted || reloading || source) return;
-    const next = new EventSourceCtor("/__dev/events");
-    source = next;
-    next.addEventListener("message", (event) => {
-      handleBootId((event as MessageEvent).data, true);
-    });
-  };
-
-  const connect = () => {
-    if (signal.aborted || reloading || connecting) return;
-    if (useLeaderLock && locks) {
-      connecting = true;
-      const abortCtrl = new AbortController();
-      lockAbort = abortCtrl;
-      void locks
-        .request(DEV_RELOAD_LOCK, { signal: abortCtrl.signal }, () => {
-          if (abortCtrl.signal.aborted || signal.aborted || reloading) return;
-          openSource();
-          return new Promise<void>((resolve) => {
-            releaseLock = resolve;
-          });
-        })
-        .catch(() => {
-          // Aborting a queued lock request rejects with AbortError.
-        });
-      return;
-    }
-    if (doc.visibilityState === "hidden") return;
-    connecting = true;
-    openSource();
-  };
-
-  if (channel) {
-    channel.addEventListener(
-      "message",
-      (event) => {
-        const data = (event as MessageEvent).data as { bootId?: unknown } | null;
-        handleBootId(data?.bootId, false);
-      },
-      { signal },
-    );
-  }
-
-  win.addEventListener(
-    "beforeunload",
-    () => {
-      disconnect();
-      if (!signal.aborted && !reloading) {
-        reconnectTimer = win.setTimeout(() => {
-          reconnectTimer = null;
-          if (!signal.aborted && !reloading) connect();
-        }, BEFOREUNLOAD_RECONNECT_MS);
-      }
-    },
-    { signal },
-  );
-
-  win.addEventListener(
-    "pagehide",
-    () => {
-      disconnect();
-    },
-    { signal },
-  );
-
-  win.addEventListener(
-    "pageshow",
-    (event) => {
-      if ((event as PageTransitionEvent).persisted) {
-        connect();
-      }
-    },
-    { signal },
-  );
-
-  if (!useLeaderLock) {
-    doc.addEventListener(
-      "visibilitychange",
-      () => {
-        if (doc.visibilityState === "hidden") disconnect();
-        else connect();
-      },
-      { signal },
-    );
-  }
-
-  signal.addEventListener(
-    "abort",
-    () => {
-      disconnect();
-      channel?.close();
-      channel = null;
-    },
-    { once: true },
-  );
-
-  connect();
 }
 
 if (typeof document !== "undefined" && document.querySelector("script[data-spec-clarify-client]")) {

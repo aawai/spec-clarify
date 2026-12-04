@@ -45,7 +45,8 @@ export const GLOBAL_COMMAND_GROUPS: CommandGroupSpec[] = [
       { name: "init", summary: "初始化项目配置、示例审核文档与管理员账号" },
       { name: "check", summary: "校验配置文件、源文档、修订集与审核文档" },
       { name: "serve", summary: "启动自托管澄清协作站点" },
-      { name: "export", summary: "导出全项目澄清与处理记录为 Markdown" },
+      { name: "export", summary: "导出全项目或筛选子集澄清与处理记录为 Markdown" },
+      { name: "backup <目标文件>", summary: "对 SQLite 数据库执行 WAL 一致在线热备" },
     ],
   },
   {
@@ -56,8 +57,11 @@ export const GLOBAL_COMMAND_GROUPS: CommandGroupSpec[] = [
     ],
   },
   {
-    title: "账号管理",
-    commands: [{ name: "user <子命令>", summary: "创建、列表、改角色、重置密码或启停账号" }],
+    title: "账号与令牌",
+    commands: [
+      { name: "user <子命令>", summary: "创建、列表、改角色、重置密码或启停账号" },
+      { name: "token <子命令>", summary: "创建、查看或吊销个人访问令牌（PAT）" },
+    ],
   },
   {
     title: "AI 与工具集成",
@@ -85,10 +89,26 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
       },
       {
         flag: "--documents <glob>",
-        description: "源文档 glob，可重复传入多项",
+        description: "源文档 glob，支持重复传入或逗号分隔",
         meta: "默认 docs/**/*.md",
       },
+      { flag: "--assets <glob>", description: "显式资源 glob，支持重复传入或逗号分隔" },
+      {
+        flag: "--severities <列表>",
+        description: "严重度顺序（逗号分隔）",
+        meta: "默认 阻塞,高,中,低",
+      },
+      {
+        flag: "--database <路径>",
+        description: "SQLite 数据库路径",
+        meta: "默认 data/spec-clarify.db",
+      },
+      { flag: "--gitignore / --no-gitignore", description: "非交互模式下控制是否更新 .gitignore" },
       { flag: "--with-skill", description: "同时安装内置 Agent Skill" },
+      { flag: "--admin-username <用户名>", description: "非交互模式下创建首个管理员用户名" },
+      { flag: "--admin-name <姓名>", description: "管理员显示姓名（配合 --admin-username）" },
+      { flag: "--password-stdin", description: "从标准输入读取管理员初始密码" },
+      { flag: "--json", description: "输出 JSON 结果（不加载交互界面）" },
       {
         flag: "--target <目录>",
         description: "内置 Skill 安装目录",
@@ -124,13 +144,23 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
         meta: "SPEC_CLARIFY_SECURE_COOKIES=1",
       },
       {
+        flag: "--origin <URL>",
+        description: "允许通过 CSRF 校验的外部来源 Origin（可重复传入或逗号分隔）",
+        meta: "SPEC_CLARIFY_ORIGIN",
+      },
+      {
+        flag: "--trust-proxy",
+        description: "信任反向代理的 X-Forwarded-Proto / Host / For 头",
+        meta: "SPEC_CLARIFY_TRUST_PROXY=1",
+      },
+      {
         flag: "--mcp-token <令牌>",
-        description: "开启 Bearer 鉴权的远程 /mcp 端点（默认只读）",
+        description: "旧版静态 Bearer 令牌（只读兼容模式；远程写入请使用账号 PAT）",
         meta: "SPEC_CLARIFY_MCP_TOKEN",
       },
       {
         flag: "--mcp-write",
-        description: "为 /mcp 开启 resolve_items 写入工具",
+        description: "（已废弃）静态令牌已收敛为只读，请通过个人访问令牌授权写入",
         meta: "SPEC_CLARIFY_MCP_WRITE=1",
       },
       {
@@ -147,9 +177,11 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
   },
   check: {
     name: "check",
-    summary: "校验项目配置、源文档、修订集、文件资源与审核文档（检查编号唯一性与解析正确性）",
-    usage: ["spec-clarify check [-c <文件>]"],
+    summary: "校验项目配置、源文档、修订集、文件资源与审核文档（含确定性静态质检）",
+    usage: ["spec-clarify check [--strict] [--json] [-c <文件>]"],
     options: [
+      { flag: "--strict", description: "存在任何警告（warning）时同样返回非零退出码（适合 CI）" },
+      { flag: "--json", description: "以 JSON 格式输出结构化诊断结果" },
       {
         flag: "-c, --config <文件>",
         description: "项目配置文件路径",
@@ -158,18 +190,46 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
     ],
     examples: [
       "npx spec-clarify check",
+      "npx spec-clarify check --strict --json",
       "npx spec-clarify check -c examples/basic/spec-clarify.config.json",
+    ],
+  },
+  backup: {
+    name: "backup",
+    summary: "使用 SQLite 原生 VACUUM INTO 对当前项目数据库执行 WAL 安全在线热备",
+    usage: ["spec-clarify backup <目标文件> [--json] [-c <文件>]"],
+    options: [
+      { flag: "--json", description: "以 JSON 格式输出备份路径与字节数" },
+      {
+        flag: "-c, --config <文件>",
+        description: "项目配置文件路径",
+        meta: `默认 ./${DEFAULT_CONFIG_FILE}`,
+      },
+    ],
+    examples: [
+      "npx spec-clarify backup backups/spec-clarify-20261204.db",
+      "npx spec-clarify backup /var/backups/clarify.db --json",
     ],
   },
   export: {
     name: "export",
-    summary: "导出全项目澄清结论、评论与落地回执记录为 Markdown",
-    usage: ["spec-clarify export [-o <文件>] [-c <文件>]"],
+    summary: "导出全项目或按筛选条件过滤的澄清结论、评论与落地回执记录为 Markdown",
+    usage: [
+      "spec-clarify export [-o <文件>] [--status <状态>] [--group <分组>] [--applied <true|false>] [--severity <级别>] [--q <词>] [-c <文件>]",
+    ],
     options: [
       {
         flag: "-o, --output <文件>",
-        description: "写入指定文件（省略时直接输出纯 Markdown 至标准输出）",
+        description: "写入指定文件（自动创建父目录；省略时输出至标准输出）",
       },
+      {
+        flag: "--status <状态>",
+        description: "按状态筛选（all/pending/open/clarified/stale/awaiting）",
+      },
+      { flag: "--group <分组>", description: "按分组键或分组名筛选" },
+      { flag: "--applied <true|false>", description: "按是否已落地筛选" },
+      { flag: "--severity <级别>", description: "按严重度筛选（无严重度用 none）" },
+      { flag: "--q <关键词>", description: "按关键词筛选（支持空格多词）" },
       {
         flag: "-c, --config <文件>",
         description: "项目配置文件路径",
@@ -178,20 +238,24 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
     ],
     examples: [
       "npx spec-clarify export -o docs/clarifications.md",
-      "npx spec-clarify export > docs/clarifications.md",
+      "npx spec-clarify export --status clarified --applied false > todo.md",
     ],
   },
   ack: {
     name: "ack",
     summary: "将指定条目的最新澄清标记为「已落地」",
-    usage: ["spec-clarify ack <编号...> [--clarification <ID>] [--by <操作人>] [--note <说明>]"],
+    usage: [
+      "spec-clarify ack <编号[:澄清ID]...> [--clarification <ID>] [--input <json|->] [--by <操作人>] [--note <说明>] [--json]",
+    ],
     options: [
       {
         flag: "--clarification <ID>",
-        description: "绑定澄清 ID 防止覆盖较新结论（仅支持单个条目编号）",
+        description: "绑定澄清 ID 防止覆盖较新结论（单条；批量可用 编号:ID 或 --input）",
       },
+      { flag: "--input <文件|->", description: "从 JSON 文件或标准输入读取批量回执清单" },
       { flag: "--by <操作人>", description: "记录操作人标识", meta: "默认 cli" },
       { flag: "--note <说明>", description: "附加改动位置或落地说明" },
+      { flag: "--json", description: "以 JSON 格式输出逐条回执结果" },
       {
         flag: "-c, --config <文件>",
         description: "项目配置文件路径",
@@ -199,18 +263,22 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
       },
     ],
     examples: [
-      'npx spec-clarify ack L1 --clarification 12 --by ai --note "已更新 specs/login.md"',
-      "npx spec-clarify ack L1 L2 --by dev",
+      'npx spec-clarify ack L1:12 L2:15 --by ai --note "已更新文档"',
+      "npx spec-clarify ack --input batch.json --by ai --json",
     ],
   },
   reopen: {
     name: "reopen",
     summary: "取消指定条目的「已落地」标记，使其重新进入待落地队列",
-    usage: ["spec-clarify reopen <编号...> [--clarification <ID>] [--by <操作人>] [--note <说明>]"],
+    usage: [
+      "spec-clarify reopen <编号[:澄清ID]...> [--clarification <ID>] [--input <json|->] [--by <操作人>] [--note <说明>] [--json]",
+    ],
     options: [
-      { flag: "--clarification <ID>", description: "绑定澄清 ID（仅支持单个条目编号）" },
+      { flag: "--clarification <ID>", description: "绑定澄清 ID（批量可用 编号:ID 或 --input）" },
+      { flag: "--input <文件|->", description: "从 JSON 文件或标准输入读取批量清单" },
       { flag: "--by <操作人>", description: "记录操作人标识", meta: "默认 cli" },
       { flag: "--note <说明>", description: "取消已落地的原因说明" },
+      { flag: "--json", description: "以 JSON 格式输出结果" },
       {
         flag: "-c, --config <文件>",
         description: "项目配置文件路径",
@@ -221,14 +289,33 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
   },
   mcp: {
     name: "mcp",
-    summary: "以 stdio 模式启动 MCP 服务（默认只读），或输出客户端 JSON 配置片段",
-    usage: ["spec-clarify mcp [--write] [--print-config [--absolute]] [-c <文件>]"],
+    summary: "以 stdio 模式启动 MCP 服务（默认只读），或输出多客户端配置片段",
+    usage: [
+      "spec-clarify mcp [--write] [--user <用户名>] [--print-config [--absolute] [--http <URL>] [--token <令牌>] [--format <standard|vscode|codex|antigravity>]] [-c <文件>]",
+    ],
     options: [
-      { flag: "--write", description: "开放 resolve_items 落地回执写入工具（默认只读）" },
-      { flag: "--print-config", description: "仅向标准输出打印纯 JSON 配置片段，不启动服务" },
+      {
+        flag: "--write",
+        description: "开放写入工具（resolve_items；配合 --user 时可开放 add_comment）",
+      },
+      {
+        flag: "--user <用户名>",
+        description: "绑定 stdio 审计身份账号（用于 add_comment 与 resolve_items 归属）",
+      },
+      { flag: "--print-config", description: "仅向标准输出打印配置片段，不启动服务" },
       {
         flag: "--absolute",
         description: "配合 --print-config 输出 Node 与脚本绝对路径（适合全局配置）",
+      },
+      { flag: "--http <URL>", description: "配合 --print-config 生成远程 Streamable HTTP 配置" },
+      {
+        flag: "--token <令牌>",
+        description: "配合 --http 指定 Bearer 令牌（省略时使用环境变量占位）",
+      },
+      {
+        flag: "--format <格式>",
+        description: "客户端格式：standard / vscode / codex / antigravity",
+        meta: "默认 standard",
       },
       {
         flag: "-c, --config <文件>",
@@ -238,7 +325,7 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
     ],
     examples: [
       "npx spec-clarify mcp --print-config",
-      "npx spec-clarify mcp --write --print-config --absolute",
+      "npx spec-clarify mcp --print-config --http https://clarify.example.com/mcp --format codex",
       "npx spec-clarify mcp -c spec-clarify.config.json",
     ],
   },
@@ -247,8 +334,8 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
     summary: "管理内置 spec-clarify Agent Skill（路径查询、安装更新与一致性校验）",
     usage: [
       "spec-clarify skill path",
-      "spec-clarify skill install [--target <目录>]",
-      "spec-clarify skill check [--target <目录>]",
+      "spec-clarify skill install [--target <目录>] [--json]",
+      "spec-clarify skill check [--target <目录>] [--json]",
     ],
     subcommands: [
       { usage: "path", description: "输出包内 Skill 目录绝对路径（纯文本，适合脚本拼接）" },
@@ -261,34 +348,44 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
         description: "目标安装目录",
         meta: `默认 ${DEFAULT_SKILL_TARGET}`,
       },
+      { flag: "--json", description: "以 JSON 格式输出结果" },
     ],
     examples: [
       "npx spec-clarify skill install",
       "npx spec-clarify skill install --target .claude/skills/spec-clarify",
-      "npx spec-clarify skill check",
+      "npx spec-clarify skill check --json",
     ],
   },
   user: {
     name: "user",
     summary: "管理站点成员账号与角色权限（初始密码与重置密码仅展示一次）",
     usage: [
-      `spec-clarify user add <用户名> --name <姓名> --role <${ROLES.join("|")}>`,
-      "spec-clarify user list",
-      `spec-clarify user role <用户名> <${ROLES.join("|")}>`,
-      "spec-clarify user reset-password <用户名>",
-      "spec-clarify user disable <用户名> | enable <用户名>",
+      `spec-clarify user add <用户名> --name <姓名> --role <${ROLES.join("|")}> [--password-stdin] [--json]`,
+      "spec-clarify user list [--json]",
+      `spec-clarify user role <用户名> <${ROLES.join("|")}> [--json]`,
+      "spec-clarify user rename <用户名> --name <新姓名> [--json]",
+      "spec-clarify user reset-password <用户名> [--password-stdin] [--json]",
+      "spec-clarify user disable <用户名> | enable <用户名> [--json]",
+      "spec-clarify user import <file.json|csv|-> [--json]",
     ],
     subcommands: [
-      { usage: "add <用户名>", description: "创建账号并生成随机初始密码（需传 --name 与 --role）" },
+      { usage: "add <用户名>", description: "创建账号并生成随机初始密码（支持 --password-stdin）" },
       { usage: "list", description: "列出全部账号及其角色与启用状态" },
-      { usage: "role <用户名> <角色>", description: `修改账号角色（${ROLES.join(" / ")}）` },
+      {
+        usage: "role <用户名> <角色>",
+        description: `修改账号角色（${ROLES.join(" / ")}，亦支持 --role）`,
+      },
+      { usage: "rename <用户名>", description: "修改账号展示姓名（--name <新姓名>）" },
       { usage: "reset-password <用户名>", description: "重置密码并立即注销该账号全部已登录会话" },
       { usage: "disable <用户名>", description: "停用账号并注销其全部已登录会话" },
       { usage: "enable <用户名>", description: "重新启用已停用的账号" },
+      { usage: "import <文件>", description: "从 JSON 或 CSV 批量导入账号" },
     ],
     options: [
-      { flag: "--name <姓名>", description: "成员展示姓名（user add 必填）" },
-      { flag: `--role <${ROLES.join("|")}>`, description: "成员角色（user add 必填）" },
+      { flag: "--name <姓名>", description: "成员展示姓名（user add / rename 使用）" },
+      { flag: `--role <${ROLES.join("|")}>`, description: "成员角色（user add / role 使用）" },
+      { flag: "--password-stdin", description: "从标准输入读取密码，替代随机密码" },
+      { flag: "--json", description: "以 JSON 格式输出结果" },
       {
         flag: "-c, --config <文件>",
         description: "项目配置文件路径",
@@ -297,8 +394,44 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
     ],
     examples: [
       'npx spec-clarify user add admin --name "张敏" --role admin',
+      'npx spec-clarify user add guest --name "只读审阅" --role viewer',
       "npx spec-clarify user list",
       "npx spec-clarify user reset-password admin",
+    ],
+  },
+  token: {
+    name: "token",
+    summary: "管理绑定账号的个人访问令牌（PAT，用于远程 /mcp 鉴权与细粒度权限控制）",
+    usage: [
+      "spec-clarify token create <用户名> --name <令牌名称> [--scopes read,comment,resolve] [--expires-days <天>] [--json]",
+      "spec-clarify token list [--user <用户名>] [--json]",
+      "spec-clarify token revoke <令牌ID> [--json]",
+    ],
+    subcommands: [
+      { usage: "create <用户名>", description: "为指定启用账号签发个人访问令牌（明文仅输出一次）" },
+      { usage: "list", description: "列出全部或指定成员的个人访问令牌及状态" },
+      { usage: "revoke <令牌ID>", description: "立即吊销指定个人访问令牌" },
+    ],
+    options: [
+      { flag: "--name <名称>", description: "令牌用途名称（如 Cursor / CI）" },
+      {
+        flag: "--scopes <权限>",
+        description: "逗号分隔的权限范围（read / comment / resolve，受账号角色上限约束）",
+        meta: "默认 read",
+      },
+      { flag: "--expires-days <天>", description: "可选有效期天数（1–3650，省略则永不过期）" },
+      { flag: "--user <用户名>", description: "在 list 中按所属用户名筛选" },
+      { flag: "--json", description: "以 JSON 格式输出结果" },
+      {
+        flag: "-c, --config <文件>",
+        description: "项目配置文件路径",
+        meta: `默认 ./${DEFAULT_CONFIG_FILE}`,
+      },
+    ],
+    examples: [
+      'npx spec-clarify token create dev --name "Cursor" --scopes read,comment,resolve',
+      "npx spec-clarify token list --json",
+      "npx spec-clarify token revoke 1",
     ],
   },
 };
