@@ -2530,6 +2530,7 @@ test("M4.1 & M4.3: viewer read-only, /login redirect & empty-user hint, /account
         await app.request("/items/A1", { headers: { Cookie: viewer } })
       ).text();
       assert.match(viewerItemHtml, /当前为只读账号/);
+      assert.match(viewerItemHtml, /excerpt__lines--readonly/);
       assert.doesNotMatch(viewerItemHtml, /id="comment-body"/);
       assert.doesNotMatch(viewerItemHtml, /data-inline-comment-trigger/);
 

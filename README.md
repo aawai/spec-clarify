@@ -23,7 +23,7 @@ A self-hosted site that turns one or more Markdown reviews of your specs into st
 npm install --save-dev github:aawai/spec-clarify
 ```
 
-> **提示**：npm 12 默认禁止 git 依赖，需先在项目的 `.npmrc` 中添加 `allow-git=root`；使用 pnpm v10+ 时需在 `package.json` 的 `pnpm.onlyBuiltDependencies` 中放行 `spec-clarify`，以确保安装时通过 `prepare` 自动构建 `dist/`。建议在 `package.json` 中将依赖固定到发布 tag 或具体提交，例如 `github:aawai/spec-clarify#v0.7.1`。
+> **提示**：npm 12 默认禁止 git 依赖，需先在项目的 `.npmrc` 中添加 `allow-git=root`；使用 pnpm v10+ 时需在 `package.json` 的 `pnpm.onlyBuiltDependencies` 中放行 `spec-clarify`，以确保安装时通过 `prepare` 自动构建 `dist/`。建议在 `package.json` 中将依赖固定到发布 tag 或具体提交，例如 `github:aawai/spec-clarify#v0.7.2`。
 
 ### 在项目中启动
 

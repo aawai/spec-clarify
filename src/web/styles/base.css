@@ -31,6 +31,7 @@
   --rule-strong: light-dark(oklch(80% 0 0), oklch(39% 0 0));
   --rule-hover: light-dark(oklch(64% 0 0), oklch(58% 0 0));
   --rule-link: light-dark(oklch(72% 0 0), oklch(50% 0 0));
+  --surface-overlay-border: light-dark(var(--rule), var(--rule-strong));
   --progress-awaiting: light-dark(oklch(74% 0 0), oklch(52% 0 0));
   --kbd-on-solid-border: light-dark(oklch(100% 0 0 / 0.28), oklch(14% 0 0 / 0.28));
   --kbd-on-solid-bg: light-dark(oklch(100% 0 0 / 0.14), oklch(14% 0 0 / 0.12));
@@ -222,6 +223,11 @@ a {
   color: inherit;
 }
 
+strong,
+b {
+  font-weight: 600;
+}
+
 code,
 pre,
 .mono {
@@ -253,7 +259,7 @@ pre,
   background: var(--ink);
   color: var(--surface-0);
   border-radius: var(--ui-radius);
-  font-size: 13px;
+  font-size: var(--text-sm);
   text-decoration: none;
   transform: translateY(-200%);
 }
@@ -525,6 +531,7 @@ ui-progress-indicator {
 
 .top-rail .rail-account[aria-current="page"] {
   background: var(--surface-2);
+  border-color: var(--ink);
   color: var(--ink);
   font-weight: 600;
 }
@@ -1161,30 +1168,81 @@ ui-button > a:active {
   scale: 0.97;
 }
 
-/* Unified crisp keyboard focus rings for custom navigation & controls */
 :is(
-  a.top-nav__link,
-  a.group-nav__link,
-  a.status-tab,
-  a.rev-switcher__link,
-  a.pagination__page,
-  a.doc-toc__link,
-  a.doc-row,
-  a.detail-back-link,
-  .icon-btn,
-  .alert__dismiss,
-  .excerpt__add-btn,
-  .excerpt__comment-badge,
-  .inline-thread__reply-btn
+  [data-slot="dialog-content"],
+  [data-slot="popover-content"],
+  [data-slot="menu-content"],
+  [data-slot="select-content"],
+  [data-slot="tooltip-content"],
+  [data-slot="drawer-content"]
+) {
+  border-color: var(--surface-overlay-border);
+}
+
+:is(
+  [data-slot="dialog-content"],
+  [data-slot="popover-content"],
+  [data-slot="menu-content"],
+  [data-slot="select-content"],
+  [data-slot="tooltip-content"]
+) {
+  border-radius: var(--ui-radius);
+}
+
+[data-slot="drawer-content"][data-side="bottom"] {
+  border-start-start-radius: var(--ui-radius);
+  border-start-end-radius: var(--ui-radius);
+}
+
+[data-slot="drawer-content"][data-side="top"] {
+  border-end-start-radius: var(--ui-radius);
+  border-end-end-radius: var(--ui-radius);
+}
+
+/* Unified crisp keyboard focus rings across @ui-sdk/web and custom controls */
+:is(
+  a,
+  summary,
+  button,
+  [role="tab"],
+  [data-slot="segmented-control-item"],
+  [data-slot="collapsible-trigger"],
+  [data-slot="menu-item"],
+  [data-slot="menu-radio-item"],
+  [data-slot="select-item"]
 ):focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
 
-a.top-nav__link:focus-visible,
-a.status-tab:focus-visible,
-a.doc-row:focus-visible {
+:is(
+  a.top-nav__link,
+  a.status-tab,
+  a.page-tab,
+  a.doc-row,
+  [data-slot="segmented-control-item"],
+  [data-slot="menu-item"],
+  [data-slot="menu-radio-item"],
+  [data-slot="select-item"],
+  .editor-tab
+):focus-visible {
   outline-offset: -2px;
+}
+
+:is(ui-input > input, ui-textarea > textarea, select, .diff-compare-select):focus-visible {
+  border-color: var(--ink);
+  outline: 2px solid var(--ui-ring);
+  outline-offset: 0;
+}
+
+:is([data-slot="input-group"], [data-slot="password-input"]):has(:focus-visible) {
+  border-color: var(--ink);
+  outline: 2px solid var(--ui-ring);
+  outline-offset: 0;
+}
+
+:is([data-slot="input-group"], [data-slot="password-input"]) input:focus-visible {
+  outline: none;
 }
 
 .queue-item:has(.item-link:focus-visible) {
@@ -1273,7 +1331,7 @@ ui-button > [data-variant="solid"] .kbd {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-weight: 500;
   line-height: 1.35;
   color: var(--ink-2);
@@ -1334,7 +1392,7 @@ ui-button > [data-variant="solid"] .kbd {
   color: var(--surface-0);
   padding: 1px 6px;
   border-radius: 3px;
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 600;
 }
 
@@ -1353,7 +1411,7 @@ ui-button > [data-variant="solid"] .kbd {
 
 .tag--id {
   font-family: var(--ui-font-mono);
-  font-size: 12px;
+  font-size: var(--text-xs);
   font-weight: 600;
   color: var(--ink);
   letter-spacing: -0.01em;
@@ -1365,8 +1423,8 @@ a.tag--id {
   background: var(--surface-2);
   text-decoration: none;
   transition:
-    background 100ms ease,
-    color 100ms ease;
+    background var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
 }
 
 a.tag--id:hover {
@@ -1375,7 +1433,7 @@ a.tag--id:hover {
 }
 
 .tag--role {
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 500;
   color: var(--ink-3);
   border: 1px solid var(--rule);
@@ -1429,6 +1487,10 @@ a.tag--id:hover {
 .alert__description a {
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.alert ui-button > a {
+  text-decoration: none;
 }
 
 .alert__title {

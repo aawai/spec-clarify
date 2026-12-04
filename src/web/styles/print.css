@@ -59,6 +59,13 @@
   .pager,
   .mobile-jump,
   .master-head,
+  .master-foot,
+  .batch-bar,
+  .batch-toggle-btn,
+  .live-update-banner,
+  .assign-bar__quick,
+  .assign-bar__delegate,
+  .stale-reconfirm-form,
   .pagination,
   .doc-sidebar,
   .doc-toc,
@@ -208,14 +215,17 @@
   }
 
   .discussion-group__history ui-collapsible-panel,
-  .discussion-group__history ui-collapsible-panel[hidden] {
+  .discussion-group__history ui-collapsible-panel[hidden],
+  .stale-diff ui-collapsible-panel,
+  .stale-diff ui-collapsible-panel[hidden] {
     display: block;
     content-visibility: visible;
     height: auto;
     overflow: visible;
   }
 
-  .discussion-group__history [data-slot="collapsible-trigger"]::after {
+  .discussion-group__history [data-slot="collapsible-trigger"]::after,
+  .stale-diff [data-slot="collapsible-trigger"]::after {
     display: none;
   }
 
@@ -240,8 +250,12 @@
     display: table-header-group;
   }
 
-  .prose pre,
   .excerpt__lines {
+    overflow: visible;
+  }
+
+  .prose pre,
+  .excerpt__text {
     overflow: visible;
     white-space: pre-wrap;
     overflow-wrap: anywhere;

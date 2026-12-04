@@ -271,10 +271,19 @@
     padding: 2px 10px 2px 6px;
   }
 
+  .excerpt__lines--readonly .excerpt__line {
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+    padding: 2px 10px 2px 8px;
+  }
+
   .inline-thread,
   .excerpt__lines > .inline-composer {
     margin-left: 56px;
     margin-right: 10px;
+  }
+
+  .excerpt__lines--readonly .inline-thread {
+    margin-left: 42px;
   }
 
   .inline-thread::before,
