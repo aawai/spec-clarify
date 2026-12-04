@@ -38,9 +38,24 @@ export interface ExportInput {
 export function renderExport(input: ExportInput): string {
   const { review, activity } = input;
   const byItem = new Map<string, Entry[]>();
+  const entryById = new Map<number, Entry>();
   for (const entry of input.entries) {
+    entryById.set(entry.id, entry);
     byItem.set(entry.itemId, [...(byItem.get(entry.itemId) ?? []), entry]);
   }
+  const replyLabel = (entry: Entry) => {
+    if (entry.replyToId === undefined) return "";
+    const target = entryById.get(entry.replyToId);
+    if (!target) return `（回复 #${entry.replyToId}）`;
+    return target.retracted
+      ? `（回复 ${target.author.displayName} #${target.id}，原评论已撤回）`
+      : `（回复 ${target.author.displayName} #${target.id}）`;
+  };
+  const retractedLine = (entry: Entry) => {
+    const retracted = entry.retracted!;
+    const actor = retracted.by.id === entry.author.id ? "本人" : retracted.by.displayName;
+    return `- ${formatTime(entry.createdAt)} #${entry.id} ${entry.author.displayName} ${ENTRY_LABELS[entry.kind]}（已由 ${actor} 于 ${formatTime(retracted.createdAt)} 撤回）`;
+  };
   const resolutionsByItem = new Map<string, Resolution[]>();
   for (const res of input.resolutions ?? []) {
     resolutionsByItem.set(res.itemId, [...(resolutionsByItem.get(res.itemId) ?? []), res]);
@@ -99,10 +114,14 @@ export function renderExport(input: ExportInput): string {
       if (!history && !itemResolutions) continue;
       out.push("", `### ${item.id} ${item.title.replace(/\r?\n/g, " ")}`, "");
       for (const entry of history ?? []) {
+        if (entry.retracted) {
+          out.push(retractedLine(entry));
+          continue;
+        }
         const stale = entry.itemDigest === item.digest ? "" : "（基于历史版本）";
         const quoted = entry.body.split(/\r?\n/).map((line) => `  > ${line}`);
         out.push(
-          `- ${formatTime(entry.createdAt)} ${entry.author.displayName} ${ENTRY_LABELS[entry.kind]}${stale}：`,
+          `- ${formatTime(entry.createdAt)} #${entry.id} ${entry.author.displayName} ${ENTRY_LABELS[entry.kind]}${replyLabel(entry)}${stale}：`,
           ...quoted,
         );
       }
@@ -122,9 +141,13 @@ export function renderExport(input: ExportInput): string {
   for (const id of orphaned) {
     out.push("", `### ${id}`, "");
     for (const entry of byItem.get(id) ?? []) {
+      if (entry.retracted) {
+        out.push(retractedLine(entry));
+        continue;
+      }
       const quoted = entry.body.split(/\r?\n/).map((line) => `  > ${line}`);
       out.push(
-        `- ${formatTime(entry.createdAt)} ${entry.author.displayName} ${ENTRY_LABELS[entry.kind]}：`,
+        `- ${formatTime(entry.createdAt)} #${entry.id} ${entry.author.displayName} ${ENTRY_LABELS[entry.kind]}${replyLabel(entry)}：`,
         ...quoted,
       );
     }

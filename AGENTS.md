@@ -38,7 +38,7 @@
 ## Invariants
 
 - 澄清记录只按条目编号（`item_id`）保存：编号由作者在审核文档中显式书写，在一个项目的所有审核文档中唯一，不得按行序或位置生成；重复编号必须让整个项目加载失败并指出两处位置。
-- `entries` 与 `resolutions` 只追加：数据库触发器拒绝 `UPDATE` / `DELETE`；更正通过再提交一条记录实现。删除条目不删除其记录，导出文件在“已从审核文档移除的条目”中保留历史。
+- `entries`、`resolutions`、`entry_retractions` 与 `entry_replies` 只追加：数据库触发器拒绝 `UPDATE` / `DELETE`；澄清更正通过再提交一条记录实现，评论撤回通过追加 `entry_retractions` 实现（澄清不可撤回；评论后无新记录时作者与 `admin` 可撤回，之后有新记录时仅 `admin` 可强制撤回且不影响后续澄清）。删除条目不删除其记录，导出文件在“已从审核文档移除的条目”中保留历史。
 - 条目 digest 只随内容变化（标题、严重度、字段、正文、`文档` 元数据），空白、换行与表格对齐不影响；`相关` 不计入。澄清所基于的 digest 与当前不同即为“需复核”。
 - 提交澄清必须携带页面上的 digest 与最近一次澄清的 ID（`base`）：任一不符返回 409 并保留草稿，不覆盖他人结论；评论不做此检查。
 - 任意源文档或审核文档无法读取或解析时抛出 `SourceError`，所有页面、提交与导出返回 503，不展示旧数据、不写入。
@@ -56,7 +56,7 @@
 - `src/review/adapters/`：`markdown.ts`（默认格式）、`prd-review.ts`（中文 PRD 审核报告版式），在 `index.ts` 中以 Zod 选项 schema 注册；适配器只产出 `ParsedReview`，不做跨文档逻辑。
 - `src/render/markdown.ts`：审核与澄清/评论文本渲染，以及 `文件:行号`、无行号路径和 `@/` 前缀引用链接（可收集已链接的引用）；源文档带行号标注与高亮的渲染；标准 Markdown 本地资源图片/链接改写，以及文档与审核意见中反引号/纯文本资源路径的自动识别与图片预览。`src/render/excerpt.ts`：按引用截取源文档行及上下文，供条目页“原文对照”。`src/render/diff.ts`：纯服务端渲染的 Unified Diff（双栏行号、行内修改高亮与 `<details>` 折叠）以及纯文本 `formatUnifiedDiff`。
 - `src/clarification.ts`：由最近一次澄清、评论与落地回执推导条目状态（未澄清 / 已澄清 / 需复核）、“待回复”与“已落地”。
-- `src/store/`：`database.ts` 建库与 PRAGMA（WAL、外键、锁等待）；`users.ts` 账号与会话；`entries.ts` 记录、落地回执、并发检查与活动汇总。
+- `src/store/`：`database.ts` 建库与 PRAGMA（WAL、外键、锁等待）；`users.ts` 账号与会话；`entries.ts` 记录、评论撤回、单层回复关联、落地回执、并发检查与活动汇总。
 - `src/web/`：`app.ts` 路由、登录守卫、表单处理与错误页；`view.ts` 布局与共享组件；`style.ts` 构建期打包的 `dist/ui-sdk.css`（开发态回退读取 `@ui-sdk/core/web.css`）、站点设计系统 CSS 与 `dist/web-client.js` 加载（按内容哈希提供、长期缓存）；`client.ts` 浏览器端 `@ui-sdk/web` 组件注册、快捷键、渐进增强与 WebMCP Agent 桥接（`@ui-sdk/core` 与 `@ui-sdk/web` 均为 `devDependencies`，构建时打包进 `dist/`）。
 - `src/mcp/`：`query.ts` 查询与可选回执写入层（条目筛选、落地状态、原文对照、修订继承与文本 Diff）；`server.ts` 注册 MCP 工具并提供 `stdio` 与无状态 Streamable HTTP（`/mcp`）接入。
 - `src/export.ts`：导出 Markdown；`src/auth.ts`：密码哈希、会话令牌。

@@ -176,6 +176,14 @@ const EntryForm = z.object({
     .int("行内评论行号无效")
     .min(1, "行内评论行号无效")
     .optional(),
+  replyTo: z.preprocess(
+    (value) => (value === "" || value === undefined ? undefined : value),
+    z.coerce
+      .number({ error: "回复目标无效，请刷新后重试" })
+      .int("回复目标无效，请刷新后重试")
+      .min(1, "回复目标无效，请刷新后重试")
+      .optional(),
+  ),
 });
 const ResolutionForm = z.object({
   clarificationId: z.coerce
@@ -198,11 +206,12 @@ const PasswordForm = z
   .refine((form) => form.password === form.confirm, "两次输入的新密码不一致");
 
 interface FormState {
-  kind: "clarification" | "comment" | "resolution";
+  kind: "clarification" | "comment" | "resolution" | "retract";
   error: string;
   body: string;
   conflictLatest?: Entry;
   anchor?: { path: string; line: number };
+  replyTo?: number;
 }
 
 function defaultStatus(user: User): ListStatus {
@@ -382,6 +391,8 @@ export function createApp(options: AppOptions) {
     commentAction: string;
     commentsByAnchor: Map<string, Array<{ entry: Entry; parsed: AnchoredComment }>>;
     renderCommentBody: (body: string) => Html;
+    renderInlineQuote?: (entry: Entry) => Html | string;
+    renderInlineActions?: (entry: Entry) => Html | string;
     form?: FormState;
     inlineError?: Html | string;
   }
@@ -394,6 +405,8 @@ export function createApp(options: AppOptions) {
     commentAction,
     commentsByAnchor,
     renderCommentBody,
+    renderInlineQuote,
+    renderInlineActions,
     form,
     inlineError,
   }: ExcerptsViewParams): Html {
@@ -598,6 +611,7 @@ ${value}</textarea>
                                       </ui-avatar>
                                       <div class="inline-thread__main">
                                         <div class="inline-thread__meta">
+                                          <span class="entry__id mono">#${entry.id}</span>
                                           <span class="entry__author"
                                             >${entry.author.displayName}</span
                                           >
@@ -606,7 +620,9 @@ ${value}</textarea>
                                           >
                                           <span class="muted">${formatTime(entry.createdAt)}</span>
                                           ${entry.itemDigest !== item.digest ? staleChip("基于历史版本") : ""}
+                                          ${renderInlineActions ? renderInlineActions(entry) : ""}
                                         </div>
+                                        ${renderInlineQuote ? renderInlineQuote(entry) : ""}
                                         <div class="prose inline-thread__body">
                                           ${renderCommentBody(parsed.body)}
                                         </div>
@@ -1685,6 +1701,11 @@ ${value}</textarea>
         (relatedId) => html`<a class="tag tag--id" href="${itemHref(relatedId)}">${relatedId}</a>`,
       );
 
+    const historyById = new Map(history.map((entry) => [entry.id, entry]));
+    const latestActiveEntryId = history.reduce(
+      (max, entry) => (!entry.retracted && entry.id > max ? entry.id : max),
+      0,
+    );
     const commentsByAnchor = new Map<string, Array<{ entry: Entry; parsed: AnchoredComment }>>();
     const excerptLineKeys = new Set<string>();
     for (const ex of excerpts) {
@@ -1694,7 +1715,7 @@ ${value}</textarea>
     }
     const inlineRenderedIds = new Set<number>();
     for (const entry of history) {
-      if (entry.kind !== "comment") continue;
+      if (entry.kind !== "comment" || entry.retracted) continue;
       const parsedAnchor = parseAnchoredComment(entry.body);
       if (!parsedAnchor) continue;
       const key = `${parsedAnchor.path}:${parsedAnchor.line}`;
@@ -1704,7 +1725,95 @@ ${value}</textarea>
       if (excerptLineKeys.has(key)) inlineRenderedIds.add(entry.id);
     }
 
+    const entryAnchorId = (entryId: number) =>
+      inlineRenderedIds.has(entryId) ? `inline-entry-${entryId}` : `entry-${entryId}`;
+    const entrySnippet = (body: string, maxLen = 48) => {
+      const parsed = parseAnchoredComment(body);
+      const compact = (parsed ? parsed.body : body).replace(/\s+/g, " ").trim();
+      return compact.length > maxLen ? `${compact.slice(0, maxLen)}…` : compact;
+    };
+    const renderReplyQuote = (entry: Entry) => {
+      if (entry.replyToId === undefined) return "";
+      const target = historyById.get(entry.replyToId);
+      if (!target) {
+        return html`<div class="entry__quote is-retracted">↩ 回复 #${entry.replyToId}</div>`;
+      }
+      if (target.retracted) {
+        return html`<div class="entry__quote is-retracted">
+          ↩ 回复 ${target.author.displayName}（#${target.id} · 已撤回）
+        </div>`;
+      }
+      const quoteText = `↩ 回复 ${target.author.displayName}（${ENTRY_LABELS[target.kind]} #${target.id}）：${entrySnippet(target.body)}`;
+      return html`<a class="entry__quote" href="#${entryAnchorId(target.id)}" data-entry-jump>
+        ${quoteText}
+      </a>`;
+    };
+    const renderEntryActions = (entry: Entry) => {
+      if (entry.retracted) return "";
+      const hasSubsequent = latestActiveEntryId > entry.id;
+      const canRetract =
+        entry.kind === "comment" &&
+        (user.role === "admin" || (entry.author.id === user.id && !hasSubsequent));
+      const isForceRetract = canRetract && user.role === "admin" && hasSubsequent;
+      const label = `${entry.author.displayName}（${ENTRY_LABELS[entry.kind]} #${entry.id}）`;
+      const snippet = entrySnippet(entry.body);
+      const retractAction = `/items/${encodeURIComponent(item.id)}/comments/${entry.id}/retract${search}`;
+      return html`<span class="entry__actions">
+        <button
+          type="button"
+          class="entry__action-btn"
+          data-reply-trigger
+          data-reply-target="comment"
+          data-reply-id="${entry.id}"
+          data-reply-label="${label}"
+          data-reply-snippet="${snippet}"
+        >
+          回复
+        </button>
+        ${
+          canClarify(user.role) && entry.kind === "comment"
+            ? html`<button
+                type="button"
+                class="entry__action-btn"
+                data-reply-trigger
+                data-reply-target="clarify"
+                data-reply-id="${entry.id}"
+                data-reply-label="${label}"
+                data-reply-snippet="${snippet}"
+              >
+                回复并澄清
+              </button>`
+            : ""
+        }
+        ${
+          canRetract
+            ? html`<form
+                method="post"
+                action="${retractAction}"
+                class="entry__retract-form"
+                data-ajax-detail
+                data-confirm="${
+                  isForceRetract
+                    ? `该评论后已有新记录，仅撤回本条评论 #${entry.id}，不会影响后续澄清或评论。确认强制撤回？`
+                    : `确认撤回评论 #${entry.id}？撤回后正文将隐藏，时间线保留撤回记录。`
+                }"
+              >
+                <button type="submit" class="entry__action-btn entry__action-btn--danger">
+                  ${isForceRetract ? "强制撤回" : "撤回"}
+                </button>
+              </form>`
+            : ""
+        }
+      </span>`;
+    };
+
     const isCurrentClarification = (entry: Entry) => entry.id === clarification?.id;
+    const awaitingComments = history.filter(
+      (entry) =>
+        entry.kind === "comment" &&
+        !entry.retracted &&
+        (!clarification || entry.id > clarification.id),
+    );
     const clarifyOpen =
       !clarification ||
       form?.kind === "clarification" ||
@@ -1712,27 +1821,62 @@ ${value}</textarea>
       awaitingReply ||
       prefill;
     const visibleHistory = history.filter((entry) => !inlineRenderedIds.has(entry.id));
-    const hasUnanchoredComment = visibleHistory.some((entry) => entry.kind === "comment");
+    const hasUnanchoredComment = visibleHistory.some(
+      (entry) => entry.kind === "comment" && !entry.retracted,
+    );
     const hasUnanchoredAwaiting =
       awaitingReply &&
       visibleHistory.some(
-        (entry) => entry.kind === "comment" && (!clarification || entry.id > clarification.id),
+        (entry) =>
+          entry.kind === "comment" &&
+          !entry.retracted &&
+          (!clarification || entry.id > clarification.id),
       );
-    const historyOpen = hasUnanchoredAwaiting || hasUnanchoredComment || visibleHistory.length > 1;
+    const historyOpen =
+      form?.kind === "retract" ||
+      hasUnanchoredAwaiting ||
+      hasUnanchoredComment ||
+      visibleHistory.length > 1;
 
-    const entryView = (entry: Entry) =>
-      html`<li id="entry-${entry.id}" class="entry entry--${entry.kind}">
+    const entryView = (entry: Entry) => {
+      if (entry.retracted) {
+        const selfRetracted = entry.retracted.by.id === entry.author.id;
+        return html`<li id="entry-${entry.id}" class="entry entry--retracted">
+          <span class="entry__retracted-dot" aria-hidden="true"></span>
+          <div class="entry__retracted-line muted">
+            <span class="entry__id mono">#${entry.id}</span>
+            ${
+              selfRetracted
+                ? `${entry.author.displayName} 撤回了一条评论`
+                : `${entry.author.displayName} 的评论已由 ${entry.retracted.by.displayName} 撤回`
+            }
+            · <span class="mono">${formatTime(entry.retracted.createdAt)}</span>
+          </div>
+        </li>`;
+      }
+      const isAwaitingComment =
+        entry.kind === "comment" && (!clarification || entry.id > clarification.id);
+      const isPriorComment =
+        entry.kind === "comment" && Boolean(clarification) && entry.id < clarification!.id;
+      return html`<li
+        id="entry-${entry.id}"
+        class="entry entry--${entry.kind}${isAwaitingComment ? " entry--awaiting" : ""}${isPriorComment ? " entry--prior" : ""}"
+      >
         <ui-avatar aria-hidden="true">
           <ui-avatar-fallback>${Array.from(entry.author.displayName)[0] ?? ""}</ui-avatar-fallback>
         </ui-avatar>
         <div>
           <div class="entry__meta">
+            <span class="entry__id mono">#${entry.id}</span>
             <span class="entry__author">${entry.author.displayName}</span>
             <span class="tag tag--role">${ROLE_LABELS[entry.author.role]}</span>
             <span class="muted">${ENTRY_LABELS[entry.kind]}</span>
+            ${isAwaitingComment ? awaitingChip() : ""}
             <span class="muted">${formatTime(entry.createdAt)}</span>
             ${entry.itemDigest !== item.digest ? staleChip("基于历史版本") : ""}
+            ${renderEntryActions(entry)}
           </div>
+          ${renderReplyQuote(entry)}
           ${
             isCurrentClarification(entry)
               ? html`<p class="muted entry__deduped">
@@ -1742,6 +1886,7 @@ ${value}</textarea>
           }
         </div>
       </li>`;
+    };
 
     const errorFor = (kind: FormState["kind"]) => {
       if (form?.kind !== kind) return "";
@@ -1781,16 +1926,44 @@ ${value}</textarea>
       return "";
     };
     const action = (kind: string) => `/items/${encodeURIComponent(item.id)}/${kind}${search}`;
+    const replyTargetFor = (kind: "clarification" | "comment") => {
+      if (form?.kind !== kind || form.replyTo === undefined) return undefined;
+      const target = historyById.get(form.replyTo);
+      return target && !target.retracted ? target : undefined;
+    };
+    const renderReplyBanner = (target: Entry | undefined) =>
+      html`<div class="reply-banner" data-reply-banner ${target ? "" : "hidden"}>
+        <span class="reply-banner__text" data-reply-banner-text>
+          ${
+            target
+              ? `正在回复 ${target.author.displayName}（${ENTRY_LABELS[target.kind]} #${target.id}）：${entrySnippet(target.body)}`
+              : ""
+          }
+        </span>
+        <button type="button" class="reply-banner__clear" data-reply-clear aria-label="取消回复">
+          ×
+        </button>
+      </div>`;
+    const clarifyReplyTarget = replyTargetFor("clarification");
+    const commentReplyTarget = replyTargetFor("comment");
 
     const clarifyFormInner = html`<form
       method="post"
       action="${action("clarifications")}"
       class="form"
       data-ajax-detail
+      data-reply-form="clarify"
     >
       ${errorFor("clarification")}
       <input type="hidden" name="digest" value="${item.digest}" />
       <input type="hidden" name="base" value="${clarification?.id ?? 0}" />
+      <input
+        type="hidden"
+        name="replyTo"
+        value="${clarifyReplyTarget ? String(clarifyReplyTarget.id) : ""}"
+        data-reply-input
+      />
+      ${renderReplyBanner(clarifyReplyTarget)}
       ${clarification ? html`<template id="clarify-prefill-source">${clarification.body}</template>` : ""}
       <ui-field name="body">
         <div class="field__label-row">
@@ -1907,9 +2080,17 @@ ${valueFor("clarification")}</textarea>
       action="${action("comments")}"
       class="form"
       data-ajax-detail
+      data-reply-form="comment"
     >
       ${commentError}
       <input type="hidden" name="digest" value="${item.digest}" />
+      <input
+        type="hidden"
+        name="replyTo"
+        value="${commentReplyTarget ? String(commentReplyTarget.id) : ""}"
+        data-reply-input
+      />
+      ${renderReplyBanner(commentReplyTarget)}
       <ui-field name="body">
         <ui-field-label class="sr-only">评论内容</ui-field-label>
         <span class="draft-status field-hint" data-draft-status-for="comment-body" hidden></span>
@@ -2120,6 +2301,8 @@ ${valueFor("comment")}</textarea>
                     commentAction: action("comments"),
                     commentsByAnchor,
                     renderCommentBody: (body) => raw(entryMd.render(body, env)),
+                    renderInlineQuote: renderReplyQuote,
+                    renderInlineActions: renderEntryActions,
                     form,
                     inlineError: inlineCommentError,
                   })
@@ -2128,6 +2311,7 @@ ${valueFor("comment")}</textarea>
             ${
               visibleHistory.length > 0 || canClarify(user.role)
                 ? html`<div class="detail-section discussion-group detail-block--discussion">
+                    ${errorFor("retract")}
                     ${
                       visibleHistory.length > 0
                         ? html`<ui-collapsible
@@ -2177,16 +2361,39 @@ ${valueFor("comment")}</textarea>
                           当前澄清 ${status === "stale" ? statusChip(status) : ""}
                         </h2>
                         <div class="conclusion__meta">
+                          <span class="entry__id mono">#${clarification.id}</span>
                           <span>${clarification.author.displayName}</span>
                           <span class="tag tag--role"
                             >${ROLE_LABELS[clarification.author.role]}</span
                           >
                           <span class="mono">${formatTime(clarification.createdAt)}</span>
+                          <button
+                            type="button"
+                            class="entry__action-btn"
+                            data-reply-trigger
+                            data-reply-target="comment"
+                            data-reply-id="${clarification.id}"
+                            data-reply-label="${clarification.author.displayName}（澄清 #${clarification.id}）"
+                            data-reply-snippet="${entrySnippet(clarification.body)}"
+                          >
+                            追问
+                          </button>
                         </div>
                       </div>
+                      ${renderReplyQuote(clarification)}
                       <div class="prose conclusion__body">
                         ${raw(entryMd.render(clarification.body, env))}
                       </div>
+                      ${
+                        awaitingComments.length > 0
+                          ? html`<div class="conclusion__awaiting">
+                              <span>当前澄清后有 ${awaitingComments.length} 条新追问</span>
+                              <a href="#${entryAnchorId(awaitingComments[0]!.id)}" data-entry-jump
+                                >查看 ↓</a
+                              >
+                            </div>`
+                          : ""
+                      }
                       ${
                         latestResolution && latestResolution.clarificationId === clarification.id
                           ? html`<p class="conclusion__resolution muted">
@@ -2300,6 +2507,9 @@ ${valueFor("comment")}</textarea>
       kind === "comment" && rawAnchorPath && Number.isInteger(rawAnchorLine) && rawAnchorLine >= 1
         ? { path: rawAnchorPath, line: rawAnchorLine }
         : undefined;
+    const rawReplyTo = Number(text(submitted, "replyTo").trim());
+    const submittedReplyTo =
+      Number.isInteger(rawReplyTo) && rawReplyTo >= 1 ? rawReplyTo : undefined;
     const fail = (error: string, status: 409 | 422, conflictLatest?: Entry) =>
       renderItem(
         c,
@@ -2310,6 +2520,7 @@ ${valueFor("comment")}</textarea>
           body: text(submitted, "body"),
           conflictLatest,
           anchor: submittedAnchor,
+          replyTo: submittedReplyTo,
         },
         status,
       );
@@ -2344,6 +2555,14 @@ ${valueFor("comment")}</textarea>
       entryBody = formatAnchoredComment(form.anchorPath, form.anchorLine, form.body);
     }
 
+    if (form.replyTo !== undefined) {
+      const existingEntries = await entries.entriesFor(item.id);
+      const replyTarget = existingEntries.find((candidate) => candidate.id === form.replyTo);
+      if (!replyTarget || replyTarget.retracted) {
+        return fail("所回复的记录不存在或已撤回，请取消回复后重试", 422);
+      }
+    }
+
     const result = await entries.add({
       itemId: item.id,
       kind,
@@ -2351,6 +2570,7 @@ ${valueFor("comment")}</textarea>
       body: entryBody,
       itemDigest: form.digest,
       baseClarificationId: kind === "clarification" ? form.base : undefined,
+      replyToId: form.replyTo,
     });
     if (!result.ok) {
       const { latest } = result;
@@ -2384,6 +2604,43 @@ ${valueFor("comment")}</textarea>
   };
   app.post("/items/:id/clarifications", submit("clarification"));
   app.post("/items/:id/comments", submit("comment"));
+  app.post("/items/:id/comments/:entryId/retract", async (c) => {
+    const id = c.req.param("id") ?? "";
+    const entryId = Number(c.req.param("entryId"));
+    const { user } = session(c);
+    const filter = parseFilter(c);
+    const fail = (error: string, httpStatus: 409 | 422) =>
+      renderItem(c, id, { kind: "retract", error, body: "" }, httpStatus);
+    if (!Number.isInteger(entryId) || entryId < 1) {
+      return fail("评论编号无效", 422);
+    }
+    const reviewItems = (await loadWorkspace(config)).review.items;
+    const item = reviewItems.find((candidate) => candidate.id === id);
+    if (!item) return renderItem(c, id);
+
+    const outcome = await entries.retractComment({
+      itemId: item.id,
+      entryId,
+      userId: user.id,
+      userRole: user.role,
+    });
+    if (!outcome.ok) {
+      if (outcome.reason === "forbidden") {
+        return message(c, 403, "无操作权限", "仅评论作者或管理员可撤回该评论", {
+          href: `/items/${encodeURIComponent(item.id)}${filterSearch(filter)}`,
+          label: "返回条目",
+        });
+      }
+      if (outcome.reason === "not_found") return fail("未找到指定评论", 422);
+      if (outcome.reason === "not_comment") return fail("仅评论支持撤回，澄清记录不可撤回", 422);
+      if (outcome.reason === "already_retracted") return fail("该评论已撤回", 409);
+      return fail("该评论后已有新澄清或评论，无法撤回（如需处理请联系管理员）", 409);
+    }
+    return c.redirect(
+      `/items/${encodeURIComponent(item.id)}${filterSearch(filter)}#entry-${entryId}`,
+      303,
+    );
+  });
   app.post("/items/:id/resolutions", async (c) => {
     const id = c.req.param("id") ?? "";
     const { user } = session(c);

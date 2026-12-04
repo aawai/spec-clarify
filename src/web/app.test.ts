@@ -58,6 +58,7 @@ async function withSite(
     const passwordHash = await hashPassword("password-1");
     await users.create({ username: "pm", displayName: "产品", role: "product", passwordHash });
     await users.create({ username: "dev", displayName: "开发", role: "engineer", passwordHash });
+    await users.create({ username: "admin", displayName: "管理员", role: "admin", passwordHash });
     const entries = new EntryStore(client);
     await run({
       app: createApp({ config, entries, users, ...appOptions }),
@@ -1576,5 +1577,142 @@ test("color scheme cookie drives SSR attributes under strict CSP, and dark/print
     assert.match(invalidHtml, /<html lang="zh-CN" data-color-scheme="system">/);
     assert.match(invalidHtml, /<meta name="color-scheme" content="light dark" \/>/);
     assert.doesNotMatch(invalidHtml, /onclick=/);
+  });
+});
+
+test("comment retraction, admin force-retract, and reply directionality work across Web UI and export", async () => {
+  await withSite(async ({ app, entries }) => {
+    const dev = await signIn(app, "dev");
+    const pm = await signIn(app, "pm");
+    const admin = await signIn(app, "admin");
+
+    const digest =
+      (await (await app.request("/items/A1", { headers: { Cookie: dev } })).text()).match(
+        /name="digest" value="([^"]+)"/,
+      )?.[1] ?? "";
+    assert.ok(digest);
+
+    // 1. Dev posts a comment and retracts it -> retraction line shown, body hidden, awaitingReply cleared, excluded from export.
+    const postComment1 = await app.request("/items/A1/comments", {
+      method: "POST",
+      headers: {
+        Cookie: dev,
+        Origin: ORIGIN,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({ digest, body: "这是一条误发评论" }),
+    });
+    assert.equal(postComment1.status, 303);
+    const comment1Id = (await entries.entriesFor("A1"))[0]!.id;
+
+    const beforeRetractHtml = await (
+      await app.request("/items/A1", { headers: { Cookie: dev } })
+    ).text();
+    assert.match(beforeRetractHtml, /这是一条误发评论/);
+    assert.match(beforeRetractHtml, /撤回/);
+
+    const retract1 = await app.request(`/items/A1/comments/${comment1Id}/retract`, {
+      method: "POST",
+      headers: { Cookie: dev, Origin: ORIGIN },
+    });
+    assert.equal(retract1.status, 303);
+
+    const afterRetractHtml = await (
+      await app.request("/items/A1", { headers: { Cookie: dev } })
+    ).text();
+    assert.doesNotMatch(afterRetractHtml, /这是一条误发评论/);
+    assert.match(afterRetractHtml, /开发 撤回了一条评论/);
+
+    const export1 = await (await app.request("/export.md", { headers: { Cookie: pm } })).text();
+    assert.doesNotMatch(export1, /这是一条误发评论/);
+    assert.match(export1, new RegExp(`#${comment1Id} 开发 评论（已由 本人 于 .* 撤回）`));
+
+    // 2. Dev posts an inline comment on line 3, then PM replies & clarifies pointing to it.
+    const postInline = await app.request("/items/A1/comments", {
+      method: "POST",
+      headers: {
+        Cookie: dev,
+        Origin: ORIGIN,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        digest,
+        anchorPath: "specs/login.md",
+        anchorLine: "3",
+        body: "第 3 行锁定多久？",
+      }),
+    });
+    assert.equal(postInline.status, 303);
+    const inlineCommentId = (await entries.entriesFor("A1")).at(-1)!.id;
+
+    const postClarify = await app.request("/items/A1/clarifications", {
+      method: "POST",
+      headers: {
+        Cookie: pm,
+        Origin: ORIGIN,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        digest,
+        base: "0",
+        replyTo: String(inlineCommentId),
+        body: "锁定 15 分钟后自动解锁。",
+      }),
+    });
+    assert.equal(postClarify.status, 303);
+    const clarificationId = (await entries.entriesFor("A1")).at(-1)!.id;
+
+    // Dev cannot retract inlineCommentId now that a clarification followed (409)
+    const blockedRetract = await app.request(`/items/A1/comments/${inlineCommentId}/retract`, {
+      method: "POST",
+      headers: { Cookie: dev, Origin: ORIGIN },
+    });
+    assert.equal(blockedRetract.status, 409);
+    assert.match(await blockedRetract.text(), /该评论后已有新澄清或评论，无法撤回/);
+
+    // Admin force-retracts inlineCommentId -> removed from inline excerpt, retraction line shown in history,
+    // subsequent clarification remains active and its reply quote degrades cleanly.
+    const forceRetract = await app.request(`/items/A1/comments/${inlineCommentId}/retract`, {
+      method: "POST",
+      headers: { Cookie: admin, Origin: ORIGIN },
+    });
+    assert.equal(forceRetract.status, 303);
+
+    const afterForceHtml = await (
+      await app.request("/items/A1", { headers: { Cookie: pm } })
+    ).text();
+    assert.doesNotMatch(afterForceHtml, /第 3 行锁定多久？/);
+    assert.doesNotMatch(afterForceHtml, new RegExp(`id="inline-entry-${inlineCommentId}"`));
+    assert.match(afterForceHtml, /开发 的评论已由 管理员 撤回/);
+    assert.match(afterForceHtml, /锁定 15 分钟后自动解锁。/);
+    assert.match(afterForceHtml, new RegExp(`回复 开发（#${inlineCommentId} · 已撤回）`));
+
+    // 3. Dev replies directly to the current clarification -> current clarification card shows awaiting callout
+    //    and comment shows quote bar pointing to the clarification.
+    const followUp = await app.request("/items/A1/comments", {
+      method: "POST",
+      headers: {
+        Cookie: dev,
+        Origin: ORIGIN,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        digest,
+        replyTo: String(clarificationId),
+        body: "管理员可以提前手动解锁吗？",
+      }),
+    });
+    assert.equal(followUp.status, 303);
+
+    const followUpHtml = await (await app.request("/items/A1", { headers: { Cookie: pm } })).text();
+    assert.match(followUpHtml, /当前澄清后有 1 条新追问/);
+    assert.match(followUpHtml, new RegExp(`回复 产品（澄清 #${clarificationId}）`));
+
+    // Export preserves retraction lines (without original body) and reply labels
+    const export2 = await (await app.request("/export.md", { headers: { Cookie: pm } })).text();
+    assert.doesNotMatch(export2, /第 3 行锁定多久？/);
+    assert.match(export2, new RegExp(`#${inlineCommentId} 开发 评论（已由 管理员 于 .* 撤回）`));
+    assert.match(export2, new RegExp(`回复 开发 #${inlineCommentId}，原评论已撤回`));
+    assert.match(export2, new RegExp(`回复 产品 #${clarificationId}`));
   });
 });

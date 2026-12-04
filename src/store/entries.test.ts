@@ -167,3 +167,146 @@ test("resolutions track applied clarifications, reject stale IDs, and clear on n
     }
   });
 });
+
+test("comment retraction enforces ownership/subsequent-activity rules, lets admin force-retract without affecting clarifications, and supports replyTo links", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-"));
+  const client = await openDatabase(join(dir, "db.sqlite"));
+  try {
+    const users = new UserStore(client);
+    const dev = await users.create({
+      username: "dev",
+      displayName: "开发",
+      role: "engineer",
+      passwordHash: "x",
+    });
+    const pm = await users.create({
+      username: "pm",
+      displayName: "产品",
+      role: "product",
+      passwordHash: "x",
+    });
+    const admin = await users.create({
+      username: "admin",
+      displayName: "管理员",
+      role: "admin",
+      passwordHash: "x",
+    });
+    const entries = new EntryStore(client);
+
+    // 1. Author retracts own latest comment -> awaitingReply clears and entryCount drops to 0.
+    const c1 = await entries.add({
+      itemId: "C1",
+      kind: "comment",
+      userId: dev.id,
+      body: "误发评论",
+      itemDigest: "d1",
+    });
+    assert.ok(c1.ok);
+    assert.equal((await stateOf(entries)).awaitingReply, true);
+
+    // Non-author non-admin cannot retract
+    const forbidden = await entries.retractComment({
+      itemId: "C1",
+      entryId: c1.entry.id,
+      userId: pm.id,
+      userRole: pm.role,
+    });
+    assert.deepEqual(forbidden, { ok: false, reason: "forbidden" });
+
+    const retracted1 = await entries.retractComment({
+      itemId: "C1",
+      entryId: c1.entry.id,
+      userId: dev.id,
+      userRole: dev.role,
+    });
+    assert.ok(retracted1.ok);
+    assert.equal(retracted1.entry.retracted?.by.username, "dev");
+    assert.equal((await stateOf(entries)).awaitingReply, false);
+    assert.equal((await entries.activity()).get("C1"), undefined);
+
+    // Retracting again returns already_retracted
+    assert.deepEqual(
+      await entries.retractComment({
+        itemId: "C1",
+        entryId: c1.entry.id,
+        userId: dev.id,
+        userRole: dev.role,
+      }),
+      { ok: false, reason: "already_retracted" },
+    );
+
+    // 2. Comment followed by clarification (with replyTo) -> author blocked, clarification cannot be retracted, admin can force-retract comment only.
+    const c2 = await entries.add({
+      itemId: "C1",
+      kind: "comment",
+      userId: dev.id,
+      body: "锁定时长是否含管理员？",
+      itemDigest: "d1",
+    });
+    assert.ok(c2.ok);
+
+    const ans = await entries.add({
+      itemId: "C1",
+      kind: "clarification",
+      userId: pm.id,
+      body: "默认锁定 15 分钟，管理员可提前解锁。",
+      itemDigest: "d1",
+      baseClarificationId: 0,
+      replyToId: c2.entry.id,
+    });
+    assert.ok(ans.ok);
+    assert.equal(ans.entry.replyToId, c2.entry.id);
+
+    // Clarifications can never be retracted (even by admin)
+    assert.deepEqual(
+      await entries.retractComment({
+        itemId: "C1",
+        entryId: ans.entry.id,
+        userId: admin.id,
+        userRole: admin.role,
+      }),
+      { ok: false, reason: "not_comment" },
+    );
+
+    // Author cannot retract once subsequent clarification exists
+    assert.deepEqual(
+      await entries.retractComment({
+        itemId: "C1",
+        entryId: c2.entry.id,
+        userId: dev.id,
+        userRole: dev.role,
+      }),
+      { ok: false, reason: "has_subsequent_activity" },
+    );
+
+    // Admin force-retracts c2; subsequent clarification remains intact & active
+    const forced = await entries.retractComment({
+      itemId: "C1",
+      entryId: c2.entry.id,
+      userId: admin.id,
+      userRole: admin.role,
+    });
+    assert.ok(forced.ok);
+    assert.equal(forced.entry.retracted?.by.username, "admin");
+    const state = await stateOf(entries);
+    assert.deepEqual(state, { status: "clarified", awaitingReply: false, applied: false });
+    assert.equal((await entries.activity()).get("C1")?.latestClarification?.id, ans.entry.id);
+
+    // 3. Cross-item replyToId is rejected
+    await assert.rejects(
+      () =>
+        entries.add({
+          itemId: "C2",
+          kind: "comment",
+          userId: dev.id,
+          body: "跨条目回复",
+          itemDigest: "d1",
+          replyToId: ans.entry.id,
+        }),
+      /Invalid reply target/,
+    );
+  } finally {
+    client.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
