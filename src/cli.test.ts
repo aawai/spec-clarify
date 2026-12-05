@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -240,7 +240,7 @@ test("mcp --print-config outputs .mcp.json snippet without needing config file",
   }
 });
 
-test("mcp --write --print-config includes --write flag", async () => {
+test("mcp --write --print-config includes --write and optional --user flag", async () => {
   const dir = await mkdtemp(join(tmpdir(), "spec-clarify-cli-"));
   try {
     const { stdout } = await execFileAsync(
@@ -256,6 +256,144 @@ test("mcp --write --print-config includes --write flag", async () => {
         },
       },
     });
+
+    const withUser = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "mcp", "--write", "--user", "dev", "--print-config"],
+      { cwd: dir },
+    );
+    assert.deepEqual(JSON.parse(withUser.stdout), {
+      mcpServers: {
+        "spec-clarify": {
+          command: "npx",
+          args: ["--no-install", "--", "spec-clarify", "mcp", "--write", "--user", "dev"],
+        },
+      },
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+async function listStdioMcpTools(cwd: string, extraArgs: readonly string[]): Promise<string[]> {
+  return await new Promise<string[]>((resolveTools, rejectTools) => {
+    const child = spawn(process.execPath, [...TSX_ARGS, "mcp", ...extraArgs], {
+      cwd,
+      env: { ...process.env, TSX_TSCONFIG_PATH: TSCONFIG_PATH },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.on("error", rejectTools);
+    child.on("close", (code) => {
+      if (code !== 0) {
+        rejectTools(new Error(`stdio mcp exited with ${code}: ${stderr}`));
+        return;
+      }
+      const messages = stdout
+        .split(/\r?\n/)
+        .filter((line) => line.trim().length > 0)
+        .map(
+          (line) =>
+            JSON.parse(line) as { id?: number; result?: { tools?: Array<{ name: string }> } },
+        );
+      const listResp = messages.find((m) => m.id === 2);
+      const names = (listResp?.result?.tools ?? []).map((t) => t.name);
+      resolveTools(names);
+    });
+
+    const requests = [
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2024-11-05",
+          capabilities: {},
+          clientInfo: { name: "cli-test", version: "1.0.0" },
+        },
+      },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+    ];
+    for (const req of requests) {
+      child.stdin.write(`${JSON.stringify(req)}\n`);
+    }
+    child.stdin.end();
+  });
+}
+
+test("local stdio mcp --write auto-binds a sole active commentable user and requires --user when ambiguous", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-stdio-"));
+  try {
+    await mkdir(join(dir, "specs"), { recursive: true });
+    await writeFile(join(dir, "specs/login.md"), "# 登录\n\n内容。\n");
+    await writeFile(
+      join(dir, "review.md"),
+      "# 审核\n\n## 功能\n\n### A1 标题\n\n- **严重度**：低\n\n描述。\n",
+    );
+    await writeFile(
+      join(dir, "spec-clarify.config.json"),
+      JSON.stringify({
+        title: "Stdio 自动绑定测试",
+        documents: ["specs/**/*.md"],
+        reviews: [{ path: "review.md" }],
+        database: "data/clarify.db",
+      }),
+    );
+
+    const client = await openDatabase(join(dir, "data/clarify.db"));
+    const users = new UserStore(client);
+    const pw = await hashPassword("secret123");
+    await users.create({
+      username: "solo",
+      displayName: "单人开发",
+      role: "admin",
+      passwordHash: pw,
+    });
+    await users.create({
+      username: "guest",
+      displayName: "访客",
+      role: "viewer",
+      passwordHash: pw,
+    });
+    client.close();
+
+    // Sole active commentable user (ignoring viewer) auto-binds add_comment
+    const singleTools = await listStdioMcpTools(dir, ["--write"]);
+    assert.ok(singleTools.includes("resolve_items"));
+    assert.ok(singleTools.includes("add_comment"));
+
+    // Adding a second active commentable user makes implicit binding ambiguous
+    const client2 = await openDatabase(join(dir, "data/clarify.db"));
+    await new UserStore(client2).create({
+      username: "dev2",
+      displayName: "同事",
+      role: "engineer",
+      passwordHash: pw,
+    });
+    client2.close();
+
+    const multiTools = await listStdioMcpTools(dir, ["--write"]);
+    assert.ok(multiTools.includes("resolve_items"));
+    assert.ok(!multiTools.includes("add_comment"));
+
+    const explicitTools = await listStdioMcpTools(dir, ["--write", "--user", "dev2"]);
+    assert.ok(explicitTools.includes("add_comment"));
+
+    // Deprecated serve --mcp-write flag is no longer accepted
+    await assert.rejects(
+      execFileAsync(process.execPath, [...TSX_ARGS, "serve", "--mcp-write"], { cwd: dir }),
+      /未知选项|不支持选项|mcp-write/,
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

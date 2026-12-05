@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-05
+
+### Changed
+
+- 网页「账号」页生成个人访问令牌（PAT）后直接展示当前站点远程 `/mcp` 地址、一键复制令牌与多客户端即用配置片段（自动按项目目录派生服务名避免多项目重名冲突），并在令牌区块说明中直接呈现 `/mcp` 端点地址。
+- 本地 `spec-clarify mcp --write` 在未传 `--user` 且数据库中恰好存在 1 个启用中的可评论账号时自动绑定该账号以解锁 `add_comment`（多账号场景仍需显式 `--user <用户名>`）；`mcp --print-config` 同步支持携带 `--user`。
+- 移除已废弃的 `spec-clarify serve --mcp-write` / `SPEC_CLARIFY_MCP_WRITE` 命令行参数与文档残留。
+
+### Fixed
+
+- 修复 `spec-clarify serve` 启动横幅在 PAT 鉴权模式下误显示 `已启用 /mcp（只读）` 的问题，改为准确展示 `已启用 /mcp（按 PAT 权限）`。
+
 ## [0.7.2] - 2026-12-04
 
 ### Changed

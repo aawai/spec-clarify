@@ -40,7 +40,7 @@
    - **远程模式（Streamable HTTP `/mcp`）**：连接已部署站点 `https://<host>/mcp`，需要服务地址与 Bearer 令牌（推荐绑定账号的个人访问令牌 PAT `sc_pat_...`，可在站点「账号」页或 `spec-clarify token create` 生成；旧版静态 `--mcp-token` 仅支持只读兼容模式）。
 2. **权限级别**：
    - **只读（默认）**：开放 11 个只读工具（`list_items`、`get_item`、`get_items`、`get_project_info`、`list_documents`、`get_document`、`diff_document`、`search_documents`、`list_assets`、`get_asset`、`list_activity`）。
-   - **启用写入（可选）**：仅在用户明确需要 AI 标记「已落地 / 取消已落地」（`resolve_items`，支持 `atomic: true`）或发表评论追问（`add_comment`）时开启本地 `--write`（加 `--user <用户名>` 绑定评论身份）或在远程使用授予对应 `resolve` / `comment` scope 的账号 PAT。
+   - **启用写入（可选）**：仅在用户明确需要 AI 标记「已落地 / 取消已落地」（`resolve_items`，支持 `atomic: true`）或发表评论追问（`add_comment`）时开启本地 `--write`（单可评论账号时自动绑定评论身份，多账号加 `--user <用户名>`）或在远程使用授予对应 `resolve` / `comment` scope 的账号 PAT。
 
 ## 4. 生成并转换标准配置
 

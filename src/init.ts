@@ -17,6 +17,7 @@ export type McpConfigFormat = "standard" | "vscode" | "codex" | "antigravity";
 
 export interface McpServerConfigOptions {
   allowWrite: boolean;
+  user?: string;
   config?: string;
   absolute: boolean;
   cliPath: string;
@@ -24,6 +25,25 @@ export interface McpServerConfigOptions {
   httpUrl?: string;
   token?: string;
   format?: McpConfigFormat;
+  serverName?: string;
+}
+
+export interface HttpMcpConfigOptions {
+  httpUrl: string;
+  token?: string;
+  format?: McpConfigFormat;
+  serverName?: string;
+}
+
+/** Derives a safe ASCII MCP server key from the project root directory to avoid multi-project collisions. */
+export function deriveMcpServerName(rootDir: string): string {
+  const raw = basename(rootDir)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32);
+  if (!raw || raw === "spec-clarify") return "spec-clarify";
+  return `spec-clarify-${raw}`;
 }
 
 export interface McpServerEntry {
@@ -32,11 +52,19 @@ export interface McpServerEntry {
 }
 
 export function buildMcpServerConfig(options: McpServerConfigOptions): McpServerEntry {
+  const userArgs = options.user?.trim() ? ["--user", options.user.trim()] : [];
   if (options.absolute) {
     const configPath = resolve(options.cwd ?? process.cwd(), options.config ?? DEFAULT_CONFIG_FILE);
     return {
       command: process.execPath,
-      args: [options.cliPath, "mcp", ...(options.allowWrite ? ["--write"] : []), "-c", configPath],
+      args: [
+        options.cliPath,
+        "mcp",
+        ...(options.allowWrite ? ["--write"] : []),
+        ...userArgs,
+        "-c",
+        configPath,
+      ],
     };
   }
   return {
@@ -47,76 +75,47 @@ export function buildMcpServerConfig(options: McpServerConfigOptions): McpServer
       "spec-clarify",
       "mcp",
       ...(options.allowWrite ? ["--write"] : []),
+      ...userArgs,
       ...(options.config ? ["-c", options.config] : []),
     ],
   };
 }
 
-export function buildMcpConfigJson(options: McpServerConfigOptions): string {
+export function buildHttpMcpConfig(options: HttpMcpConfigOptions): string {
   const format = options.format ?? "standard";
-  const httpUrl = options.httpUrl?.trim();
-  const tokenValue = options.token?.trim() || "${SPEC_CLARIFY_MCP_TOKEN}";
+  const httpUrl = options.httpUrl.trim();
+  const serverName = options.serverName?.trim() || "spec-clarify";
+  const rawToken = options.token?.trim();
+  const tokenValue = rawToken || "${SPEC_CLARIFY_MCP_TOKEN}";
 
   if (format === "codex") {
-    if (httpUrl) {
-      const lines = [
-        "[mcp_servers.spec-clarify]",
-        `url = ${JSON.stringify(httpUrl)}`,
-        options.token?.trim()
-          ? `http_headers = { Authorization = ${JSON.stringify(`Bearer ${options.token.trim()}`)} }`
-          : `bearer_token_env_var = "SPEC_CLARIFY_MCP_TOKEN"`,
-      ];
-      return lines.join("\n");
-    }
-    const entry = buildMcpServerConfig(options);
-    return [
-      "[mcp_servers.spec-clarify]",
-      `command = ${JSON.stringify(entry.command)}`,
-      `args = ${JSON.stringify(entry.args)}`,
-    ].join("\n");
+    const lines = [
+      `[mcp_servers.${serverName}]`,
+      `url = ${JSON.stringify(httpUrl)}`,
+      rawToken
+        ? `http_headers = { Authorization = ${JSON.stringify(`Bearer ${rawToken}`)} }`
+        : `bearer_token_env_var = "SPEC_CLARIFY_MCP_TOKEN"`,
+    ];
+    return lines.join("\n");
   }
 
-  if (httpUrl) {
-    const headers = { Authorization: `Bearer ${tokenValue}` };
-    if (format === "vscode") {
-      return JSON.stringify(
-        {
-          servers: {
-            "spec-clarify": { type: "http", url: httpUrl, headers },
-          },
-        },
-        null,
-        2,
-      );
-    }
-    if (format === "antigravity") {
-      return JSON.stringify(
-        {
-          mcpServers: {
-            "spec-clarify": { httpUrl, headers },
-          },
-        },
-        null,
-        2,
-      );
-    }
+  const headers = { Authorization: `Bearer ${tokenValue}` };
+  if (format === "vscode") {
     return JSON.stringify(
       {
-        mcpServers: {
-          "spec-clarify": { type: "http", url: httpUrl, headers },
+        servers: {
+          [serverName]: { type: "http", url: httpUrl, headers },
         },
       },
       null,
       2,
     );
   }
-
-  const entry = buildMcpServerConfig(options);
-  if (format === "vscode") {
+  if (format === "antigravity") {
     return JSON.stringify(
       {
-        servers: {
-          "spec-clarify": { type: "stdio", ...entry },
+        mcpServers: {
+          [serverName]: { httpUrl, headers },
         },
       },
       null,
@@ -126,7 +125,51 @@ export function buildMcpConfigJson(options: McpServerConfigOptions): string {
   return JSON.stringify(
     {
       mcpServers: {
-        "spec-clarify": entry,
+        [serverName]: { type: "http", url: httpUrl, headers },
+      },
+    },
+    null,
+    2,
+  );
+}
+
+export function buildMcpConfigJson(options: McpServerConfigOptions): string {
+  const format = options.format ?? "standard";
+  const httpUrl = options.httpUrl?.trim();
+  const serverName = options.serverName?.trim() || "spec-clarify";
+
+  if (httpUrl) {
+    return buildHttpMcpConfig({
+      httpUrl,
+      token: options.token,
+      format,
+      serverName,
+    });
+  }
+
+  const entry = buildMcpServerConfig(options);
+  if (format === "codex") {
+    return [
+      `[mcp_servers.${serverName}]`,
+      `command = ${JSON.stringify(entry.command)}`,
+      `args = ${JSON.stringify(entry.args)}`,
+    ].join("\n");
+  }
+  if (format === "vscode") {
+    return JSON.stringify(
+      {
+        servers: {
+          [serverName]: { type: "stdio", ...entry },
+        },
+      },
+      null,
+      2,
+    );
+  }
+  return JSON.stringify(
+    {
+      mcpServers: {
+        [serverName]: entry,
       },
     },
     null,

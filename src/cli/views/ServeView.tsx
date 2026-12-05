@@ -17,7 +17,7 @@ export interface ServeBannerViewProps {
   databasePath: string;
   secureCookies: boolean;
   mcpEnabled: boolean;
-  mcpWrite: boolean;
+  legacyMcpToken?: boolean;
   userCount: number;
   configFlag: string;
   devReload: boolean;
@@ -79,8 +79,10 @@ export function ServeBannerView(props: ServeBannerViewProps) {
   rows.push({
     label: "MCP 端点",
     value: props.mcpEnabled ? (
-      <Text color={props.mcpWrite ? COLORS.warning : COLORS.success}>
-        {props.mcpWrite ? "已启用 /mcp（可写）" : "已启用 /mcp（只读）"}
+      <Text color={COLORS.success}>
+        {props.legacyMcpToken
+          ? "已启用 /mcp（按 PAT 权限 · 兼容只读静态令牌）"
+          : "已启用 /mcp（按 PAT 权限）"}
       </Text>
     ) : (
       <Text dimColor>未启用</Text>

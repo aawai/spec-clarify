@@ -2993,6 +2993,19 @@ a.entry__quote:hover {
 }
 
 /* Account Sessions, PAT & Admin Console */
+.secret-reveal-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.secret-reveal-row .secret-reveal {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
 .secret-reveal {
   margin: 6px 0 0;
   padding: 8px 10px;
@@ -3001,6 +3014,69 @@ a.entry__quote:hover {
   border-radius: var(--ui-radius);
   word-break: break-all;
   user-select: all;
+}
+
+.pat-config {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pat-config__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pat-config__label {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.pat-config__pre {
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--surface-code);
+  border: 1px solid var(--rule);
+  border-radius: var(--ui-radius);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+  overflow-x: auto;
+  max-width: 100%;
+  color: var(--ink);
+}
+
+.pat-config__more {
+  margin-top: 2px;
+}
+
+.pat-config__summary {
+  cursor: pointer;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--ink-2);
+  padding: 2px 0;
+}
+
+.pat-config__summary:hover {
+  color: var(--ink);
+}
+
+.pat-config__summary:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.pat-config__group {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .session-list,

@@ -159,11 +159,6 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
         meta: "SPEC_CLARIFY_MCP_TOKEN",
       },
       {
-        flag: "--mcp-write",
-        description: "（已废弃）静态令牌已收敛为只读，请通过个人访问令牌授权写入",
-        meta: "SPEC_CLARIFY_MCP_WRITE=1",
-      },
-      {
         flag: "-c, --config <文件>",
         description: "项目配置文件路径",
         meta: `默认 ./${DEFAULT_CONFIG_FILE}`,
@@ -296,11 +291,11 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
     options: [
       {
         flag: "--write",
-        description: "开放写入工具（resolve_items；配合 --user 时可开放 add_comment）",
+        description: "开放写入工具（resolve_items；单账号时自动绑定评论身份，多账号请配合 --user）",
       },
       {
         flag: "--user <用户名>",
-        description: "绑定 stdio 审计身份账号（用于 add_comment 与 resolve_items 归属）",
+        description: "显式绑定 stdio 审计与评论身份账号（单可评论账号场景可省略）",
       },
       { flag: "--print-config", description: "仅向标准输出打印配置片段，不启动服务" },
       {

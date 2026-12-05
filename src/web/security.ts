@@ -141,6 +141,22 @@ export function resolveClientIp(c: Context, trustProxy: boolean): string {
   return socketRemoteAddress(c.env) ?? "local";
 }
 
+export function resolvePublicOrigin(c: Context, trustProxy: boolean): string {
+  if (trustProxy) {
+    const proto = firstHeaderToken(c.req.header("x-forwarded-proto"))?.toLowerCase();
+    const host =
+      firstHeaderToken(c.req.header("x-forwarded-host")) ?? firstHeaderToken(c.req.header("host"));
+    if ((proto === "http" || proto === "https") && host) {
+      try {
+        return new URL(`${proto}://${host}`).origin;
+      } catch {
+        // Malformed forwarded host falls through to the direct request URL.
+      }
+    }
+  }
+  return new URL(c.req.url).origin;
+}
+
 export function isAllowedCsrfOrigin(
   origin: string,
   c: Context,

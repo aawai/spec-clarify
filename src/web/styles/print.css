@@ -91,6 +91,7 @@
   .doc-row__chevron,
   .settings-section--appearance,
   .settings-section:has(form),
+  [data-copy-target],
   ui-dialog,
   ui-drawer,
   [data-slot="menu-content"],

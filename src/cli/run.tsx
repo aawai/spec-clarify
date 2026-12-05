@@ -631,15 +631,6 @@ export async function runUiCommand(parsed: ParsedCliArgs): Promise<void> {
       }
       const mcpToken =
         (values["mcp-token"] ?? process.env.SPEC_CLARIFY_MCP_TOKEN)?.trim() || undefined;
-      const mcpWrite = values["mcp-write"] ?? process.env.SPEC_CLARIFY_MCP_WRITE === "1";
-      if (mcpWrite) {
-        printView(
-          <Text color="yellow">
-            {`${SYMBOLS.info} 提示：静态 --mcp-token / --mcp-write 已收敛为只读兼容模式；远程 MCP 写入（add_comment / resolve_items）请使用账号个人访问令牌（PAT，在网页「账号」页或 spec-clarify token create 生成）。`}
-          </Text>,
-          process.stderr,
-        );
-      }
       const devReload = process.env.SPEC_CLARIFY_DEV_RELOAD === "1";
 
       // Fail at startup, not on the first request, when the sources cannot be read.
@@ -657,7 +648,6 @@ export async function runUiCommand(parsed: ParsedCliArgs): Promise<void> {
         trustedOrigins,
         trustProxy,
         mcpToken,
-        mcpWrite,
         devReload,
       });
 
@@ -681,7 +671,7 @@ export async function runUiCommand(parsed: ParsedCliArgs): Promise<void> {
             databasePath={config.databasePath}
             secureCookies={secureCookies}
             mcpEnabled={true}
-            mcpWrite={false}
+            legacyMcpToken={Boolean(mcpToken)}
             userCount={userCount}
             configFlag={configFlag}
             devReload={devReload}

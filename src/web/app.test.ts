@@ -2567,6 +2567,7 @@ test("M4.1 & M4.3: viewer read-only, /login redirect & empty-user hint, /account
       assert.match(acctHtml, /高级开发/);
       assert.match(acctHtml, /活跃会话（2）/);
       assert.match(acctHtml, /注销其他设备会话（1）/);
+      assert.match(acctHtml, /http:\/\/localhost\/mcp/);
 
       const revokeOthers = await post(app, dev2, "/account/sessions/revoke-others", {});
       assert.equal(revokeOthers.status, 303);
@@ -2579,6 +2580,29 @@ test("M4.1 & M4.3: viewer read-only, /login redirect & empty-user hint, /account
       assert.equal(createPat.status, 200);
       const patHtml = await createPat.text();
       assert.match(patHtml, /sc_pat_[A-Za-z0-9_-]+/);
+      assert.match(patHtml, /data-copy-target="pat-secret-value"/);
+      assert.match(patHtml, /data-copy-target="pat-snippet-standard"/);
+      assert.match(patHtml, /pat-snippet-vscode/);
+      assert.match(patHtml, /pat-snippet-codex/);
+      assert.match(patHtml, /pat-snippet-antigravity/);
+      assert.match(patHtml, /http:\/\/localhost\/mcp/);
+
+      // Forwarded HTTPS origin behind a trusted proxy is reflected in generated PAT snippets
+      const proxyApp = createApp({ config, entries, users, tokens, trustProxy: true });
+      const proxyDev = await signIn(proxyApp, "dev");
+      const proxyPatRes = await proxyApp.request("/account/tokens", {
+        method: "POST",
+        headers: {
+          Cookie: proxyDev,
+          Origin: "https://clarify.example.com",
+          "X-Forwarded-Proto": "https",
+          "X-Forwarded-Host": "clarify.example.com",
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({ name: "Prod IDE", scopes: "read" }),
+      });
+      assert.equal(proxyPatRes.status, 200);
+      assert.match(await proxyPatRes.text(), /https:\/\/clarify\.example\.com\/mcp/);
 
       // 5. /admin/users & /admin/tokens: non-admin 403, admin CRUD + last-admin protection
       assert.equal((await app.request("/admin/users", { headers: { Cookie: dev2 } })).status, 403);

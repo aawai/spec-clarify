@@ -1450,6 +1450,43 @@ export function initPage(
       );
     }
 
+    // One-click copy buttons (e.g. PAT token and MCP config snippets).
+    for (const btn of scope.querySelectorAll<HTMLButtonElement>("[data-copy-target]")) {
+      btn.addEventListener(
+        "click",
+        async () => {
+          const targetId = btn.dataset.copyTarget;
+          if (!targetId) return;
+          const targetEl = doc.getElementById(targetId);
+          const content = targetEl?.textContent?.trim();
+          if (!content) return;
+          const originalLabel = btn.dataset.copyLabel ?? btn.textContent?.trim() ?? "复制";
+          btn.dataset.copyLabel = originalLabel;
+          try {
+            if (!win?.navigator?.clipboard?.writeText) {
+              throw new Error("clipboard unavailable");
+            }
+            await win.navigator.clipboard.writeText(content);
+            btn.textContent = "已复制";
+            announce("已复制到剪贴板");
+            win.setTimeout(() => {
+              if (!signal.aborted) btn.textContent = originalLabel;
+            }, 1500);
+          } catch {
+            if (targetEl && win?.getSelection) {
+              const range = doc.createRange();
+              range.selectNodeContents(targetEl);
+              const selection = win.getSelection();
+              selection?.removeAllRanges();
+              selection?.addRange(range);
+              announce("已选中文本，请手动复制");
+            }
+          }
+        },
+        { signal: scopeSignal },
+      );
+    }
+
     // 409 side-by-side conflict merge helper buttons ("追加到草稿" / "覆盖草稿").
     for (const btn of scope.querySelectorAll<HTMLButtonElement>("[data-conflict-copy]")) {
       btn.addEventListener(

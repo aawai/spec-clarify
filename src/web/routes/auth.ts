@@ -10,6 +10,7 @@ import {
   SESSION_TTL_MS,
   verifyPassword,
 } from "../../auth.js";
+import { buildHttpMcpConfig, deriveMcpServerName } from "../../init.js";
 import { handleMcpHttpRequest } from "../../mcp/server.js";
 import { allowedScopesForRole, parseTokenScopes, TOKEN_SCOPE_LABELS } from "../../store/tokens.js";
 import { canClarify, canComment, ROLE_LABELS } from "../../store/users.js";
@@ -27,7 +28,7 @@ import {
   type AppServices,
   type Env,
 } from "../context.js";
-import { formatRetryMinutes, resolveClientIp } from "../security.js";
+import { formatRetryMinutes, resolveClientIp, resolvePublicOrigin } from "../security.js";
 import { CLIENT_SCRIPT, STYLESHEETS } from "../style.js";
 import { alert, parseColorScheme, THEME_COOKIE, type Html } from "../view.js";
 
@@ -413,6 +414,7 @@ export function registerAuthAndAccountRoutes(app: Hono<Env>, services: AppServic
         : "只读浏览（不可提交澄清或评论）";
     const allowedScopes = allowedScopesForRole(freshUser.role);
     const otherSessionCount = activeSessions.filter((s) => s.tokenHash !== currentHash).length;
+    const mcpEndpointUrl = `${resolvePublicOrigin(c, trustProxy)}/mcp`;
 
     return c.html(
       page(
@@ -620,8 +622,8 @@ export function registerAuthAndAccountRoutes(app: Hono<Env>, services: AppServic
                   <div class="settings-section__info">
                     <h2 class="section-title">个人访问令牌（MCP PAT）</h2>
                     <p class="muted">
-                      供远程 MCP 客户端（<code>Authorization: Bearer sc_pat_...</code
-                      >）按账号权限访问。
+                      供远程 MCP 客户端按账号权限访问，端点地址为
+                      <code class="mono">${mcpEndpointUrl}</code>。
                     </p>
                   </div>
                   <div class="settings-section__content">
@@ -827,14 +829,131 @@ export function registerAuthAndAccountRoutes(app: Hono<Env>, services: AppServic
       scopes,
       expiresAt,
     });
+    const mcpEndpointUrl = `${resolvePublicOrigin(c, trustProxy)}/mcp`;
+    const serverName = deriveMcpServerName(config.root);
+    const standardSnippet = buildHttpMcpConfig({
+      httpUrl: mcpEndpointUrl,
+      token: created.token,
+      format: "standard",
+      serverName,
+    });
+    const vscodeSnippet = buildHttpMcpConfig({
+      httpUrl: mcpEndpointUrl,
+      token: created.token,
+      format: "vscode",
+      serverName,
+    });
+    const codexSnippet = buildHttpMcpConfig({
+      httpUrl: mcpEndpointUrl,
+      token: created.token,
+      format: "codex",
+      serverName,
+    });
+    const antigravitySnippet = buildHttpMcpConfig({
+      httpUrl: mcpEndpointUrl,
+      token: created.token,
+      format: "antigravity",
+      serverName,
+    });
     return accountPage(
       c,
       {
         tokens: alert(
           "success",
           `已生成令牌「${created.record.name}」`,
-          html`<p>明文令牌仅展示一次，请立即复制到 MCP 客户端配置中：</p>
-            <p class="secret-reveal mono" data-secret-value>${created.token}</p>`,
+          html`<p>明文令牌仅展示一次，请立即保存；切勿将含明文令牌的配置提交到 Git 仓库。</p>
+            <div class="secret-reveal-row">
+              <p class="secret-reveal mono" id="pat-secret-value" data-secret-value>
+                ${created.token}
+              </p>
+              <ui-button>
+                <button
+                  type="button"
+                  data-variant="outline"
+                  data-size="sm"
+                  data-copy-target="pat-secret-value"
+                >
+                  复制令牌
+                </button>
+              </ui-button>
+            </div>
+            <div class="pat-config">
+              <div class="pat-config__head">
+                <span class="pat-config__label">MCP 客户端配置（Claude Code / Cursor 通用）</span>
+                <ui-button>
+                  <button
+                    type="button"
+                    data-variant="outline"
+                    data-size="sm"
+                    data-copy-target="pat-snippet-standard"
+                  >
+                    复制配置
+                  </button>
+                </ui-button>
+              </div>
+              <pre
+                class="pat-config__pre mono"
+              ><code id="pat-snippet-standard">${standardSnippet}</code></pre>
+              <details class="pat-config__more">
+                <summary class="pat-config__summary">
+                  其他客户端配置（VS Code / Codex CLI / Gemini CLI · Antigravity）
+                </summary>
+                <div class="pat-config__group">
+                  <div class="pat-config__head">
+                    <span class="pat-config__label">VS Code（.vscode/mcp.json）</span>
+                    <ui-button>
+                      <button
+                        type="button"
+                        data-variant="outline"
+                        data-size="sm"
+                        data-copy-target="pat-snippet-vscode"
+                      >
+                        复制
+                      </button>
+                    </ui-button>
+                  </div>
+                  <pre
+                    class="pat-config__pre mono"
+                  ><code id="pat-snippet-vscode">${vscodeSnippet}</code></pre>
+                </div>
+                <div class="pat-config__group">
+                  <div class="pat-config__head">
+                    <span class="pat-config__label">Codex CLI（~/.codex/config.toml）</span>
+                    <ui-button>
+                      <button
+                        type="button"
+                        data-variant="outline"
+                        data-size="sm"
+                        data-copy-target="pat-snippet-codex"
+                      >
+                        复制
+                      </button>
+                    </ui-button>
+                  </div>
+                  <pre
+                    class="pat-config__pre mono"
+                  ><code id="pat-snippet-codex">${codexSnippet}</code></pre>
+                </div>
+                <div class="pat-config__group">
+                  <div class="pat-config__head">
+                    <span class="pat-config__label">Gemini CLI / Antigravity</span>
+                    <ui-button>
+                      <button
+                        type="button"
+                        data-variant="outline"
+                        data-size="sm"
+                        data-copy-target="pat-snippet-antigravity"
+                      >
+                        复制
+                      </button>
+                    </ui-button>
+                  </div>
+                  <pre
+                    class="pat-config__pre mono"
+                  ><code id="pat-snippet-antigravity">${antigravitySnippet}</code></pre>
+                </div>
+              </details>
+            </div>`,
         ),
       },
       200,

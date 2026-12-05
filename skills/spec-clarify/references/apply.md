@@ -51,7 +51,7 @@
 
 严防远程 MCP 与本地遗留 `.db` 数据源不一致：
 
-- **可写 MCP（首选，本地 `--write` 或远程 `--mcp-write`）**：
+- **可写 MCP（首选，本地 `--write` 或远程具备 `resolve` scope 的账号 PAT）**：
   调用 `resolve_items(action="applied", actor="ai", items=[{ id, clarificationId: latestClarification.id, note: "简要说明改动位置" }])`（单次上限 **100 条**，超限分批调用）。
 - **只读 MCP — 判别本地 vs 远程**：
   按 [references/mcp.md](./mcp.md) 中对应代理工具的配置路径核查当前 `spec-clarify` MCP 服务定义：
@@ -59,7 +59,7 @@
     ```sh
     npx --no-install -- spec-clarify ack <编号> --clarification <latestClarification.id> --by ai --note "<改动说明>" -c <配置文件>
     ```
-  - **配置为远程 `url` / `httpUrl`、本地数据库不存在，或无法核实当前 MCP 连接模式**：**一律按远程只读保守处理，严禁执行本地 `ack` / `reopen`**（即便磁盘存在 `init` 遗留的 `.db` 文件）；在报告中列出各条 `latestClarification.id` 与改动说明，提示用户在站点点选「标记已落地」或由管理员开启 `--mcp-write`。
+  - **配置为远程 `url` / `httpUrl`、本地数据库不存在，或无法核实当前 MCP 连接模式**：**一律按远程只读保守处理，严禁执行本地 `ack` / `reopen`**（即便磁盘存在 `init` 遗留的 `.db` 文件）；在报告中列出各条 `latestClarification.id` 与改动说明，提示用户在站点点选「标记已落地」或改用具备 `resolve` 权限的个人访问令牌（PAT）接入远程 `/mcp`。
 - **无 MCP（本地 `export` 降级且数据库存在）**：
   ```sh
   npx --no-install -- spec-clarify ack <编号> [--clarification <id>] --by ai --note "<改动说明>" -c <配置文件>

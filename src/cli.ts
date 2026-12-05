@@ -19,7 +19,7 @@ import {
   openInMemoryDatabase,
 } from "./store/database.js";
 import { EntryStore } from "./store/entries.js";
-import { canComment, canResolve, UserStore } from "./store/users.js";
+import { canComment, canResolve, type User, UserStore } from "./store/users.js";
 import { resolvePackageVersion } from "./version.js";
 
 const VALID_MCP_FORMATS = new Set<McpConfigFormat>(["standard", "vscode", "codex", "antigravity"]);
@@ -79,6 +79,7 @@ async function main(argv: string[]) {
         process.stdout.write(
           `${buildMcpConfigJson({
             allowWrite,
+            user: values.user?.trim() || undefined,
             config: values.config,
             absolute: Boolean(values.absolute),
             cliPath: fileURLToPath(import.meta.url),
@@ -103,16 +104,24 @@ async function main(argv: string[]) {
           ? await openDatabase(config.databasePath)
           : ((await openDatabaseIfExists(config.databasePath)) ?? (await openInMemoryDatabase()));
       try {
-        let boundUser;
+        const userStore = new UserStore(client);
+        let boundUser: User | undefined;
         if (values.user) {
           const username = values.user.trim();
-          const found = await new UserStore(client).byUsername(username);
+          const found = await userStore.byUsername(username);
           if (!found || found.disabled) {
             throw new UsageError(`--user 指定的账号不存在或已停用：${username}`, {
               command: "mcp",
             });
           }
           boundUser = found;
+        } else if (allowWrite) {
+          const commentable = (await userStore.list()).filter(
+            (candidate) => !candidate.disabled && canComment(candidate.role),
+          );
+          if (commentable.length === 1) {
+            boundUser = commentable[0];
+          }
         }
         await runStdioMcpServer({ config, entries: new EntryStore(client) }, undefined, {
           transport: "stdio",
