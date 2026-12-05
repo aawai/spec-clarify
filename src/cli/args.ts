@@ -77,7 +77,6 @@ const CLI_OPTIONS = {
   origin: { type: "string", multiple: true },
   "trust-proxy": { type: "boolean" },
   "mcp-token": { type: "string" },
-  "mcp-write": { type: "boolean" },
   write: { type: "boolean" },
   clarification: { type: "string" },
   by: { type: "string" },
@@ -147,7 +146,6 @@ const COMMAND_ALLOWED_OPTIONS: Record<KnownCommand, ReadonlySet<CliOptionName>> 
     "origin",
     "trust-proxy",
     "mcp-token",
-    "mcp-write",
     "help",
   ]),
   check: new Set(["config", "strict", "json", "help"]),
@@ -183,7 +181,6 @@ export interface ParsedCliArgs {
     origin?: string[];
     "trust-proxy"?: boolean;
     "mcp-token"?: string;
-    "mcp-write"?: boolean;
     write?: boolean;
     clarification?: string;
     by?: string;

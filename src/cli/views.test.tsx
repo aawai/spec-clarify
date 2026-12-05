@@ -164,7 +164,6 @@ test("ServeBannerView renders local/LAN URLs, MCP mode, and zero-user warning", 
       databasePath="/tmp/data/spec-clarify.db"
       secureCookies={false}
       mcpEnabled={true}
-      mcpWrite={false}
       userCount={0}
       configFlag=" -c custom.json"
       devReload={true}
@@ -175,9 +174,33 @@ test("ServeBannerView renders local/LAN URLs, MCP mode, and zero-user warning", 
   assert.match(out, /开发热重载/);
   assert.match(out, /http:\/\/127\.0\.0\.1:3100/);
   assert.match(out, /http:\/\/192\.168\.1\.20:3100/);
-  assert.match(out, /已启用 \/mcp（只读）/);
+  assert.match(out, /已启用 \/mcp（按 PAT 权限）/);
   assert.match(out, /尚无可用账号/);
   assert.match(out, /user add admin --name <姓名> --role admin -c custom\.json/);
+
+  const legacyOut = renderToPlainOrAnsi(
+    <ServeBannerView
+      version="0.7.3"
+      title="测试站点"
+      address="127.0.0.1"
+      port={3100}
+      itemCount={1}
+      groupCount={1}
+      reviewCount={1}
+      sourceDocCount={1}
+      revisionCount={0}
+      assetCount={0}
+      databasePath="/tmp/data/spec-clarify.db"
+      secureCookies={true}
+      mcpEnabled={true}
+      legacyMcpToken={true}
+      userCount={1}
+      configFlag=""
+      devReload={false}
+    />,
+    { columns: 88, color: false },
+  );
+  assert.match(legacyOut, /已启用 \/mcp（按 PAT 权限 · 兼容只读静态令牌）/);
 });
 
 test("User, Resolution, Skill, Export, InitSummary, and Error views render production copy", () => {
