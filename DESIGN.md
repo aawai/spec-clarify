@@ -19,9 +19,9 @@
 
 1. **禁止品牌色与彩色化界面**：不得引入蓝/紫等品牌主按钮、彩色渐变、彩色图标组，或带冷暖色相的灰阶（所有中性灰 `oklch` 色度严格为 `C = 0`）。
 2. **禁止 SaaS 卡片套娃与常规阴影**：常规列表行、设置区块、元信息、动态流不得套入圆角白卡片或叠加阴影；阴影仅用于浮层、弹框、行内评论线程、图片预览与分段滑块。
-3. **禁止大圆角、药丸按钮与毛玻璃**：常规容器与控件圆角不得超过 `--ui-radius`（`5px`）；不得使用 `8px+` 大圆角、全药丸按钮（`999px` 仅限进度条轨道、圆形信号点与极小计数胶囊）或 `backdrop-filter` 毛玻璃。
+3. **禁止大圆角、药丸按钮与毛玻璃**：常规容器与控件圆角不得超过 `--ui-radius`（`3px`）；不得使用 `6px+` 大圆角、全药丸按钮（`999px` 仅限进度条轨道、圆形信号点与极小计数胶囊）或 `backdrop-filter` 毛玻璃。
 4. **禁止彩色状态药丸泛滥**：高频出现的状态标签不得加彩色底色或彩色边框；全站仅第 0 级最高严重度允许彩色实心底。
-5. **禁止黑块权重滥用**：同一视觉区块最多出现 1 个 `solid` 主操作按钮；次级常驻选中态（分组芯片、筛选激活按钮）不得使用大面积实心 `--ink` 反色与主按钮争抢注意力。
+5. **禁止黑块权重滥用**：同一视觉区块最多出现 1 个 `solid` 主操作按钮；不得将大面积面板、卡片或非交互容器做成实心 `--ink` 反色（紧凑的全局单选芯片、筛选/排序激活图标按钮与当前页码允许使用实心反色以保持单色可扫视性）。
 6. **禁止装饰元素与过度字重**：不得添加装饰插画、大号 KPI 营销卡、无语义配图或 `700+` 重黑体大标题（`700` 仅限品牌 Mark）。
 7. **禁止慢动效与弹跳动效**：不得引入 `> 200ms` 的粘滞过渡或回弹/弹簧曲线。
 8. **禁止选中态布局抖动**：列表行、侧栏项与原文高亮行的左侧强调条必须使用 `box-shadow: inset`，不得用动态增减 `border-left` 导致文本横向偏移。
@@ -36,7 +36,7 @@
 - **对比度铁律（WCAG AA）**：正文、标签与按钮文字对比度 `≥ 4.5:1`，大标题与关键 UI 边界 `≥ 3:1`。
 - **单色层级（`C = 0`）**：
   - 文字：`--ink`（标题/激活/主按钮底）→ `--ink-body`（长正文）→ `--ink-2`（次级正文/默认控件）→ `--ink-3`（元信息/时间戳）→ `--ink-4`（极弱/零计数）；反色底次级字用 `--ink-inverse-muted`。
-  - 表面：`--surface-0`（主阅读画布/顶栏）→ `--surface-1`（结构侧栏/分组条/决策栏）→ `--surface-2`（Hover/搜索底/分段轨道）→ `--surface-3`（深一层反馈）；代码与评论专用 `--surface-code`、`--surface-comment`。
+  - 表面：`--surface-0`（主阅读画布/顶栏）→ `--surface-1`（结构侧栏/分组条/决策栏，与 `--surface-0` 在浅/深双主题下保持可感知的主次空间明度差）→ `--surface-2`（Hover/搜索底/分段轨道）→ `--surface-3`（深一层反馈）；代码与评论专用 `--surface-code`、`--surface-comment`。
   - 线条：`--rule`（1px 结构分隔）→ `--rule-strong`（控件与引用芯片描边）→ `--rule-hover`（控件 Hover 描边）；链接下划线用 `--rule-link`，行号用 `--line-number`。
 - **深色浮层边缘强化**：Dialog、Popover、Menu、Select、Tooltip 与行内评论线程在深色模式下不得与底层粘连，边框须通过语义浮层边框 Token（浅色 `--rule`，深色提升至 `--rule-strong`）保持清晰边界。
 - **彩色严格限额（仅四类业务域）**：
@@ -50,7 +50,7 @@
 
 - **默认平铺细线**：列表、队列（`.queue-item`）、文档索引（`.doc-row`）、动态流（`.activity-item`）、定义表（`.fields`）与双列设置行（`.settings-section`）统一以通栏 `1px solid var(--rule)` 分隔，不套外框。
 - **受控围合卡片**：仅在**独立浮岛或权威块**场景使用四边 `1px` 边框——登录卡（`.login-card`）、权威结论卡（`.decision-card`）、告警横幅（`.alert`）、媒体缩略格（`.asset-tile--image`）、原文与 Diff 容器（`.excerpt`/`.diff`）、行内评论线程（`.inline-thread`）及弹层。
-- **四类页面骨架**：Triage 视口锁定三栏工作台（桌面 `100dvh`，宽屏详情再分纯白阅读区 + 浅灰决策栏）、文档阅读器（`.doc-shell`）、标准单页工作表（`.page-sheet` / `.page-sheet--narrow`）、无顶栏独立认证壳（`.login-shell`）。
+- **四类页面骨架**：Triage 视口锁定三栏工作台（桌面 `100dvh`，宽屏详情再分纯白阅读区 + 浅灰决策栏，条目页头采用编目眉标 `.item-head__meta` 置于 `<h1>` 之上并配细框 `.tag--id`，中栏阅读区块由 CSS 计数器自动标注 `01` / `02` / `03` 等宽索引序号）、文档阅读器（`.doc-shell`）、标准单页工作表（`.page-sheet` / `.page-sheet--narrow`）、无顶栏独立认证壳（`.login-shell`）。
 - **Z-index 阶梯契约**（禁止随意书写 `999+`）：
   - `1–2`：局部组件内叠层（聚焦控件、Lightbox 翻页箭）。
   - `20`：粘性二级工具条（`.doc-topbar`、窄屏 `.detail-strip`）。
@@ -62,19 +62,27 @@
 
 除语义信号色外，系统内的激活、选中与主操作严格分级，避免视觉权重撞车：
 
-1. **最高权重 · 实心反色（`background: var(--ink); color: var(--surface-0)`）**：仅留给**核心主操作按钮**（`data-variant="solid"`，同区块最多 1 个）、**瞬时强悬停反馈**（`a.ref` / `a.tag--id` Hover）与**极小微徽标**（澄清事件标、行内评论计数胶囊、当前页码）。
-2. **次级常驻选中 · 框线反衬（退让半格）**：分组条选中项、已激活筛选/排序按钮、顶栏账号激活态统一采用 `background: var(--surface-2); border-color: var(--ink); color: var(--ink); font-weight: 600`（不再与主提交按钮共用实心大黑块）。
+1. **最高权重 · 实心反色（`background: var(--ink); border-color: var(--ink); color: var(--surface-0)`）**：用于**核心主操作按钮**（`data-variant="solid"`，同区块最多 1 个）、**紧凑激活控件与单选芯片**（分组条选中项、已激活筛选/排序图标按钮、当前页码）、**瞬时强悬停反馈**（`a.ref` / `a.tag--id` Hover）与**微徽标**（澄清事件标、行内评论计数胶囊）。
+2. **次级激活 · 轻底色或表单框线**：顶栏工具入口激活态（`.rail-account[aria-current="page"]`）采用 `background: var(--surface-2); border-color: transparent; color: var(--ink); font-weight: 600`（不加硬黑框）；筛选弹层内的已激活下拉选择框保留 `border-color: var(--ink)` 配 `--surface-0` 底色。
 3. **顶部/页面级页签**：底部 `2px solid var(--ink)`（顶栏导航、状态页签、`.page-tab`）。
 4. **列表/侧栏/代码行**：左侧无位移内阴影 `box-shadow: inset 2px 0 0 var(--ink)`（文档侧栏）或 `inset 3px 0 0`（选中队列项、原文高亮行）。左侧 `border-left: 3px` 仅用于独立块 `.decision-card` 与 `.alert`（左圆角置 `0`）。
 
-### 3.4 排版、字重与字距律
+### 3.4 排版、字体、字重与字距律
 
-- **字体栈**：正文用中英系统无衬线 `--ui-font-sans`；编号、行号、引用、路径、计数、快捷键与代码用 `--ui-font-mono`。
-- **整数像素字阶（消除亚像素抖动）**：正文阶 `--text-2xs`（11px）→ `--text-xs`（12px）→ `--text-sm`（13px）→ `--text-base`（14px）→ `--text-reading`（15px）；标题阶 `--text-h4` 至 `--text-h2` 及 `--text-h1-{login,doc,item}`。
-- **字重与字距律**：
-  - 全站主体严格使用 `400 / 500 / 600`（`600` 用于标题、编号、加粗与激活态），常规文本禁止 `700+`。
-  - 主标题微紧字距（`-0.015em`）配 `text-wrap: balance`；等宽编号 `-0.01em`；章节小标题微松字距（`0.02em`）；正文段落 `text-wrap: pretty`。
-- **对齐与行宽**：全局 `text-autospace: normal`；全部计数、行号、页码、进度与时间戳**必须** `font-variant-numeric: tabular-nums`。阅读行高 `1.55`（基础）/`1.68`（评论）/`1.72`（审核正文与结论）/`1.8`（源文档）；长文行宽受控（正文 `≤ 780px`，源文档 `≤ 76ch`）。
+- **自托管可变字体体系（零外部 CDN）**：由服务端从 `/assets/fonts/*.woff2` 强缓存（`immutable`）按需提供三套 SIL OFL 1.1 可变字体，确保 Windows / macOS / Linux 三端一致的 `400 / 500 / 600` 字重与清晰混排：
+  - **西文与数字**：`Inter Variable`（含 `wght` + `opsz` 光学尺寸，`font-optical-sizing: auto`，`size-adjust: 96.5%` 对齐中英混排视觉高度；其 `unicode-range` 剔除中文全角引号与破折号/省略号 `“”‘’—…`，让中文标点交由中文字体排版）。核心拉丁与等宽 WOFF2 在 `<head>` 以 `rel="preload" as="font" crossorigin` 预加载，减少首屏跳变。
+  - **中文无衬线**：macOS 优先命中本机 `PingFang SC`（零下载）；Windows / Linux 自动按 `unicode-range` 词频分片懒加载 `Noto Sans SC Variable`，并保留 `"Microsoft YaHei UI", "Microsoft YaHei"` 兜底。
+  - **等宽体系**：`JetBrains Mono Variable` 负责编号、行号、引用、路径、计数、快捷键、代码与 Diff，中文回退链路必须包含 `"PingFang SC", "Noto Sans SC Variable", "Microsoft YaHei UI", "Microsoft YaHei"`，**禁止跌落到点阵宋体**；含中文文档名的元信息（如 `.item-head__source`）使用无衬线 + `tabular-nums`，不整行强套等宽。
+- **严格单调的整数像素字阶（消除亚像素抖动）**：
+  - 正文与控件阶：`--text-2xs`（11px，仅限 2 字最高严重度微徽标、`<kbd>` 与极小计数，**禁用于常规中文短语**）→ `--text-xs`（12px，辅助元信息/时间戳/紧凑工具条/分组条/常规标签）→ `--text-sm`（13px，主导航/按钮/表格/代码块/原文对照与 Diff）→ `--text-base`（14px，队列标题/定义表/编辑器/预览/评论统一基准）→ `--text-reading`（15px，审核正文/权威结论/源文档）。
+  - 标题阶：`--text-h4`（16px）→ `--text-h3`（18px）→ `--text-h2`（20px）→ `--text-h1-login`（21px）→ `--text-h1-item`（22px）→ `--text-h1-doc`（24px）。收敛主标题与正文的倍率至 `1.47×`–`1.6×`，避免长中文标题形成重黑块压迫。
+- **字重阶梯、1x 低分屏与深色光学补偿**：
+  - 全站主体统一引用 `--font-weight-regular`（400）、`--font-weight-medium`（500）、`--font-weight-semibold`（600），常规文本禁止 `700+`（`700` 仅限 `.brand__mark`）。
+  - 针对 100%–125% 缩放的普通 Windows 屏（`@media (max-resolution: 1.25dppx)`），利用可变字体连续字重轴将常规/中等字重微提至 `415 / 510`（保持半粗 `600`），补偿 1x 屏 ClearType 笔画偏虚的问题，同时维持三阶层次清晰。
+  - 针对深色模式下的光学膨胀（Halation），在显式暗色与系统暗色下将高分屏字重微降为 `385 / 485 / 585`（1x 屏收敛回 `400 / 500 / 585`），并把正文 `--prose-letter-spacing` 微扩至 `0.005em`。
+- **字距、标点挤压、对齐与行宽**：
+  - 中文主标题采用克制微紧字距（`-0.005em`）配 `text-wrap: balance`（避免 `-0.015em` 挤压方块汉字）；H2–H4 `0`；正文引用 `--prose-letter-spacing`；等宽编号 `-0.01em`；章节小标题 `0.02em`；正文段落 `text-wrap: pretty`。
+  - 全局启用 `text-autospace: normal`、`text-spacing-trim: trim-start`（收紧相邻全角标点与行首引号留白）、`line-break: strict` 与 `hanging-punctuation: allow-end`；全部计数、行号、页码、进度与时间戳**必须** `font-variant-numeric: tabular-nums`。队列标题使用整数像素行高（`20px`）；阅读行高 `1.55`（基础）/`1.65`（定义表/编辑/预览/评论）/`1.75`（审核正文与结论）/`1.8`（源文档）；长文行宽受控（正文 `≤ 780px`，源文档 `≤ 76ch`）。
 
 ### 3.5 控件、状态矩阵与三类标签
 
@@ -90,21 +98,22 @@
 - **三类分层标签**：
   1. **高频核心状态（无框 + 6px `.tag__dot`）**：`未澄清`（琥珀点）、`已澄清`（绿点）、`需复核`（红点 + 红字，最高警示）、`待回复`（`--ink` 点 + 主色字）、`已落地`（绿点 + `--ink-3` 弱化字）。
   2. **严重度分级**：第 0 级（`.tag--sev-0`）唯一实心红底反白；第 1 级红字无底；第 2/3 级中性灰字。
-  3. **元信息与动态徽标（1px 细框 `3px` 圆角）**：角色（`.tag--role`）、负责人（`.tag--assignee`）、草稿与撤回（虚线框）、修订芯片（`.rev-chip`，漂移/删除用红框）、动态事件（`.tag--activity*`，澄清事件反色实心）。
+  3. **元信息与动态徽标（1px 细框 `2px` 圆角）**：角色（`.tag--role`）、负责人（`.tag--assignee`）、草稿与撤回（虚线框）、修订芯片（`.rev-chip`，漂移/删除用红框）、动态事件（`.tag--activity*`，澄清事件反色实心）。
 - **领域组件契约**：`a.ref` 引用芯片用等宽 + `--rule-strong` 描边 + 底部 1px 实线阴影；`.decision-card.is-stale` 用红左条 + 淡红底 + 可折叠快照 Diff；`.excerpt` 与挂载式 `.inline-thread` 通过行号槽、暖黄高亮与左侧 2px 连接线绑定；`.rail-progress` 以 `--ink` / `--progress-awaiting` / `--rule` 三层区分进度。
 
 ---
 
 ## 4. Token 边界与合法例外
 
-| 维度           | 硬约束                                                                                                                    | 合法例外                                                                                |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| **颜色**       | **严禁**在 `base.css` / `print.css` 之外写裸色值（`#hex`、`rgb()`、`hsl()`、`oklch()`），一律引用语义 Token               | `transparent`、`currentColor`、`inherit`；Markdown 白名单内容色 `.md-fmt`               |
-| **字号**       | UI 与正文文本必须使用 `--text-*` 字阶                                                                                     | 随父字号缩放的内嵌芯片（`0.84em`–`0.92em`）；纯符号图标字号（`×`、`‹›` 等）             |
-| **动效**       | 交互过渡必须使用 `--motion-fast`（110ms）/ `--motion-normal`（170ms）与 `--ease-out`（按钮微按压 `scale: 0.985`）         | `transition: none`、`prefers-reduced-motion` 归零、Drawer 物理手势由 `@ui-sdk/web` 托管 |
-| **阴影**       | 浮层、卡片与芯片投影必须使用 `--ui-shadow` / `--shadow-card` / `--shadow-card-hover` / `--shadow-chip`                    | 1–3px 实色边线模拟（`inset 2px/3px 0 0`、`0 1px 0 var(--rule)`）                        |
-| **圆角**       | 严格使用离散白名单：`var(--ui-radius)`（`5px`）、`4px`（紧凑芯片）、`3px`（微徽标/按键）、`999px`/`50%`（胶囊/圆点）、`0` | 贴合父容器内框的 `calc(var(--ui-radius) - 1px)` / `calc(var(--ui-radius) - 2px)`        |
-| **间距与尺寸** | 遵循 2px / 4px 节奏；顶栏/侧栏骨架引用 `--rail-height`、`--strip-height`、`--master-width`、`--doc-sidebar-width`         | 局部布局宽、高、内边距可直接写像素或 `ch`/`rem`，无需为一次性尺寸造假 Token             |
+| 维度           | 硬约束                                                                                                                                     | 合法例外                                                                                |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| **颜色**       | **严禁**在 `base.css` / `print.css` 之外写裸色值（`#hex`、`rgb()`、`hsl()`、`oklch()`），一律引用语义 Token                                | `transparent`、`currentColor`、`inherit`；Markdown 白名单内容色 `.md-fmt`               |
+| **字号**       | UI 与正文文本必须使用 `--text-*` 字阶                                                                                                      | 随父字号缩放的内嵌芯片（`0.84em`–`0.92em`）；纯符号图标字号（`×`、`‹›` 等）             |
+| **字重**       | 主体字重使用 `--font-weight-{regular,medium,semibold}`（400/500/600，1x 屏由系统级 Token 补偿至 415/510/600）                              | `.brand__mark` 独占 `700`                                                               |
+| **动效**       | 交互过渡必须使用 `--motion-fast`（110ms）/ `--motion-normal`（170ms）与 `--ease-out`（按钮微按压 `scale: 0.985`）                          | `transition: none`、`prefers-reduced-motion` 归零、Drawer 物理手势由 `@ui-sdk/web` 托管 |
+| **阴影**       | 浮层、卡片与芯片投影必须使用 `--ui-shadow` / `--shadow-card` / `--shadow-card-hover` / `--shadow-chip`                                     | 1–3px 实色边线模拟（`inset 2px/3px 0 0`、`0 1px 0 var(--rule)`）                        |
+| **圆角**       | 严格使用离散白名单：`var(--ui-radius)`（`3px`，常规容器/按钮/输入框/弹层）、`2px`（紧凑芯片/微徽标/按键）、`999px`/`50%`（胶囊/圆点）、`0` | 贴合父容器内框的 `calc(var(--ui-radius) - 1px)` / `calc(var(--ui-radius) - 2px)`        |
+| **间距与尺寸** | 遵循 2px / 4px 节奏；顶栏/侧栏骨架引用 `--rail-height`、`--strip-height`、`--master-width`、`--doc-sidebar-width`                          | 局部布局宽、高、内边距可直接写像素或 `ch`/`rem`，无需为一次性尺寸造假 Token             |
 
 ---
 
@@ -122,8 +131,8 @@
 
 每次修改或新增 Web 界面后，按以下 6 项逐条核对：
 
-1. **红线零违背**：无品牌彩色按钮、无 `C > 0` 灰阶、无套娃圆角卡片、无 `> 5px` 常规圆角、无彩色状态药丸泛滥、无装饰元素、同区块最多 1 个 `solid` 主按钮。
-2. **语法与层级一致**：列表/设置默认通栏 `1px` 细线平铺；常驻次级选中态退让为框线反衬而非大黑块；左侧强调条用 `inset` 防抖动；同栏控件等高对齐；Z-index 遵循阶梯契约。
+1. **红线零违背**：无品牌彩色按钮、无 `C > 0` 灰阶、无套娃圆角卡片、无 `> 3px` 常规圆角、无彩色状态药丸泛滥、无装饰元素、同区块最多 1 个 `solid` 主按钮。
+2. **语法与层级一致**：列表/设置默认通栏 `1px` 细线平铺；实心反色仅用于主操作按钮、紧凑单选/筛选激活控件与微徽标，同区块主按钮不超过 1 个；左侧强调条用 `inset` 防抖动；同栏控件等高对齐；Z-index 遵循阶梯契约。
 3. **零违规裸值**：业务 CSS 中无新增裸色、裸文本字号、裸阴影或裸过渡时长。
 4. **双主题与对比度**：浅色与深色下文字 `≥ 4.5:1`、深色浮层边框清晰不粘连、`--dot-open` 未作浅色底正文色。
 5. **统一焦点与状态完整**：Tab 导航全站焦点环风格一致；`loading`/`disabled`/`invalid`/`read-only` 符合状态矩阵；支持 `prefers-reduced-motion` 与无脚本降级。

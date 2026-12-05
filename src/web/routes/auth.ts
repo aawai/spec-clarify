@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import type { Context, Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { html } from "hono/html";
@@ -29,7 +30,7 @@ import {
   type Env,
 } from "../context.js";
 import { formatRetryMinutes, resolveClientIp, resolvePublicOrigin } from "../security.js";
-import { CLIENT_SCRIPT, STYLESHEETS } from "../style.js";
+import { CLIENT_SCRIPT, FONT_FILES, STYLESHEETS } from "../style.js";
 import { alert, parseColorScheme, THEME_COOKIE, type Html } from "../view.js";
 
 /** Registers public endpoints (MCP, healthz, assets, login) and the session guard + account routes. */
@@ -158,6 +159,15 @@ export function registerAuthAndAccountRoutes(app: Hono<Env>, services: AppServic
       }),
     );
   }
+  app.get("/assets/fonts/:file", async (c) => {
+    const filePath = FONT_FILES.get(c.req.param("file"));
+    if (!filePath) return c.notFound();
+    const bytes = await readFile(filePath);
+    return c.body(new Uint8Array(bytes), 200, {
+      "Content-Type": "font/woff2",
+      "Cache-Control": "public, max-age=31536000, immutable",
+    });
+  });
   app.get(CLIENT_SCRIPT.href, (c) =>
     c.body(CLIENT_SCRIPT.js, 200, {
       "Content-Type": "text/javascript; charset=utf-8",

@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadFontBundle } from "./fonts.js";
 
 export const SITE_STYLE_FILES = [
   "base.css",
@@ -66,7 +67,13 @@ function resolveSiteCss(): string {
   throw new Error("Unable to locate site stylesheet bundle (site.css)");
 }
 
+const FONT_BUNDLE = loadFontBundle();
+
+export const FONT_FILES: ReadonlyMap<string, string> = FONT_BUNDLE.files;
+export const PRELOAD_FONT_HREFS: readonly string[] = FONT_BUNDLE.preloadHrefs;
+
 export const STYLESHEETS: readonly Stylesheet[] = [
+  stylesheet("fonts", FONT_BUNDLE.css),
   stylesheet("ui-sdk", resolveUiSdkCss()),
   stylesheet("site", resolveSiteCss()),
 ];

@@ -89,14 +89,6 @@ export function initPage(
   const { signal } = events;
   const unregisters: Array<() => void> = [];
   const win = doc.defaultView;
-  const stopTheme = initColorScheme(doc, win, signal);
-  const imageViewer = initImageViewer(doc, win, signal);
-  unregisters.push(() => imageViewer.dispose());
-
-  let detailEvents: AbortController | null = null;
-  let swapAbort: AbortController | null = null;
-  let livePoller: { resetBaseline: () => void } | null = null;
-
   const announce = (msg: string) => {
     const el = doc.getElementById("sr-announcer");
     if (!el || !msg) return;
@@ -105,6 +97,14 @@ export function initPage(
       if (!signal.aborted) el.textContent = msg;
     });
   };
+
+  const stopTheme = initColorScheme(doc, win, signal, announce);
+  const imageViewer = initImageViewer(doc, win, signal);
+  unregisters.push(() => imageViewer.dispose());
+
+  let detailEvents: AbortController | null = null;
+  let swapAbort: AbortController | null = null;
+  let livePoller: { resetBaseline: () => void } | null = null;
 
   const stripReceiptParams = () => {
     if (!win?.history?.replaceState) return;
@@ -207,7 +207,10 @@ export function initPage(
     const updateCount = () => {
       const checked = checkboxes.filter((cb) => cb.checked).length;
       if (batchCountEl) batchCountEl.textContent = `已选 ${checked} 项`;
-      if (batchSubmitBtn) batchSubmitBtn.disabled = checked === 0;
+      if (batchSubmitBtn) {
+        batchSubmitBtn.disabled = checked === 0;
+        batchSubmitBtn.closest("ui-button")?.toggleAttribute("disabled", checked === 0);
+      }
     };
     for (const cb of checkboxes) {
       cb.hidden = !isBatchOpen;
@@ -342,7 +345,10 @@ export function initPage(
     const updateBatchCount = () => {
       const checked = checkboxes().filter((cb) => cb.checked).length;
       if (batchCountEl) batchCountEl.textContent = `已选 ${checked} 项`;
-      if (batchSubmitBtn) batchSubmitBtn.disabled = checked === 0;
+      if (batchSubmitBtn) {
+        batchSubmitBtn.disabled = checked === 0;
+        batchSubmitBtn.closest("ui-button")?.toggleAttribute("disabled", checked === 0);
+      }
     };
     const setBatchMode = (open: boolean) => {
       if (batchBar) batchBar.hidden = !open;

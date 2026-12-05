@@ -689,7 +689,7 @@ test("default view omits filter-reset chrome, empty pending queue links to all, 
   });
 });
 
-test("shell brand mark, login heading hierarchy, and item-head title-first order render cleanly", async () => {
+test("shell brand mark, login heading hierarchy, and item-head index eyebrow order render cleanly", async () => {
   await withSite(async ({ app }) => {
     const loginHtml = await (await app.request("/login")).text();
     assert.match(loginHtml, /<span class="brand__mark"[^>]*>SC<\/span>/);
@@ -700,7 +700,7 @@ test("shell brand mark, login heading hierarchy, and item-head title-first order
     const detail = await (await app.request("/items/A1", { headers: { Cookie: pm } })).text();
     assert.match(
       detail,
-      /<header class="item-head">\s*<h1>锁定时长<\/h1>\s*<div class="item-head__meta">/,
+      /<header class="item-head">\s*<div class="item-head__meta">[\s\S]*?<span class="tag tag--id">A1<\/span>[\s\S]*?<\/div>\s*<h1>锁定时长<\/h1>/,
     );
     const headMeta = /<div class="item-head__meta">([\s\S]*?)<\/div>/.exec(detail)?.[1] ?? "";
     assert.doesNotMatch(headMeta, /审核 · 登录/);
@@ -1207,9 +1207,10 @@ test("serves hashed ui-sdk stylesheets and client bundle with immutable caching 
       (m) => m[1]!,
     );
     const jsHref = /<script type="module" src="([^"]+)"/.exec(loginHtml)?.[1];
-    assert.equal(cssHrefs.length, 2);
-    assert.match(cssHrefs[0]!, /^\/assets\/ui-sdk\.[a-f0-9]+\.css$/);
-    assert.match(cssHrefs[1]!, /^\/assets\/site\.[a-f0-9]+\.css$/);
+    assert.equal(cssHrefs.length, 3);
+    assert.match(cssHrefs[0]!, /^\/assets\/fonts\.[a-f0-9]+\.css$/);
+    assert.match(cssHrefs[1]!, /^\/assets\/ui-sdk\.[a-f0-9]+\.css$/);
+    assert.match(cssHrefs[2]!, /^\/assets\/site\.[a-f0-9]+\.css$/);
     assert.match(jsHref ?? "", /^\/assets\/ui\.[a-f0-9]+\.js$/);
 
     for (const href of cssHrefs) {
@@ -1526,12 +1527,28 @@ test("UI audit regressions: stylesheet primitives, engineer workbench comment pl
     ".panel-title",
     ".tag--activity",
     "--strip-height: 42px",
+    "--ui-radius: 3px",
+    "counter-reset: detail-section",
+    ".item-head .tag--id",
     '[hidden]:not([hidden="until-found"])',
     '[data-variant="ghost"]',
     '[data-size="sm"]',
     "--text-reading",
     "--text-base",
     "--text-sm",
+    "--text-h1-item: 22px",
+    "--text-h1-doc: 24px",
+    "--font-weight-regular: 400",
+    "--font-weight-medium: 500",
+    "--font-weight-semibold: 600",
+    "max-resolution: 1.25dppx",
+    "font-optical-sizing: auto",
+    "text-spacing-trim: trim-start",
+    "line-break: strict",
+    "--prose-letter-spacing: 0.005em",
+    '"Inter Variable"',
+    '"JetBrains Mono Variable"',
+    '"Noto Sans SC Variable"',
     "--ink-body",
     "--ink-4",
     "--motion-fast",
@@ -1628,6 +1645,38 @@ test("UI audit regressions: stylesheet primitives, engineer workbench comment pl
       staleHtml,
       /alert--danger[\s\S]*?data-prefill-trigger[\s\S]*?>\s*载入上一版正文\s*<\/a\s*>/,
     );
+
+    // Self-hosted variable font stylesheet & WOFF2 endpoint work publicly and reject traversal/unknown files.
+    const fontsSheet = STYLESHEETS.find((sheet) => sheet.href.startsWith("/assets/fonts."));
+    assert.ok(fontsSheet, "expected fonts stylesheet in STYLESHEETS");
+    assert.match(fontsSheet.css, /font-family:\s*'Inter Variable'/);
+    assert.match(fontsSheet.css, /font-family:\s*'JetBrains Mono Variable'/);
+    assert.match(fontsSheet.css, /font-family:\s*'Noto Sans SC Variable'/);
+    // Inter's Latin unicode-range leaves CJK curly quotes/em-dash/ellipsis to the CJK font and aligns optical height.
+    assert.match(fontsSheet.css, /U\+2000-2013,U\+2015-2017/);
+    assert.match(fontsSheet.css, /size-adjust:\s*96\.5%/);
+    // Core Latin & monospace WOFF2 files are preloaded with crossorigin in <head>.
+    assert.match(
+      staleHtml,
+      /<link rel="preload" href="\/assets\/fonts\/inter-latin-standard-normal\.woff2" as="font" type="font\/woff2" crossorigin \/>/,
+    );
+    assert.match(
+      staleHtml,
+      /<link rel="preload" href="\/assets\/fonts\/jetbrains-mono-latin-wght-normal\.woff2" as="font" type="font\/woff2" crossorigin \/>/,
+    );
+
+    const woff2Match = fontsSheet.css.match(/url\((\/assets\/fonts\/[a-z0-9._-]+\.woff2)\)/i);
+    assert.ok(woff2Match?.[1], "expected rewritten /assets/fonts/*.woff2 url");
+    const fontRes = await app.request(woff2Match[1]);
+    assert.equal(fontRes.status, 200);
+    assert.equal(fontRes.headers.get("Content-Type"), "font/woff2");
+    assert.match(fontRes.headers.get("Cache-Control") ?? "", /immutable/);
+    assert.ok((await fontRes.arrayBuffer()).byteLength > 1000);
+
+    const missingFont = await app.request("/assets/fonts/does-not-exist.woff2");
+    assert.equal(missingFont.status, 404);
+    const traversalFont = await app.request("/assets/fonts/..%2Fpackage.json");
+    assert.equal(traversalFont.status, 404);
   });
 });
 
@@ -1657,8 +1706,9 @@ test("color scheme cookie drives SSR attributes under strict CSP, and dark/print
     const defaultHtml = await defaultRes.text();
     assert.match(defaultHtml, /<html lang="zh-CN" data-color-scheme="system">/);
     assert.match(defaultHtml, /<meta name="color-scheme" content="light dark" \/>/);
-    assert.match(defaultHtml, /data-theme-menu/);
-    assert.match(defaultHtml, /default-value="system"[\s\S]*?data-theme-menu/);
+    assert.match(defaultHtml, /data-theme-toggle/);
+    assert.match(defaultHtml, /data-theme-current="system"/);
+    assert.doesNotMatch(defaultHtml, /data-theme-menu/);
     assert.doesNotMatch(defaultHtml, /<script(?![^>]*\bsrc=)[^>]*>/);
 
     // Explicit dark cookie propagates across login, triage, item, docs, and account pages
@@ -1673,7 +1723,10 @@ test("color scheme cookie drives SSR attributes under strict CSP, and dark/print
       const html = await (await app.request(path, { headers: { Cookie: cookie } })).text();
       assert.match(html, /<html lang="zh-CN" data-color-scheme="dark">/, `dark attr on ${path}`);
       assert.match(html, /<meta name="color-scheme" content="dark" \/>/, `dark meta on ${path}`);
-      assert.match(html, /default-value="dark"/, `dark default-value on ${path}`);
+      assert.match(html, /data-theme-current="dark"/, `dark toggle state on ${path}`);
+      if (path === "/account") {
+        assert.match(html, /default-value="dark"/, `dark default-value on ${path}`);
+      }
     }
 
     // Explicit light cookie
@@ -2655,9 +2708,44 @@ test("M4.1 & M4.3: viewer read-only, /login redirect & empty-user hint, /account
       const assignedDetailHtml = await (
         await app.request("/items/A1?status=all", { headers: { Cookie: dev2 } })
       ).text();
+      assert.match(assignedDetailHtml, /<link\s+rel="icon"\s+type="image\/svg\+xml"/);
+      assert.match(
+        assignedDetailHtml,
+        /class="top-nav__link top-nav__link--secondary"[^>]*>最近动态/,
+      );
+      assert.match(assignedDetailHtml, /class="rail-account-btn"/);
       assert.match(assignedDetailHtml, /data-assign-menu/);
+      assert.match(assignedDetailHtml, /<span>指派<\/span>/);
       assert.match(assignedDetailHtml, /data-assign-radio/);
       assert.doesNotMatch(assignedDetailHtml, /assign-bar__select/);
+
+      // Viewer on an unclarified item renders a single merged readonly-note (not two stacked boxes)
+      const viewerDetailHtml = await (
+        await app.request("/items/A2?status=all", { headers: { Cookie: viewer } })
+      ).text();
+      const readonlyNoteMatches = viewerDetailHtml.match(/class="readonly-note"/g) ?? [];
+      assert.equal(readonlyNoteMatches.length, 1);
+
+      // Admin users table wraps role select with monochrome chevron
+      assert.match(adminUsersHtml, /class="admin-select-wrap"/);
+      assert.match(adminUsersHtml, /class="admin-select__chevron"/);
+
+      // Clarify A1 so batch resolve bar renders and starts with <ui-button disabled>
+      const a1DetailForBatch = await (
+        await app.request("/items/A1?status=all", { headers: { Cookie: admin } })
+      ).text();
+      const digestMatch = /name="digest"\s+value="([^"]+)"/.exec(a1DetailForBatch);
+      assert.ok(digestMatch?.[1]);
+      const clarifyForBatch = await post(app, admin, "/items/A1/clarifications", {
+        digest: digestMatch[1],
+        base: "0",
+        body: "batch test clarification",
+      });
+      assert.equal(clarifyForBatch.status, 303);
+      const batchHomeHtml = await (
+        await app.request("/?status=all", { headers: { Cookie: admin } })
+      ).text();
+      assert.match(batchHomeHtml, /<ui-button disabled>[\s\S]*?data-batch-submit/);
 
       const v1 = (await (
         await app.request("/api/version", { headers: { Cookie: dev2 } })

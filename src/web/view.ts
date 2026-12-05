@@ -2,7 +2,7 @@ import { html } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
 import { STATUS_LABELS, type ItemStatus } from "../clarification.js";
 import { isAdmin, ROLE_LABELS, type User } from "../store/users.js";
-import { CLIENT_SCRIPT, STYLESHEETS } from "./style.js";
+import { CLIENT_SCRIPT, PRELOAD_FONT_HREFS, STYLESHEETS } from "./style.js";
 
 export type Html = HtmlEscapedString | Promise<HtmlEscapedString>;
 
@@ -125,85 +125,73 @@ export interface LayoutOptions {
   devReloadId?: string;
 }
 
-function themeMenu(colorScheme: ColorSchemePreference): Html {
-  return html`<ui-menu class="rail-theme">
-    <ui-menu-trigger>
-      <button
-        type="button"
-        class="icon-btn theme-trigger"
-        data-variant="ghost"
-        aria-label="切换主题"
-        title="切换主题"
+function themeToggleTitle(colorScheme: ColorSchemePreference): string {
+  const label = colorScheme === "dark" ? "深色" : colorScheme === "light" ? "浅色" : "跟随系统";
+  return `外观：${label}（点击切换主题）`;
+}
+
+function themeToggle(colorScheme: ColorSchemePreference): Html {
+  return html`<ui-button class="rail-theme">
+    <button
+      type="button"
+      class="icon-btn theme-trigger"
+      data-variant="ghost"
+      data-theme-toggle
+      data-theme-current="${colorScheme}"
+      aria-label="切换主题"
+      title="${themeToggleTitle(colorScheme)}"
+    >
+      <svg
+        class="theme-icon"
+        data-theme-icon="system"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
       >
-        <svg
-          class="theme-icon"
-          data-theme-icon="system"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <rect x="3" y="4" width="18" height="12" rx="2" />
-          <path d="M8 20h8" />
-          <path d="M12 16v4" />
-        </svg>
-        <svg
-          class="theme-icon"
-          data-theme-icon="light"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="12" r="4" />
-          <path d="M12 2v2" />
-          <path d="M12 20v2" />
-          <path d="m4.93 4.93 1.41 1.41" />
-          <path d="m17.66 17.66 1.41 1.41" />
-          <path d="M2 12h2" />
-          <path d="M20 12h2" />
-          <path d="m6.34 17.66-1.41 1.41" />
-          <path d="m19.07 4.93-1.41 1.41" />
-        </svg>
-        <svg
-          class="theme-icon"
-          data-theme-icon="dark"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
-        </svg>
-      </button>
-    </ui-menu-trigger>
-    <ui-menu-content side="bottom" align="end" hidden>
-      <ui-menu-radio-group name="color-scheme" default-value="${colorScheme}" data-theme-menu>
-        <ui-menu-group-label>外观主题</ui-menu-group-label>
-        <ui-menu-radio-item value="system" close-on-select>
-          <ui-menu-item-indicator></ui-menu-item-indicator>
-          跟随系统
-        </ui-menu-radio-item>
-        <ui-menu-radio-item value="light" close-on-select>
-          <ui-menu-item-indicator></ui-menu-item-indicator>
-          浅色
-        </ui-menu-radio-item>
-        <ui-menu-radio-item value="dark" close-on-select>
-          <ui-menu-item-indicator></ui-menu-item-indicator>
-          深色
-        </ui-menu-radio-item>
-      </ui-menu-radio-group>
-    </ui-menu-content>
-  </ui-menu>`;
+        <rect x="3" y="4" width="18" height="12" rx="2" />
+        <path d="M8 20h8" />
+        <path d="M12 16v4" />
+      </svg>
+      <svg
+        class="theme-icon"
+        data-theme-icon="light"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <circle cx="12" cy="12" r="4" />
+        <path d="M12 2v2" />
+        <path d="M12 20v2" />
+        <path d="m4.93 4.93 1.41 1.41" />
+        <path d="m17.66 17.66 1.41 1.41" />
+        <path d="M2 12h2" />
+        <path d="M20 12h2" />
+        <path d="m6.34 17.66-1.41 1.41" />
+        <path d="m19.07 4.93-1.41 1.41" />
+      </svg>
+      <svg
+        class="theme-icon"
+        data-theme-icon="dark"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+      </svg>
+    </button>
+  </ui-button>`;
 }
 
 function imageViewerDialog(): Html {
@@ -389,9 +377,9 @@ export function layout(options: LayoutOptions, body: Html): Html {
     devReloadId,
   } = options;
   const colorSchemeMeta = colorScheme === "system" ? "light dark" : colorScheme;
-  const navLink = (section: NavSection, href: string, label: string) =>
+  const navLink = (section: NavSection, href: string, label: string, secondary = false) =>
     html`<a
-      class="top-nav__link"
+      class="${secondary ? "top-nav__link top-nav__link--secondary" : "top-nav__link"}"
       href="${href}"
       ${active === section ? html`aria-current="page"` : ""}
       >${label}</a
@@ -405,6 +393,15 @@ export function layout(options: LayoutOptions, body: Html): Html {
         <meta name="referrer" content="same-origin" />
         <meta name="color-scheme" content="${colorSchemeMeta}" />
         <title>${pageTitle} · ${siteTitle}</title>
+        <link
+          rel="icon"
+          type="image/svg+xml"
+          href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23111111'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' fill='%23ffffff' font-family='ui-monospace,monospace' font-size='14' font-weight='700'%3ESC%3C/text%3E%3C/svg%3E"
+        />
+        ${PRELOAD_FONT_HREFS.map(
+          (href) =>
+            html`<link rel="preload" href="${href}" as="font" type="font/woff2" crossorigin />`,
+        )}
         ${STYLESHEETS.map((sheet) => html`<link rel="stylesheet" href="${sheet.href}" />`)}
         <script type="module" src="${CLIENT_SCRIPT.href}" data-spec-clarify-client></script>
       </head>
@@ -417,7 +414,7 @@ export function layout(options: LayoutOptions, body: Html): Html {
           ${
             hideHeader
               ? html`<main class="app-main app-main--bare">
-                  <div class="bare-theme">${themeMenu(colorScheme)}</div>
+                  <div class="bare-theme">${themeToggle(colorScheme)}</div>
                   ${body}
                 </main>`
               : html`<header class="top-rail">
@@ -432,8 +429,8 @@ export function layout(options: LayoutOptions, body: Html): Html {
                               <nav class="top-nav" aria-label="主导航">
                                 ${navLink("items", "/", "待澄清项")}
                                 ${navLink("docs", "/docs", "项目文档")}
-                                ${navLink("activity", "/activity", "最近动态")}
-                                ${isAdmin(user.role) ? navLink("admin", "/admin/users", "管理后台") : ""}
+                                ${navLink("activity", "/activity", "最近动态", true)}
+                                ${isAdmin(user.role) ? navLink("admin", "/admin/users", "管理后台", true) : ""}
                               </nav>`
                           : ""
                       }
@@ -542,7 +539,7 @@ export function layout(options: LayoutOptions, body: Html): Html {
                                   </ui-dialog>`
                                 : ""
                             }
-                            ${themeMenu(colorScheme)}
+                            ${themeToggle(colorScheme)}
                             <ui-menu class="rail-mobile-menu">
                               <ui-menu-trigger>
                                 <button
@@ -569,7 +566,7 @@ export function layout(options: LayoutOptions, body: Html): Html {
                               </ui-menu-content>
                             </ui-menu>
                             <span class="top-rail__sep" aria-hidden="true"></span>
-                            <ui-button>
+                            <ui-button class="rail-account-btn">
                               <a
                                 class="rail-account user-menu__account"
                                 data-variant="ghost"
@@ -594,7 +591,7 @@ export function layout(options: LayoutOptions, body: Html): Html {
                               </ui-button>
                             </form>
                           </div>`
-                        : html`<div class="top-rail__right">${themeMenu(colorScheme)}</div>`
+                        : html`<div class="top-rail__right">${themeToggle(colorScheme)}</div>`
                     }
                   </header>
                   <main class="app-stage">${body}</main>

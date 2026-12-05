@@ -127,6 +127,7 @@ popoverStyle.textContent = "[popover] { display: block !important }";
 win.document.head.append(popoverStyle);
 
 const { initPage } = await import("./client.js");
+const { nextColorScheme } = await import("./client/theme.js");
 const { createAgent } = await import("@ui-sdk/web/agent");
 const agent = createAgent();
 
@@ -872,7 +873,15 @@ test("dev reload falls back to visibility-scoped SSE when Web Locks are unavaila
 });
 
 test("theme menu and account segmented control stay agent-ready, persist cookie, and synchronize state", async () => {
-  // 1. Account page: both top-rail theme menu and appearance segmented control stay in sync
+  // 0. Smart cycling order adapts to current OS color scheme so click 1 always flips visually
+  assert.equal(nextColorScheme("system", false), "dark");
+  assert.equal(nextColorScheme("dark", false), "light");
+  assert.equal(nextColorScheme("light", false), "system");
+  assert.equal(nextColorScheme("system", true), "light");
+  assert.equal(nextColorScheme("light", true), "dark");
+  assert.equal(nextColorScheme("dark", true), "system");
+
+  // 1. Account page: both top-rail click toggle and appearance segmented control stay in sync
   const unmountAccount = await mountRoute("/account");
   try {
     const components = assertAllLabeled();
@@ -886,18 +895,16 @@ test("theme menu and account segmented control stay agent-ready, persist cookie,
       "light dark",
     );
 
-    const menuGroup = win.document.querySelector<HTMLElement & { value?: string | null }>(
-      "[data-theme-menu]",
-    );
+    const toggleBtn = win.document.querySelector<HTMLButtonElement>("button[data-theme-toggle]");
     const segmented = win.document.querySelector<HTMLElement & { value?: string | null }>(
       "[data-theme-control]",
     );
-    assert.ok(menuGroup && segmented);
+    assert.ok(toggleBtn && segmented);
+    assert.equal(toggleBtn.dataset.themeCurrent, "system");
+    assert.equal(toggleBtn.title, "外观：跟随系统（点击切换深色）");
 
-    // Switch to dark via top-rail menu
-    menuGroup.dispatchEvent(
-      new win.CustomEvent("valuechange", { detail: { value: "dark", reason: "item-press" } }),
-    );
+    // Click 1: system -> dark
+    toggleBtn.click();
     await tick();
     assert.equal(win.document.documentElement.getAttribute("data-color-scheme"), "dark");
     assert.equal(
@@ -905,7 +912,34 @@ test("theme menu and account segmented control stay agent-ready, persist cookie,
       "dark",
     );
     assert.match(win.document.cookie, /spec_clarify_theme=dark/);
+    assert.equal(toggleBtn.dataset.themeCurrent, "dark");
+    assert.equal(toggleBtn.title, "外观：深色（点击切换浅色）");
     assert.equal(segmented.value, "dark");
+
+    // Click 2: dark -> light
+    toggleBtn.click();
+    await tick();
+    assert.equal(win.document.documentElement.getAttribute("data-color-scheme"), "light");
+    assert.equal(
+      win.document.head.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')?.content,
+      "light",
+    );
+    assert.match(win.document.cookie, /spec_clarify_theme=light/);
+    assert.equal(toggleBtn.dataset.themeCurrent, "light");
+    assert.equal(toggleBtn.title, "外观：浅色（点击切换跟随系统）");
+    assert.equal(segmented.value, "light");
+
+    // Click 3: light -> system
+    toggleBtn.click();
+    await tick();
+    assert.equal(win.document.documentElement.getAttribute("data-color-scheme"), "system");
+    assert.equal(
+      win.document.head.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')?.content,
+      "light dark",
+    );
+    assert.match(win.document.cookie, /spec_clarify_theme=system/);
+    assert.equal(toggleBtn.dataset.themeCurrent, "system");
+    assert.equal(segmented.value, "system");
 
     // Switch to light via agent acting on account segmented control
     const result = await agent.act({
@@ -919,7 +953,8 @@ test("theme menu and account segmented control stay agent-ready, persist cookie,
       "light",
     );
     assert.match(win.document.cookie, /spec_clarify_theme=light/);
-    assert.equal(menuGroup.value, "light");
+    assert.equal(toggleBtn.dataset.themeCurrent, "light");
+    assert.equal(toggleBtn.title, "外观：浅色（点击切换跟随系统）");
   } finally {
     unmountAccount();
   }
@@ -1588,6 +1623,36 @@ test("triage filters swap via Ajax without remounting controls and debounce live
     assert.doesNotMatch(fetchedUrls[3] ?? "", /applied=/);
   } finally {
     win.fetch = originalFetch;
+    unmount();
+  }
+});
+
+test("batch resolve toggles disabled attribute on both submit button and parent ui-button host", async () => {
+  const unmount = await mountRoute("/?status=all");
+  try {
+    const toggleBtn = win.document.querySelector<HTMLButtonElement>("[data-batch-toggle]");
+    assert.ok(toggleBtn, "expected batch toggle button");
+    toggleBtn.click();
+
+    const submitBtn = win.document.querySelector<HTMLButtonElement>("[data-batch-submit]");
+    assert.ok(submitBtn, "expected batch submit button");
+    const uiButtonHost = submitBtn.closest("ui-button");
+    assert.ok(uiButtonHost, "expected parent ui-button host");
+    assert.equal(submitBtn.disabled, true);
+    assert.equal(uiButtonHost.hasAttribute("disabled"), true);
+
+    const checkbox = win.document.querySelector<HTMLInputElement>("[data-batch-checkbox]");
+    assert.ok(checkbox, "expected at least one batch checkbox");
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new win.Event("change", { bubbles: true }));
+    assert.equal(submitBtn.disabled, false);
+    assert.equal(uiButtonHost.hasAttribute("disabled"), false);
+
+    checkbox.checked = false;
+    checkbox.dispatchEvent(new win.Event("change", { bubbles: true }));
+    assert.equal(submitBtn.disabled, true);
+    assert.equal(uiButtonHost.hasAttribute("disabled"), true);
+  } finally {
     unmount();
   }
 });

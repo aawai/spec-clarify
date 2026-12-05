@@ -27,7 +27,7 @@ npm install --save-dev github:aawai/spec-clarify
 
 > **安装说明**：
 >
-> - 建议在 `package.json` 中固定发布 tag 或具体提交，例如 `github:aawai/spec-clarify#v0.7.4`。
+> - 建议在 `package.json` 中固定发布 tag 或具体提交，例如 `github:aawai/spec-clarify#v0.7.5`。
 > - npm 12 默认禁止 git 依赖，需先在项目 `.npmrc` 中添加 `allow-git=root`。
 > - pnpm v10+ 需在 `package.json` 的 `pnpm.onlyBuiltDependencies` 中放行 `spec-clarify`，以确保安装时通过 `prepare` 自动构建 `dist/`。
 
