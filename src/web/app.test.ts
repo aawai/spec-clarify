@@ -2770,3 +2770,177 @@ test("M4.1 & M4.3: viewer read-only, /login redirect & empty-user hint, /account
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("multi-suggestion fields render as ordered hanging-indent lists and /docs/excerpt serves bounded line previews", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-ref-preview-"));
+  try {
+    await mkdir(join(dir, "specs/v1"), { recursive: true });
+    const longDoc = [
+      "# 岗位管理",
+      "",
+      "第 3 行说明",
+      '第 4 行含 <font color="red">高亮</font> 与 <script>alert(1)</script>',
+      ...Array.from({ length: 24 }, (_, idx) => `第 ${idx + 5} 行规则内容`),
+    ].join("\n");
+    await writeFile(join(dir, "specs/jobs.md"), `${longDoc}\n`);
+    await writeFile(join(dir, "specs/v1/jobs.md"), "# 岗位管理 V1\n\n修订后第 3 行。\n");
+    await writeFile(join(dir, "specs/legacy.md"), "# 旧文档\n\n旧内容。\n");
+    await writeFile(
+      join(dir, "review.md"),
+      `# 审核
+
+## 岗位
+
+### J1 多条建议与行号引用
+- 严重度：高
+- 文档：specs/jobs.md
+- 建议：1）明确岗位名称来源；导入统一要求必填（推荐）；2）允许一级部门绑定岗位（见 :4）
+
+:4 与 :5-26 需要确认。
+
+### J2 单条建议保持内联
+- 严重度：低
+- 文档：specs/jobs.md
+- 建议：明确单条建议无需拆分为列表
+
+:3 说明。
+`,
+    );
+    await writeFile(
+      join(dir, "spec-clarify.config.json"),
+      JSON.stringify({
+        documents: ["specs/jobs.md", "specs/legacy.md"],
+        revisions: [{ id: "v1", label: "V1", dir: "specs/v1", removed: ["specs/legacy.md"] }],
+        reviews: [{ path: "review.md" }],
+        database: "db.sqlite",
+        severities: ["高", "低"],
+      }),
+    );
+    const config = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
+    const client = await openDatabase(config.databasePath);
+    try {
+      const users = new UserStore(client);
+      const entries = new EntryStore(client);
+      const app = createApp({ config, entries, users });
+      const passwordHash = await hashPassword("password-1");
+      await users.create({ username: "pm", displayName: "产品", role: "product", passwordHash });
+      const pm = await signIn(app, "pm");
+
+      // 1. Multi-suggestion field renders as <ol class="field-list"> with ref links intact.
+      const j1Html = await (await app.request("/items/J1", { headers: { Cookie: pm } })).text();
+      assert.match(j1Html, /<ol class="field-list">/);
+      assert.match(j1Html, /<span class="field-list__index mono">1）<\/span>/);
+      assert.match(j1Html, /明确岗位名称来源；导入统一要求必填（推荐）/);
+      assert.match(j1Html, /<span class="field-list__index mono">2）<\/span>/);
+      assert.match(
+        j1Html,
+        /允许一级部门绑定岗位（见 <a href="\/docs\/view\?path=specs%2Fjobs\.md&amp;line=4&amp;end=4#hl" class="ref"/,
+      );
+      assert.match(j1Html, /id="ref-preview-card"/);
+
+      // 2. Single-suggestion field remains inline without <ol class="field-list">.
+      const j2Html = await (await app.request("/items/J2", { headers: { Cookie: pm } })).text();
+      assert.doesNotMatch(j2Html, /<ol class="field-list">/);
+      assert.match(j2Html, /明确单条建议无需拆分为列表/);
+
+      // 3. Unauthenticated /docs/excerpt is rejected.
+      const unauth = await app.request("/docs/excerpt?path=specs/jobs.md&line=4");
+      assert.notEqual(unauth.status, 200);
+
+      // 4. Valid single-line /docs/excerpt returns context + safe inline HTML + Cache-Control.
+      const singleRes = await app.request("/docs/excerpt?path=specs/jobs.md&line=4&end=4", {
+        headers: { Cookie: pm },
+      });
+      assert.equal(singleRes.status, 200);
+      assert.equal(singleRes.headers.get("Cache-Control"), "private, no-cache");
+      const single = (await singleRes.json()) as {
+        path: string;
+        title: string;
+        start: number;
+        end: number;
+        removed: boolean;
+        lines: Array<{ number: number; hit: boolean; html: string }>;
+      };
+      assert.equal(single.path, "specs/jobs.md");
+      assert.equal(single.start, 4);
+      assert.equal(single.end, 4);
+      assert.equal(single.removed, false);
+      const hitLine = single.lines.find((l) => l.number === 4);
+      assert.ok(hitLine?.hit);
+      assert.match(hitLine.html, /<span class="md-fmt"/);
+      assert.doesNotMatch(hitLine.html, /<script>/);
+      assert.match(hitLine.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+      assert.ok(single.lines.some((l) => l.number === 3 && !l.hit));
+      assert.ok(single.lines.some((l) => l.number === 5 && !l.hit));
+
+      // 5. Long range truncates middle lines with omitted metadata.
+      const longRes = await app.request("/docs/excerpt?path=specs/jobs.md&line=5&end=26", {
+        headers: { Cookie: pm },
+      });
+      assert.equal(longRes.status, 200);
+      const longJson = (await longRes.json()) as {
+        omitted?: { from: number; to: number; count: number };
+        lines: Array<{ number: number }>;
+      };
+      assert.equal(longJson.lines.length, 16);
+      assert.ok(longJson.omitted && longJson.omitted.count > 0);
+
+      // 6. Revision resolution and removed document handling.
+      const revRes = await app.request("/docs/excerpt?path=specs/jobs.md&rev=v1&line=3", {
+        headers: { Cookie: pm },
+      });
+      assert.equal(revRes.status, 200);
+      const revJson = (await revRes.json()) as {
+        rev?: string;
+        revLabel?: string;
+        lines: Array<{ number: number; html: string; hit: boolean }>;
+      };
+      assert.equal(revJson.rev, "v1");
+      assert.equal(revJson.revLabel, "V1");
+      assert.match(revJson.lines.find((l) => l.number === 3)?.html ?? "", /修订后第 3 行/);
+
+      const removedRes = await app.request("/docs/excerpt?path=specs/legacy.md&rev=v1&line=1", {
+        headers: { Cookie: pm },
+      });
+      assert.equal(removedRes.status, 200);
+      const removedJson = (await removedRes.json()) as { removed: boolean; lines: unknown[] };
+      assert.equal(removedJson.removed, true);
+      assert.equal(removedJson.lines.length, 0);
+
+      // 7. Validation & error responses.
+      assert.equal(
+        (
+          await app.request("/docs/excerpt?path=specs/jobs.md&line=999", {
+            headers: { Cookie: pm },
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await app.request("/docs/excerpt?path=specs/missing.md&line=1", {
+            headers: { Cookie: pm },
+          })
+        ).status,
+        404,
+      );
+      assert.equal(
+        (
+          await app.request("/docs/excerpt?path=specs/jobs.md&line=5&end=3", {
+            headers: { Cookie: pm },
+          })
+        ).status,
+        422,
+      );
+      assert.equal(
+        (await app.request("/docs/excerpt?path=specs/jobs.md&line=0", { headers: { Cookie: pm } }))
+          .status,
+        422,
+      );
+    } finally {
+      client.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

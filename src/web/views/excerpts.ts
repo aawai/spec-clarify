@@ -2,7 +2,7 @@ import { html, raw } from "hono/html";
 import { formatTime } from "../../export.js";
 import type { Workspace } from "../../project.js";
 import type { AnchoredComment, Excerpt } from "../../render/excerpt.js";
-import { renderSafeInlineHtmlText } from "../../render/inline-html.js";
+import { renderSafeCodeHtmlText, renderSafeInlineHtmlText } from "../../render/inline-html.js";
 import { docHref } from "../../render/markdown.js";
 import type { ReviewItem } from "../../review/model.js";
 import { ENTRY_LABELS, type Entry } from "../../store/entries.js";
@@ -225,7 +225,15 @@ ${value}</textarea>
                       }
                       <span class="excerpt__number">${line.number}</span
                       ><span class="excerpt__text"
-                        >${line.code ? line.text : raw(renderSafeInlineHtmlText(line.text))}</span
+                        >${
+                          line.code
+                            ? line.text
+                            : raw(
+                                line.indentedCode
+                                  ? renderSafeCodeHtmlText(line.text)
+                                  : renderSafeInlineHtmlText(line.text),
+                              )
+                        }</span
                       >
                       ${
                         lineComments.length
