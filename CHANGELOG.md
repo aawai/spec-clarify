@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.7.7] - 2026-12-05
+
+### Changed
+
+- 内置 `spec-clarify` Skill（`format.md`、`audit.md`、`verify.md`）明确要求审核正文出现 2 条及以上顺序编号要点时改写为「独立导语行 + 标准 Markdown 有序列表（`1. ` / `2. `）」，与单行元数据字段（如 `- 建议：`）区分边界，并明确 `--fix` 对已澄清条目 `digest` 的确认策略。
+- `spec-clarify check`（`checkWorkspace`）对默认 `markdown` 适配器审核正文段落中未拆分为有序列表的行内顺序编号新增 `INLINE_NUMBERED_LIST` 警告诊断。
+- Web 详情页审核正文渲染（`createReviewRenderer({ splitInlineLists: true })`）兼容存量审核文档中的行内顺序编号段落（含 `**现状**：1) … 2) …`、`**现状：** 1) … 2) …` 等形式），自动按 `.field-list` 悬挂缩进有序列表分行展示，不修改原始文档、不触发「需复核」。
+
 ## [0.7.6] - 2026-12-05
 
 ### Changed

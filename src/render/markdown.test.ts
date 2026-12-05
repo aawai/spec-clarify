@@ -415,3 +415,49 @@ test("resets clause context on trailing semicolons, supports comma lists, and de
   assert.doesNotMatch(html, /<img/);
   assert.match(html, /href="\/docs\/asset\?path=specs%2Fmanual\.pdf"/);
 });
+
+test("splitInlineLists splits top-level numbered paragraphs while preserving refs, inline markup, blockquotes, and native lists", () => {
+  const docs = new Map([["specs/a.md", { path: "specs/a.md", lineCount: 20, title: "A文档" }]]);
+  const defaultMd = createReviewRenderer();
+  const splitMd = createReviewRenderer({ splitInlineLists: true });
+  const source = [
+    "**现状**：1) 第 :2 行要求唯一。2) 第 :4 行未校验。",
+    "",
+    "**待确认：** 1) 是否拦截？2) 是否提示？",
+    "",
+    "> 引用：1) 引用块不拆分。2) 保持原样。",
+    "",
+    "1. 标准列表一",
+    "2. 标准列表二",
+  ].join("\n");
+
+  const defaultHtml = defaultMd.render(source, {
+    defaultDocument: "specs/a.md",
+    resolve: (name: string) => docs.get(name),
+  });
+  assert.doesNotMatch(defaultHtml, /<ol class="field-list">/);
+
+  const refs: Array<{ path: string; start: number; end: number }> = [];
+  const html = splitMd.render(source, {
+    defaultDocument: "specs/a.md",
+    resolve: (name: string) => docs.get(name),
+    refs,
+  });
+
+  assert.deepEqual(refs, [
+    { path: "specs/a.md", start: 2, end: 2 },
+    { path: "specs/a.md", start: 4, end: 4 },
+  ]);
+  assert.match(html, /<p class="field-list__lead"><strong>现状<\/strong>：<\/p>/);
+  assert.match(html, /<p class="field-list__lead"><strong>待确认：<\/strong><\/p>/);
+  assert.match(html, /<ol class="field-list">/);
+  assert.match(
+    html,
+    /<li class="field-list__item">\s*<span class="field-list__index mono">1\)<\/span><span class="field-list__text">第 <a href="\/docs\/view\?path=specs%2Fa\.md&amp;line=2&amp;end=2#hl" class="ref" title="A文档（specs\/a\.md） 第 2 行">A文档:2<\/a> 行要求唯一。<\/span><\/li>/,
+  );
+  assert.match(
+    html,
+    /<blockquote>\s*<p>引用：1\) 引用块不拆分。2\) 保持原样。<\/p>\s*<\/blockquote>/,
+  );
+  assert.match(html, /<ol>\s*<li>标准列表一<\/li>\s*<li>标准列表二<\/li>\s*<\/ol>/);
+});

@@ -2804,6 +2804,18 @@ test("multi-suggestion fields render as ordered hanging-indent lists and /docs/e
 - 建议：明确单条建议无需拆分为列表
 
 :3 说明。
+
+### J3 存量正文行内编号兼容分行展示
+- 严重度：低
+- 文档：specs/jobs.md
+- 建议：保持单条建议
+
+**现状**：1) 第 :2 行定义名称。2) 第 :4 行定义权限。
+
+**标准列表**：
+
+1. 第一项
+2. 第二项
 `,
     );
     await writeFile(
@@ -2842,6 +2854,20 @@ test("multi-suggestion fields render as ordered hanging-indent lists and /docs/e
       const j2Html = await (await app.request("/items/J2", { headers: { Cookie: pm } })).text();
       assert.doesNotMatch(j2Html, /<ol class="field-list">/);
       assert.match(j2Html, /明确单条建议无需拆分为列表/);
+
+      // 2b. Legacy review body with inline numbered items renders as <ol class="field-list"> with refs & excerpts intact,
+      // while native Markdown ordered lists remain plain <ol>.
+      const j3Html = await (await app.request("/items/J3", { headers: { Cookie: pm } })).text();
+      assert.match(j3Html, /<p class="field-list__lead"><strong>现状<\/strong>：<\/p>/);
+      assert.match(j3Html, /<ol class="field-list">/);
+      assert.match(j3Html, /<span class="field-list__index mono">1\)<\/span>/);
+      assert.match(
+        j3Html,
+        /第 <a href="\/docs\/view\?path=specs%2Fjobs\.md&amp;line=2&amp;end=2#hl" class="ref"/,
+      );
+      assert.match(j3Html, /<span class="field-list__index mono">2\)<\/span>/);
+      assert.match(j3Html, /<ol>\s*<li>第一项<\/li>\s*<li>第二项<\/li>\s*<\/ol>/);
+      assert.match(j3Html, /原文对照/);
 
       // 3. Unauthenticated /docs/excerpt is rejected.
       const unauth = await app.request("/docs/excerpt?path=specs/jobs.md&line=4");

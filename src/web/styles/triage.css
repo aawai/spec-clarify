@@ -1353,6 +1353,19 @@
   margin-top: 10px;
 }
 
+.prose ol.field-list {
+  padding-left: 0;
+  gap: 10px;
+}
+
+.prose .field-list__item + .field-list__item {
+  margin-top: 0;
+}
+
+.detail-block--review .prose .field-list__index {
+  line-height: calc(var(--text-reading) * 1.75);
+}
+
 .prose a {
   color: var(--ink);
   text-decoration: underline;

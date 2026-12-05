@@ -161,7 +161,32 @@ function findFirstMarker(
     if (ch === "*" && trimmed[i + 1] === "*") {
       let run = 2;
       while (trimmed[i + run] === "*") run++;
-      if (run === 2 || run === 3) boldOpen = !boldOpen;
+      if (run === 2 || run === 3) {
+        const wasBoldOpen = boldOpen;
+        boldOpen = !boldOpen;
+        if (
+          wasBoldOpen &&
+          !boldOpen &&
+          parenDepth === 0 &&
+          bracketDepth === 0 &&
+          i > 0 &&
+          (trimmed[i - 1] === "：" || trimmed[i - 1] === ":")
+        ) {
+          let nextPos = i + run;
+          while (
+            nextPos < trimmed.length &&
+            (trimmed[nextPos] === " " || trimmed[nextPos] === "\t" || trimmed[nextPos] === "\n")
+          ) {
+            nextPos++;
+          }
+          const candidate = matchMarkerAt(trimmed, nextPos);
+          if (candidate && candidate.index === 1) {
+            const lead = trimmed.slice(0, i + run).trim();
+            return { lead, startPos: nextPos, first: candidate };
+          }
+          return undefined;
+        }
+      }
       i += run - 1;
       continue;
     }
@@ -185,7 +210,10 @@ function findFirstMarker(
 
     if (parenDepth === 0 && bracketDepth === 0 && !boldOpen && (ch === "：" || ch === ":")) {
       let nextPos = i + 1;
-      while (nextPos < trimmed.length && (trimmed[nextPos] === " " || trimmed[nextPos] === "\t")) {
+      while (
+        nextPos < trimmed.length &&
+        (trimmed[nextPos] === " " || trimmed[nextPos] === "\t" || trimmed[nextPos] === "\n")
+      ) {
         nextPos++;
       }
       const candidate = matchMarkerAt(trimmed, nextPos);

@@ -4,6 +4,7 @@ import MarkdownIt from "markdown-it";
 import { isAutoDiscoverableAsset, parseLocalAssetRef, suggestAssetGlobs } from "./assets.js";
 import type { ProjectConfig, Workspace } from "./project.js";
 import type { DocRef } from "./render/excerpt.js";
+import { splitNumberedField } from "./render/field-list.js";
 
 export type DiagnosticSeverity = "error" | "warning";
 
@@ -20,7 +21,8 @@ export type DiagnosticCode =
   | "SUSPICIOUS_ITEM_HEADING"
   | "EXCERPT_TRUNCATED"
   | "FALLBACK_ASSET"
-  | "UNDECLARED_ASSET_REF";
+  | "UNDECLARED_ASSET_REF"
+  | "INLINE_NUMBERED_LIST";
 
 export interface CheckDiagnostic {
   severity: DiagnosticSeverity;
@@ -136,6 +138,7 @@ function inspectMarkdownText(
     diagnostics: CheckDiagnostic[];
     collectedRefs: DocRef[];
     seenUndeclaredAssets: Set<string>;
+    checkInlineNumberedLists?: boolean;
   },
 ): void {
   const tokens = md.parse(text, {});
@@ -151,9 +154,40 @@ function inspectMarkdownText(
     diagnostics,
     collectedRefs,
     seenUndeclaredAssets,
+    checkInlineNumberedLists,
   } = opts;
 
-  for (const block of tokens) {
+  for (let i = 0; i < tokens.length; i++) {
+    const block = tokens[i];
+    if (!block) continue;
+
+    if (
+      checkInlineNumberedLists &&
+      block.type === "paragraph_open" &&
+      block.level === 0 &&
+      !block.hidden &&
+      tokens[i + 1]?.type === "inline" &&
+      tokens[i + 2]?.type === "paragraph_close"
+    ) {
+      const split = splitNumberedField(tokens[i + 1]!.content);
+      if (split) {
+        const markers = `${split.items
+          .slice(0, 3)
+          .map((entry) => entry.marker)
+          .join(" / ")}${split.items.length > 3 ? " …" : ""}`;
+        diagnostics.push({
+          severity: "warning",
+          code: "INLINE_NUMBERED_LIST",
+          file,
+          line: block.map ? baseLine + block.map[0] : baseLine,
+          itemId,
+          message: `条目 ${itemId} 正文段落包含 ${split.items.length} 条行内顺序编号（${markers}），建议改写为标准 Markdown 有序列表`,
+          suggestion:
+            "将行内序号拆为独立导语行与标准 Markdown 有序列表（1. … / 2. …）；已澄清条目修改正文会触发「需复核」，请确认后再改",
+        });
+      }
+    }
+
     if (block.type !== "inline" || !block.children) continue;
     const line = block.map ? baseLine + block.map[0] : baseLine;
     let currentFile = defaultDoc;
@@ -304,11 +338,12 @@ function inspectRawMarkdownItemSource(
   item: Workspace["review"]["items"][number],
   knownItemIds: ReadonlySet<string>,
   diagnostics: CheckDiagnostic[],
-): void {
+): number | undefined {
   const startIdx = Math.max(0, item.line - 1);
   const endIdx = Math.min(rawLines.length, item.endLine);
   let metaDone = false;
   let sawMeta = false;
+  let bodyStartLine: number | undefined;
   const seenSingleton = new Map<string, number>();
   let fence: { char: string; length: number } | undefined;
 
@@ -334,7 +369,11 @@ function inspectRawMarkdownItemSource(
         isFenceLine = true;
       }
     }
-    if (fence || isFenceLine) continue;
+    if (fence || isFenceLine) {
+      if (!metaDone) metaDone = true;
+      if (bodyStartLine === undefined && line.trim()) bodyStartLine = lineNo;
+      continue;
+    }
 
     const meta = META_LINE_RE.exec(line);
     if (!metaDone && meta) {
@@ -395,6 +434,7 @@ function inspectRawMarkdownItemSource(
       metaDone = true;
       if (!line.trim()) continue;
     }
+    if (bodyStartLine === undefined && line.trim()) bodyStartLine = lineNo;
 
     if (meta) {
       const key = (meta[1]?.trim() ?? "").toLowerCase();
@@ -425,6 +465,7 @@ function inspectRawMarkdownItemSource(
       });
     }
   }
+  return bodyStartLine;
 }
 
 /**
@@ -480,10 +521,12 @@ export function checkWorkspace(config: ProjectConfig, workspace: Workspace): Che
     }
 
     // 3. Raw markdown adapter structural checks
-    if (reviewAdapterByPath.get(item.group.source) === "markdown") {
+    const isMarkdownAdapter = reviewAdapterByPath.get(item.group.source) === "markdown";
+    let bodyStartLine: number | undefined;
+    if (isMarkdownAdapter) {
       const rawLines = reviewLinesByPath.get(item.group.source);
       if (rawLines) {
-        inspectRawMarkdownItemSource(rawLines, item, knownItemIds, diagnostics);
+        bodyStartLine = inspectRawMarkdownItemSource(rawLines, item, knownItemIds, diagnostics);
       }
     }
 
@@ -508,7 +551,7 @@ export function checkWorkspace(config: ProjectConfig, workspace: Workspace): Che
     if (item.body) {
       inspectMarkdownText(item.body, {
         file: item.group.source,
-        baseLine: item.line,
+        baseLine: bodyStartLine ?? item.line,
         itemId: item.id,
         defaultDoc: resolvedDefaultDoc?.path,
         docContext,
@@ -518,6 +561,7 @@ export function checkWorkspace(config: ProjectConfig, workspace: Workspace): Che
         diagnostics,
         collectedRefs,
         seenUndeclaredAssets,
+        checkInlineNumberedLists: isMarkdownAdapter,
       });
     }
 

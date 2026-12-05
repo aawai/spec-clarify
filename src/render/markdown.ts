@@ -4,6 +4,7 @@ import type StateCore from "markdown-it/lib/rules_core/state_core.mjs";
 import type Token from "markdown-it/lib/token.mjs";
 import { assetHref, parseLocalAssetRef, type AssetKind } from "../assets.js";
 import type { DocRef } from "./excerpt.js";
+import { splitNumberedField } from "./field-list.js";
 import { applySafeCodeHtml, applySafeInlineHtml, installSafeCodeRenderers } from "./inline-html.js";
 
 export interface AssetTarget {
@@ -512,9 +513,113 @@ function wrapTables(md: MarkdownIt) {
   md.renderer.rules.table_close = () => "</table></div></div>\n";
 }
 
+function splitInlineNumberedParagraphs(state: StateCore) {
+  const out: Token[] = [];
+  const tokens = state.tokens;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const open = tokens[i];
+    const inline = tokens[i + 1];
+    const close = tokens[i + 2];
+
+    if (
+      open?.type === "paragraph_open" &&
+      open.level === 0 &&
+      !open.hidden &&
+      inline?.type === "inline" &&
+      close?.type === "paragraph_close"
+    ) {
+      const split = splitNumberedField(inline.content);
+      if (split) {
+        if (split.lead) {
+          const leadOpen = new state.Token("paragraph_open", "p", 1);
+          leadOpen.attrSet("class", "field-list__lead");
+          leadOpen.block = true;
+          leadOpen.map = open.map;
+          const leadInline = new state.Token("inline", "", 0);
+          leadInline.content = split.lead;
+          leadInline.level = 1;
+          leadInline.map = inline.map;
+          leadInline.children = [];
+          const leadClose = new state.Token("paragraph_close", "p", -1);
+          leadClose.block = true;
+          out.push(leadOpen, leadInline, leadClose);
+        }
+
+        const listOpen = new state.Token("ordered_list_open", "ol", 1);
+        listOpen.attrSet("class", "field-list");
+        listOpen.block = true;
+        listOpen.map = open.map;
+        out.push(listOpen);
+
+        for (const entry of split.items) {
+          const itemOpen = new state.Token("list_item_open", "li", 1);
+          itemOpen.attrSet("class", "field-list__item");
+          itemOpen.level = 1;
+          itemOpen.block = true;
+          itemOpen.map = open.map;
+
+          const indexOpen = new state.Token("field_list_index_open", "span", 1);
+          indexOpen.attrSet("class", "field-list__index mono");
+          indexOpen.level = 2;
+
+          const indexText = new state.Token("text", "", 0);
+          indexText.content = entry.marker;
+          indexText.level = 3;
+
+          const indexClose = new state.Token("field_list_index_close", "span", -1);
+          indexClose.level = 2;
+
+          const textOpen = new state.Token("field_list_text_open", "span", 1);
+          textOpen.attrSet("class", "field-list__text");
+          textOpen.level = 2;
+
+          const textInline = new state.Token("inline", "", 0);
+          textInline.content = entry.text;
+          textInline.level = 3;
+          textInline.map = inline.map;
+          textInline.children = [];
+
+          const textClose = new state.Token("field_list_text_close", "span", -1);
+          textClose.level = 2;
+
+          const itemClose = new state.Token("list_item_close", "li", -1);
+          itemClose.level = 1;
+          itemClose.block = true;
+
+          out.push(
+            itemOpen,
+            indexOpen,
+            indexText,
+            indexClose,
+            textOpen,
+            textInline,
+            textClose,
+            itemClose,
+          );
+        }
+
+        const listClose = new state.Token("ordered_list_close", "ol", -1);
+        listClose.block = true;
+        out.push(listClose);
+
+        i += 2;
+        continue;
+      }
+    }
+
+    if (open) out.push(open);
+  }
+
+  state.tokens = out;
+}
+
 /** Review text: no raw HTML (only safe whitelisted inline formatting); refs become links/previews. */
-export function createReviewRenderer(options?: { breaks?: boolean }) {
+export function createReviewRenderer(options?: { breaks?: boolean; splitInlineLists?: boolean }) {
   const md = new MarkdownIt({ html: false, linkify: false, breaks: options?.breaks ?? false });
+  if (options?.splitInlineLists) {
+    md.core.ruler.before("inline", "split_inline_numbered_lists", splitInlineNumberedParagraphs);
+  }
   md.core.ruler.push("safe_inline_html", applySafeInlineHtml);
   md.core.ruler.push("safe_code_html", applySafeCodeHtml);
   md.core.ruler.push("doc_refs", linkRefs);
