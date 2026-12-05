@@ -601,10 +601,14 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
               ${
                 !filter.group || (itemActivity && itemActivity.entryCount > 0) || assignee
                   ? html`<div class="queue-item__foot">
-                      <span class="queue-item__group"
-                        >${filter.group ? "" : groupLabel(workspace, item.group.title, item.group)}</span
-                      >
-                      <span class="queue-item__meta-group">
+                      <span class="queue-item__origin">
+                        ${
+                          !filter.group
+                            ? html`<span class="queue-item__group"
+                                >${groupLabel(workspace, item.group.title, item.group)}</span
+                              >`
+                            : ""
+                        }
                         ${
                           assignee
                             ? html`<span class="tag tag--assignee" title="当前负责人"
@@ -612,15 +616,15 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
                               >`
                             : ""
                         }
-                        ${
-                          itemActivity && itemActivity.entryCount > 0
-                            ? html`<span class="queue-item__meta mono"
-                                >${itemActivity.entryCount} 条 ·
-                                ${formatTime(itemActivity.lastActivity)}</span
-                              >`
-                            : ""
-                        }
                       </span>
+                      ${
+                        itemActivity && itemActivity.entryCount > 0
+                          ? html`<span class="queue-item__meta mono"
+                              >${itemActivity.entryCount} 条 ·
+                              ${formatTime(itemActivity.lastActivity)}</span
+                            >`
+                          : ""
+                      }
                     </div>`
                   : ""
               }
@@ -739,7 +743,7 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
                     placeholder="统一落地说明（选填，如提交号或文档路径）"
                   />
                 </ui-input>
-                <ui-button>
+                <ui-button disabled>
                   <button
                     type="submit"
                     data-variant="solid"
@@ -1749,8 +1753,17 @@ ${valueFor("clarification")}</textarea>
           </section>`
       : clarification
         ? ""
-        : html`<section class="decision-composer detail-block--clarify">
-            <p class="readonly-note">待产品或管理员澄清</p>
+        : html`<section
+            ${!allowComment ? html`id="comment"` : ""}
+            class="decision-composer detail-block--clarify"
+          >
+            <p class="readonly-note">
+              ${
+                allowComment
+                  ? "待产品或管理员澄清"
+                  : "待产品或管理员澄清；当前为只读账号，仅可浏览审核意见与讨论记录"
+              }
+            </p>
           </section>`;
 
     const commentFormInner = html`<form
@@ -1806,9 +1819,11 @@ ${valueFor("comment")}</textarea>
     </form>`;
 
     const commentSectionHtml = !allowComment
-      ? html`<section id="comment" class="discussion-group__composer">
-          <p class="readonly-note">当前为只读账号，仅可浏览审核意见与讨论记录</p>
-        </section>`
+      ? !canClarify(user.role) && !clarification
+        ? ""
+        : html`<section id="comment" class="discussion-group__composer">
+            <p class="readonly-note">当前为只读账号，仅可浏览审核意见与讨论记录</p>
+          </section>`
       : excerpts.length > 0
         ? html`<ui-collapsible
             id="comment"
@@ -1886,7 +1901,7 @@ ${valueFor("comment")}</textarea>
                             class="field-action assign-menu__trigger"
                             aria-label="指派负责人"
                           >
-                            指派${menuChevron}
+                            <span>指派</span>${menuChevron}
                           </button>
                         </ui-menu-trigger>
                         <ui-menu-content side="bottom" align="start" hidden>
@@ -1948,7 +1963,6 @@ ${valueFor("comment")}</textarea>
         <div class="detail-scroll detail-context">
           <article class="detail-sheet" data-item-id="${item.id}">
             <header class="item-head">
-              <h1>${plain(item.title)}</h1>
               <div class="item-head__meta">
                 <span class="tag tag--id">${item.id}</span>
                 ${statusChip(status)} ${awaitingReply ? awaitingChip() : ""}
@@ -1959,6 +1973,7 @@ ${valueFor("comment")}</textarea>
                   >${documentLabel(workspace, item.group.source)} 第 ${item.line} 行</a
                 >
               </div>
+              <h1>${plain(item.title)}</h1>
               ${assignBarHtml}
             </header>
             <div class="mobile-jump">
@@ -1973,7 +1988,11 @@ ${valueFor("comment")}</textarea>
                     : html`<ui-button>
                         <a data-size="sm" href="#current-clarification">当前澄清 ↓</a>
                       </ui-button>`
-                  : ""
+                  : clarification
+                    ? html`<ui-button>
+                        <a data-size="sm" href="#current-clarification">当前澄清 ↓</a>
+                      </ui-button>`
+                    : ""
               }
               <ui-button>
                 <a data-size="sm" href="#comment">评论 ↓</a>
@@ -2227,8 +2246,11 @@ ${valueFor("comment")}</textarea>
                               <span>当前澄清后有 ${awaitingComments.length} 条新追问</span>
                               <span class="conclusion__awaiting-actions">
                                 <a href="#${entryAnchorId(awaitingComments[0]!.id)}" data-entry-jump
-                                  >查看 ↓</a
-                                >
+                                  >查看追问<span
+                                    class="conclusion__awaiting-arrow"
+                                    aria-hidden="true"
+                                  ></span
+                                ></a>
                                 ${renderAckDiscussionForm()}
                               </span>
                             </div>`
@@ -2315,8 +2337,11 @@ ${valueFor("comment")}</textarea>
                             <span>当前有 ${awaitingComments.length} 条待回复追问</span>
                             <span class="conclusion__awaiting-actions">
                               <a href="#${entryAnchorId(awaitingComments[0]!.id)}" data-entry-jump
-                                >查看 ↓</a
-                              >
+                                >查看追问<span
+                                  class="conclusion__awaiting-arrow"
+                                  aria-hidden="true"
+                                ></span
+                              ></a>
                               ${renderAckDiscussionForm()}
                             </span>
                           </div>`

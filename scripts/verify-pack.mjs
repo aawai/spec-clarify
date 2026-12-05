@@ -173,16 +173,26 @@ try {
       const cssHrefs = [...html.matchAll(/<link[^>]+rel="stylesheet"[^>]+href="([^"]+)"/g)].map(
         (m) => m[1],
       );
-      assert.ok(cssHrefs.length >= 2, "Expected ui-sdk and site stylesheets");
+      assert.ok(cssHrefs.length >= 3, "Expected fonts, ui-sdk, and site stylesheets");
       let sawUiSdkLayer = false;
+      let fontUrl;
       for (const href of cssHrefs) {
         const res = await app.request(href);
         assert.equal(res.status, 200);
         const css = await res.text();
         assert.ok(css.length > 0, \`Empty stylesheet: \${href}\`);
         if (css.includes("@layer")) sawUiSdkLayer = true;
+        if (!fontUrl) {
+          const match = css.match(/url\\((\\/assets\\/fonts\\/[a-z0-9._-]+\\.woff2)\\)/i);
+          if (match?.[1]) fontUrl = match[1];
+        }
       }
       assert.ok(sawUiSdkLayer, "Expected bundled @ui-sdk/core CSS");
+      assert.ok(fontUrl, "Expected self-hosted font URL in fonts stylesheet");
+      const fontRes = await app.request(fontUrl);
+      assert.equal(fontRes.status, 200);
+      assert.equal(fontRes.headers.get("content-type"), "font/woff2");
+      assert.ok((await fontRes.arrayBuffer()).byteLength > 1000, "Expected non-empty woff2 font");
 
       const scriptMatch = html.match(/<script[^>]+type="module"[^>]+src="([^"]+)"/);
       assert.ok(scriptMatch?.[1], "Expected client module script");

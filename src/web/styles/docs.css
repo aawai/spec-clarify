@@ -43,9 +43,9 @@
 .sheet-head h1 {
   margin: 0;
   font-size: var(--text-h1-doc);
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  line-height: 1.28;
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -0.005em;
+  line-height: 1.35;
   text-wrap: balance;
 }
 
@@ -75,7 +75,7 @@
   gap: 5px;
   padding: 8px 0 9px;
   font-size: var(--text-sm);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--ink-3);
   text-decoration: none;
   border-bottom: 2px solid transparent;
@@ -101,7 +101,7 @@
 .page-tab[aria-current="page"],
 .page-tab[aria-current="true"] {
   color: var(--ink);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   border-bottom-color: var(--ink);
 }
 
@@ -113,7 +113,7 @@
 .panel-title {
   margin: 0;
   font-size: var(--text-base);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 1.4;
   color: var(--ink);
 }
@@ -169,7 +169,7 @@ a.doc-row:hover {
 
 .doc-tile__title {
   font-size: var(--text-base);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -197,7 +197,7 @@ a.doc-row:hover {
   gap: 5px;
   padding: 2px 7px;
   border: 1px solid var(--rule);
-  border-radius: 4px;
+  border-radius: 2px;
   background: var(--surface-1);
   font-family: var(--ui-font-mono);
   font-size: var(--text-xs);
@@ -242,7 +242,7 @@ a.doc-row:hover {
   aspect-ratio: 16 / 10;
   background: var(--surface-1);
   border: 1px solid var(--rule);
-  border-radius: 3px;
+  border-radius: 2px;
   overflow: hidden;
   cursor: zoom-in;
 }
@@ -273,11 +273,11 @@ a.doc-row:hover {
   height: 28px;
   padding: 0 6px;
   border: 1px solid var(--rule);
-  border-radius: 4px;
+  border-radius: 2px;
   background: var(--surface-1);
   font-family: var(--ui-font-mono);
   font-size: var(--text-2xs);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--ink-2);
   flex-shrink: 0;
 }
@@ -350,7 +350,7 @@ a.doc-row:hover {
   margin: 14px 0 4px;
   padding: 0 8px;
   font-size: var(--text-xs);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: 0.02em;
   color: var(--ink-3);
 }
@@ -367,7 +367,7 @@ a.doc-row:hover {
   justify-content: space-between;
   gap: 8px;
   padding: 6px 8px;
-  border-radius: 4px;
+  border-radius: var(--ui-radius);
   font-size: var(--text-sm);
   color: var(--ink-2);
   text-decoration: none;
@@ -399,10 +399,10 @@ a.doc-row:hover {
 
 .doc-sidebar .group-nav__link[aria-current="true"],
 .drawer-scroll .group-nav__link[aria-current="true"] {
-  border-radius: 0 4px 4px 0;
+  border-radius: 0 var(--ui-radius) var(--ui-radius) 0;
   background: var(--surface-2);
   color: var(--ink);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   box-shadow: inset 2px 0 0 var(--ink);
 }
 
@@ -444,10 +444,10 @@ a.doc-row:hover {
   align-items: center;
   padding: 1px 6px;
   border: 1px solid var(--rule);
-  border-radius: 3px;
+  border-radius: 2px;
   background: var(--surface-1);
   font-size: var(--text-2xs);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--ink-3);
   white-space: nowrap;
 }
@@ -476,7 +476,7 @@ a.doc-row:hover {
   border-radius: var(--ui-radius);
   background: var(--surface-1);
   font-size: var(--text-xs);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--ink-2);
   text-decoration: none;
   white-space: nowrap;
@@ -528,9 +528,9 @@ a.doc-row:hover {
   align-items: center;
   gap: 5px;
   padding: 3px 9px;
-  border-radius: 4px;
+  border-radius: calc(var(--ui-radius) - 1px);
   font-size: var(--text-xs);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--ink-2);
   text-decoration: none;
   white-space: nowrap;
@@ -591,6 +591,10 @@ a.doc-row:hover {
 }
 
 /* Document line numbers & highlight (anchored to .doc so all nesting depths align) */
+.doc-callout {
+  margin-left: 3.4rem;
+}
+
 .doc {
   position: relative;
   padding-left: 3.4rem;
@@ -615,19 +619,19 @@ a.doc-row:hover {
 }
 
 .doc h1[data-line]::before {
-  line-height: calc(var(--text-h1-doc) * 1.32);
+  line-height: calc(var(--text-h1-doc) * 1.35);
 }
 
 .doc h2[data-line]::before {
-  line-height: calc(var(--text-h2) * 1.36);
+  line-height: calc(var(--text-h2) * 1.4);
 }
 
 .doc h3[data-line]::before {
-  line-height: calc(var(--text-h3) * 1.42);
+  line-height: calc(var(--text-h3) * 1.45);
 }
 
 .doc h4[data-line]::before {
-  line-height: calc(var(--text-h4) * 1.45);
+  line-height: calc(var(--text-h4) * 1.5);
 }
 
 .doc pre[data-line]::before {
@@ -661,17 +665,22 @@ a.doc-row:hover {
 .doc .hl {
   background: var(--highlight);
   box-shadow:
-    -4px 0 0 var(--highlight),
+    -6px 0 0 var(--highlight),
     4px 0 0 var(--highlight),
-    inset 3px 0 0 var(--highlight-bar);
+    -9px 0 0 var(--highlight-bar);
   border-radius: 2px;
+}
+
+.doc tr.hl {
+  box-shadow: inset 3px 0 0 var(--highlight-bar);
+  border-radius: 0;
 }
 
 .doc li.hl {
   box-shadow: inset 3px 0 0 var(--highlight-bar);
   padding: 2px 8px 2px 10px;
   margin-left: 4px;
-  border-radius: 0 3px 3px 0;
+  border-radius: 0 2px 2px 0;
 }
 
 .doc li.hl + li.hl {
@@ -695,7 +704,7 @@ a.doc-row:hover {
   background: var(--surface-1);
   text-decoration: none;
   vertical-align: 1px;
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   transition:
     background var(--motion-fast) var(--ease-out),
     border-color var(--motion-fast) var(--ease-out);
@@ -758,7 +767,7 @@ a.doc-row:hover {
   flex: 1;
   min-width: 160px;
   color: var(--ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   text-decoration: none;
 }
 
@@ -789,7 +798,7 @@ a.doc-row:hover {
 .doc-toc__title {
   margin: 0 0 8px;
   font-size: var(--text-xs);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: 0.02em;
   color: var(--ink-3);
 }
@@ -820,7 +829,7 @@ a.doc-row:hover {
 
 .doc-toc__item--d0 > .doc-toc__link {
   color: var(--ink-2);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .doc-toc__item--d1 > .doc-toc__link {
@@ -834,7 +843,7 @@ a.doc-row:hover {
 .doc-toc__link.is-active,
 .doc-toc__link[aria-current="location"] {
   color: var(--ink);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .doc-toc .doc-toc__link.is-active::before,
@@ -865,7 +874,7 @@ a.doc-row:hover {
 }
 
 .diff-summary__label {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--ink);
 }
 
@@ -875,7 +884,7 @@ a.doc-row:hover {
   gap: 6px;
   font-family: var(--ui-font-mono);
   font-size: var(--text-xs);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   font-variant-numeric: tabular-nums;
 }
 
@@ -893,8 +902,8 @@ a.doc-row:hover {
   overflow: hidden;
   color: var(--ink);
   font-family: var(--ui-font-mono);
-  font-size: var(--text-xs);
-  line-height: 1.55;
+  font-size: var(--text-sm);
+  line-height: 1.6;
   background: var(--surface-0);
 }
 
@@ -934,12 +943,12 @@ a.doc-row:hover {
 
 .diff__row--add .diff__sign {
   color: var(--dot-ok);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .diff__row--del .diff__sign {
   color: var(--dot-danger);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .diff__row--add .diff__num {
@@ -1014,8 +1023,8 @@ a.doc-row:hover {
   align-items: center;
   gap: 8px;
   font-size: var(--text-reading);
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -0.005em;
   color: var(--ink);
 }
 
@@ -1032,8 +1041,9 @@ a.doc-row:hover {
 .login-head h1 {
   margin: 0;
   font-size: var(--text-h1-login);
-  font-weight: 600;
-  letter-spacing: -0.015em;
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -0.005em;
+  line-height: 1.38;
   text-wrap: balance;
 }
 

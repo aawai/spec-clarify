@@ -165,21 +165,37 @@ export function registerAdminRoutes(app: Hono<Env>, services: AppServices): void
                             aria-label="成员 ${member.username} 显示名称"
                             class="admin-inline-input"
                           />
-                          <select
-                            name="role"
-                            class="admin-select"
-                            aria-label="成员 ${member.username} 角色"
-                          >
-                            ${ROLES.map(
-                              (role: Role) =>
-                                html`<option
-                                  value="${role}"
-                                  ${role === member.role ? "selected" : ""}
-                                >
-                                  ${ROLE_LABELS[role]}
-                                </option>`,
-                            )}
-                          </select>
+                          <span class="admin-select-wrap">
+                            <select
+                              name="role"
+                              class="admin-select"
+                              aria-label="成员 ${member.username} 角色"
+                            >
+                              ${ROLES.map(
+                                (role: Role) =>
+                                  html`<option
+                                    value="${role}"
+                                    ${role === member.role ? "selected" : ""}
+                                  >
+                                    ${ROLE_LABELS[role]}
+                                  </option>`,
+                              )}
+                            </select>
+                            <svg
+                              class="admin-select__chevron"
+                              viewBox="0 0 16 16"
+                              width="12"
+                              height="12"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="1.5"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M4 6l4 4 4-4" />
+                            </svg>
+                          </span>
                           <ui-button>
                             <button type="submit" data-variant="outline" data-size="sm">
                               保存

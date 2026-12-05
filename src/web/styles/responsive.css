@@ -27,6 +27,19 @@
     background: var(--surface-1);
     --table-scroll-bg: var(--surface-1);
   }
+
+  .detail-workbench .conclusion__body {
+    font-size: var(--text-reading);
+    line-height: 1.75;
+  }
+
+  .mobile-jump {
+    display: flex;
+  }
+
+  .conclusion__awaiting-arrow::before {
+    content: " ↑";
+  }
 }
 
 @media (max-width: 1160px) {
@@ -99,6 +112,7 @@
   }
 
   .group-rail .group-nav__link {
+    height: auto;
     min-height: 30px;
     padding: 4px 10px;
   }
@@ -172,11 +186,7 @@
   }
 
   .item-head h1 {
-    font-size: var(--text-h1-login);
-  }
-
-  .mobile-jump {
-    display: flex;
+    font-size: var(--text-h2);
   }
 
   /* Document reader mobile */
@@ -230,8 +240,10 @@
 @media (max-width: 640px) {
   .brand__title,
   .top-rail__slash,
+  .top-nav__link--secondary,
   .rail-export,
   .rail-shortcuts,
+  .rail-account-btn,
   .top-rail__sep {
     display: none;
   }
@@ -256,8 +268,12 @@
     gap: 6px 8px;
   }
 
+  .doc-callout {
+    margin-left: 2.5rem;
+  }
+
   .doc {
-    padding-left: 2.3rem;
+    padding-left: 2.5rem;
   }
 
   .doc [data-line]::before {
@@ -302,6 +318,38 @@
 
   .admin-create-form {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .admin-table {
+    width: max-content;
+    min-width: 100%;
+  }
+
+  .admin-table td {
+    white-space: nowrap;
+  }
+
+  .admin-table .token-item__scopes {
+    white-space: normal;
+    min-width: 140px;
+  }
+
+  .page-tabs {
+    padding-right: 20px;
+    -webkit-overflow-scrolling: touch;
+    mask-image: linear-gradient(to right, black calc(100% - 20px), transparent);
+  }
+
+  .clarify-actions .kbd,
+  .form-actions .kbd {
+    display: none;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .clarify-actions .kbd,
+  .form-actions .kbd {
+    display: none;
   }
 }
 

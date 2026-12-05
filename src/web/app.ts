@@ -22,7 +22,7 @@ export function createApp(options: AppOptions) {
   // small fraction of that, which matters on slow office networks. Skip binary/Range asset streams.
   const compressMiddleware = compress();
   app.use(async (c, next) => {
-    if (c.req.path === "/docs/asset") return next();
+    if (c.req.path === "/docs/asset" || c.req.path.startsWith("/assets/fonts/")) return next();
     return compressMiddleware(c, next);
   });
 

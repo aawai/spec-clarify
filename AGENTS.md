@@ -24,7 +24,7 @@
 
 - spec-clarify 是自托管的审核意见澄清站点：把一个项目的一份或多份 Markdown 审核文档拆成条目，产品方逐条澄清，工程方评论追问，记录只追加、可导出为 Markdown。界面为中文。
 - 运行形态：单个 Node.js 进程加一个 SQLite 文件，一个配置文件 / 数据库对应一个项目；页面服务端渲染，并加载本地打包的自托管 `@ui-sdk/web` 客户端模块做渐进增强（零外部 CDN 依赖）。
-- 分发方式：Apache-2.0 公开仓库，使用方以 git 依赖安装并固定到发布 tag 或具体提交（安装时由 `prepare` 构建 `dist/`）；未发布到 npm，版本以 GitHub Release（tag `v<package.json 版本>`）发布，当前为 `v0.7.4`。
+- 分发方式：Apache-2.0 公开仓库，使用方以 git 依赖安装并固定到发布 tag 或具体提交（安装时由 `prepare` 构建 `dist/`）；未发布到 npm，版本以 GitHub Release（tag `v<package.json 版本>`）发布，当前为 `v0.7.5`。
 - 技术栈：TypeScript、Hono（`@hono/node-server`）、Zod、markdown-it、`@libsql/client`（SQLite）、`@ui-sdk/core` + `@ui-sdk/web`（Web Components 与 `web.css`）、`@modelcontextprotocol/sdk`、Ink + React（仅用于终端 CLI 界面，不进入 Web 前端与库入口）；Oxc 工具链使用 Oxlint、Oxfmt 和基于 Rolldown 的 tsdown，类型检查用 TypeScript `tsc`。
 - 使用 `ui-sdk` 前先遵循已安装的 `ui-sdk` skill 并查阅 `node_modules/@ui-sdk/web/docs/llms.txt`（及对应组件文档）。
 
@@ -58,7 +58,7 @@
 - `src/render/markdown.ts`：审核与澄清/评论文本渲染，以及 `文件:行号`、无行号路径和 `@/` 前缀引用链接（可收集已链接的引用）；源文档带行号标注与高亮的渲染；标准 Markdown 本地资源图片/链接改写，以及文档与审核意见中反引号/纯文本资源路径的自动识别与图片预览。`src/render/excerpt.ts`：按引用截取源文档行及上下文，供条目页“原文对照”。`src/render/diff.ts`：纯服务端渲染的 Unified Diff（双栏行号、行内修改高亮与 `<details>` 折叠）以及纯文本 `formatUnifiedDiff`。
 - `src/clarification.ts`：由最近一次澄清、评论与落地回执推导条目状态（未澄清 / 已澄清 / 需复核）、“待回复”与“已落地”。
 - `src/store/`：`database.ts` 建库、PRAGMA（WAL、外键、锁等待）与在线备份；`migrations.ts` 基于 `PRAGMA user_version` 的事务迁移；`users.ts` 账号与设备会话；`tokens.ts` 个人访问令牌（PAT）与角色权限交集校验；`entries.ts` 记录、条目快照、结构化行内锚点、讨论已答复回执、评论撤回、单层回复关联、落地回执（含单事务原子批量回执）、负责人认领指派、并发检查、轻量版本快照与活动汇总。
-- `src/web/`：`app.ts` 装配入口与全局中间件；`context.ts` 共享服务、表单校验与筛选/排序纯函数（委托 `src/query-filter.ts` 与 MCP、导出共享搜索与排序口径）；`security.ts` 限流与反代 CSRF 校验；`routes/`（`auth.ts`、`admin.ts`、`triage.ts`、`activity.ts`、`docs.ts`）路由处理；`views/`（`excerpts.ts`）与 `view.ts` 共享组件；`style.ts` 与 `styles/`（`base.css`、`triage.css`、`docs.css`、`responsive.css`、`print.css`，构建期合并为 `dist/site.css` 并附带 `dist/ui-sdk.css`）；`client.ts` 与 `client/`（`theme.ts`、`drafts.ts`、`toc.ts`、`dev-reload.ts`、`live-poll.ts`）及 `image-viewer.ts` 浏览器端渐进增强与 WebMCP Agent 桥接。
+- `src/web/`：`app.ts` 装配入口与全局中间件；`context.ts` 共享服务、表单校验与筛选/排序纯函数（委托 `src/query-filter.ts` 与 MCP、导出共享搜索与排序口径）；`security.ts` 限流与反代 CSRF 校验；`routes/`（`auth.ts`、`admin.ts`、`triage.ts`、`activity.ts`、`docs.ts`）路由处理；`views/`（`excerpts.ts`）与 `view.ts` 共享组件；`fonts.ts`（自托管 `@fontsource-variable/*` 可变字体 `@font-face` 生成与 `/assets/fonts/*.woff2` 静态白名单）、`style.ts` 与 `styles/`（`base.css`、`triage.css`、`docs.css`、`responsive.css`、`print.css`，构建期合并为 `dist/site.css` 并附带 `dist/ui-sdk.css`）；`client.ts` 与 `client/`（`theme.ts`、`drafts.ts`、`toc.ts`、`dev-reload.ts`、`live-poll.ts`）及 `image-viewer.ts` 浏览器端渐进增强与 WebMCP Agent 桥接。
 - `src/mcp/`：`query.ts` 查询与可选回执写入层（条目筛选、落地状态、原文对照、修订继承与文本 Diff）；`server.ts` 注册 MCP 工具并提供 `stdio` 与无状态 Streamable HTTP（`/mcp`）接入。
 - `src/export.ts`：导出 Markdown；`src/auth.ts`：密码哈希、会话令牌。
 - 工作区按文件与目录纳秒 `stat` 签名做实例级缓存（`WorkspaceCache`，改动刷新即生效，不阻塞实时性）；限流状态保存在 `createApp` 实例内存中，重启清零。
@@ -66,7 +66,7 @@
 ## 目录与关键文件
 
 - `src/`：源代码与同目录测试（`*.test.ts`）；`src/index.ts` 库出口，`src/cli.ts` 可执行入口。
-- `examples/basic/`：虚构的示例项目（两份审核文档、两份源文档），供 `npm run dev` 与 CI 校验使用。
+- `examples/basic/`：虚构的示例项目（两份审核文档、三份源文档），供 `npm run dev` 与 CI 校验使用。
 - `skills/spec-clarify/`：内置 Agent Skill（`SKILL.md` 子命令入口，`references/mcp.md`、`format.md`、`audit.md`、`verify.md`、`query.md`、`apply.md` 参考手册）。
 - `README.md`、`PRODUCT.md`、`DESIGN.md`、`CHANGELOG.md`、`LICENSE`；`.github/workflows/ci.yml`：CI 门禁。
 - `package.json`、`package-lock.json`、`tsconfig.json`、`tsdown.config.ts`：依赖、命令、类型检查与构建配置。

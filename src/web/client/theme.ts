@@ -14,14 +14,28 @@ interface ValueControlElement extends HTMLElement {
 
 const THEME_COOKIE = "spec_clarify_theme";
 
+const THEME_LABELS: Record<ColorSchemeValue, string> = {
+  system: "跟随系统",
+  light: "浅色",
+  dark: "深色",
+};
+
 function parseColorSchemeValue(value: unknown): ColorSchemeValue | undefined {
   return value === "system" || value === "light" || value === "dark" ? value : undefined;
+}
+
+export function nextColorScheme(current: ColorSchemeValue, prefersDark: boolean): ColorSchemeValue {
+  if (prefersDark) {
+    return current === "system" ? "light" : current === "light" ? "dark" : "system";
+  }
+  return current === "system" ? "dark" : current === "dark" ? "light" : "system";
 }
 
 export function initColorScheme(
   doc: Document,
   win: Window | null,
   signal: AbortSignal,
+  announce?: (msg: string) => void,
 ): () => void {
   const defaultValue = parseColorSchemeValue(doc.documentElement.dataset.colorScheme) ?? "system";
   const colorScheme = createColorScheme({
@@ -36,9 +50,10 @@ export function initColorScheme(
   );
   if (prefsHost) prefsHost.preferences = [colorScheme];
 
-  const controls = [
-    ...doc.querySelectorAll<ValueControlElement>("[data-theme-menu], [data-theme-control]"),
-  ];
+  const controls = [...doc.querySelectorAll<ValueControlElement>("[data-theme-control]")];
+  const toggles = [...doc.querySelectorAll<HTMLButtonElement>("[data-theme-toggle]")];
+  const mediaQuery = win?.matchMedia?.("(prefers-color-scheme: dark)") ?? null;
+  const prefersDark = () => mediaQuery?.matches === true;
 
   const syncThemeUi = (value: ColorSchemeValue) => {
     if (!prefsHost) {
@@ -49,6 +64,12 @@ export function initColorScheme(
       ?.setAttribute("content", value === "system" ? "light dark" : value);
     for (const control of controls) {
       if (control.value !== value) control.value = value;
+    }
+    const next = nextColorScheme(value, prefersDark());
+    const title = `外观：${THEME_LABELS[value]}（点击切换${THEME_LABELS[next]}）`;
+    for (const toggle of toggles) {
+      toggle.dataset.themeCurrent = value;
+      toggle.title = title;
     }
   };
 
@@ -65,6 +86,20 @@ export function initColorScheme(
       { signal },
     );
   }
+
+  for (const toggle of toggles) {
+    toggle.addEventListener(
+      "click",
+      () => {
+        const next = nextColorScheme(colorScheme.get().value, prefersDark());
+        colorScheme.set(next, { reason: "item-press" });
+        announce?.(`外观主题已切换为${THEME_LABELS[next]}`);
+      },
+      { signal },
+    );
+  }
+
+  mediaQuery?.addEventListener?.("change", () => syncThemeUi(colorScheme.get().value), { signal });
 
   return () => {
     stopSub();
