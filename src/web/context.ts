@@ -509,7 +509,7 @@ export function createAppServices(options: AppOptions) {
     Map<string, Array<{ item: ReviewItem; ranges: RelatedRange[] }>>
   >();
 
-  const reviewMd = createReviewRenderer();
+  const reviewMd = createReviewRenderer({ splitInlineLists: true });
   const entryMd = createReviewRenderer({ breaks: true });
   const documentMd = createDocumentRenderer({ trustHtml: config.trustDocumentHtml });
   const reviewDocumentMd = createDocumentRenderer({ trustHtml: false, linkRefs: true });

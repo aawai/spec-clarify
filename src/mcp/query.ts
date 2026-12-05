@@ -574,7 +574,7 @@ function buildGetItemResult(
     },
     refs,
   };
-  const md = createReviewRenderer();
+  const md = createReviewRenderer({ splitInlineLists: true });
   for (const field of item.fields) md.renderInline(field.value, env);
   if (item.body) md.render(item.body, env);
   const excerpts = buildExcerpts(refs, (path) => workspace.resolve(path)?.source).map(

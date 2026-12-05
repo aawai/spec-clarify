@@ -103,6 +103,47 @@ test("supports period-separated, space-separated, br-separated, and lead-prefixe
       { marker: "2）", text: "锁定 24 小时" },
     ],
   });
+
+  assert.deepEqual(splitNumberedField("**现状**：1) 第一点。2) 第二点。3) 第三点。"), {
+    lead: "**现状**：",
+    items: [
+      { marker: "1)", text: "第一点。" },
+      { marker: "2)", text: "第二点。" },
+      { marker: "3)", text: "第三点。" },
+    ],
+  });
+
+  assert.deepEqual(splitNumberedField("**现状：** 1) 第一问？2) 第二问？"), {
+    lead: "**现状：**",
+    items: [
+      { marker: "1)", text: "第一问？" },
+      { marker: "2)", text: "第二问？" },
+    ],
+  });
+
+  assert.deepEqual(splitNumberedField("**现状：**1) A；2) B"), {
+    lead: "**现状：**",
+    items: [
+      { marker: "1)", text: "A" },
+      { marker: "2)", text: "B" },
+    ],
+  });
+
+  assert.deepEqual(splitNumberedField("**现状**：\n1、第一点\n2、第二点"), {
+    lead: "**现状**：",
+    items: [
+      { marker: "1、", text: "第一点" },
+      { marker: "2、", text: "第二点" },
+    ],
+  });
+
+  assert.deepEqual(splitNumberedField("**现状**：\n① 第一点\n② 第二点"), {
+    lead: "**现状**：",
+    items: [
+      { marker: "①", text: "第一点" },
+      { marker: "②", text: "第二点" },
+    ],
+  });
 });
 
 test("does not falsely split single items, code spans, parens, decimals, unclosed bold, or non-sequential markers", () => {
@@ -114,4 +155,6 @@ test("does not falsely split single items, code spans, parens, decimals, unclose
   assert.equal(splitNumberedField("**1）方案一；2）方案二**"), undefined);
   assert.equal(splitNumberedField("1）方案一；3）方案三"), undefined);
   assert.equal(splitNumberedField("参考表 1）与表 2）"), undefined);
+  assert.equal(splitNumberedField("**说明：** 普通正文不是列表"), undefined);
+  assert.equal(splitNumberedField("部门等级：1、2、3 级"), undefined);
 });

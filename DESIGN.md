@@ -99,7 +99,7 @@
   1. **高频核心状态（无框 + 6px `.tag__dot`）**：`未澄清`（琥珀点）、`已澄清`（绿点）、`需复核`（红点 + 红字，最高警示）、`待回复`（`--ink` 点 + 主色字）、`已落地`（绿点 + `--ink-3` 弱化字）。
   2. **严重度分级**：第 0 级（`.tag--sev-0`）唯一实心红底反白；第 1 级红字无底；第 2/3 级中性灰字。
   3. **元信息与动态徽标（1px 细框 `2px` 圆角）**：角色（`.tag--role`）、负责人（`.tag--assignee`）、草稿与撤回（虚线框）、修订芯片（`.rev-chip`，漂移/删除用红框）、动态事件（`.tag--activity*`，澄清事件反色实心）。
-- **领域组件契约**：`a.ref` 引用芯片用等宽 + `--rule-strong` 描边 + 底部 1px 实线阴影（悬停及关联 Hover Card 展开态 `[data-open]` 切为实心 `--ink` 反色），悬停/聚焦展示共享 `.ref-preview` 浮窗并复刻 `.excerpt` 的行号槽与暖黄命中行语法；`.fields` 中包含多条顺序编号项时以 `.field-list` 等宽悬挂缩进分行呈现；`.decision-card.is-stale` 用红左条 + 淡红底 + 可折叠快照 Diff；`.excerpt` 与挂载式 `.inline-thread` 通过行号槽、暖黄高亮与左侧 2px 连接线绑定；`.rail-progress` 以 `--ink` / `--progress-awaiting` / `--rule` 三层区分进度。
+- **领域组件契约**：`a.ref` 引用芯片用等宽 + `--rule-strong` 描边 + 底部 1px 实线阴影（悬停及关联 Hover Card 展开态 `[data-open]` 切为实心 `--ink` 反色），悬停/聚焦展示共享 `.ref-preview` 浮窗并复刻 `.excerpt` 的行号槽与暖黄命中行语法；`.fields` 与审核正文 `.prose` 段落中包含多条顺序编号项时均以 `.field-list` 等宽悬挂缩进分行呈现；`.decision-card.is-stale` 用红左条 + 淡红底 + 可折叠快照 Diff；`.excerpt` 与挂载式 `.inline-thread` 通过行号槽、暖黄高亮与左侧 2px 连接线绑定；`.rail-progress` 以 `--ink` / `--progress-awaiting` / `--rule` 三层区分进度。
 
 ---
 
