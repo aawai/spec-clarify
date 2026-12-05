@@ -102,6 +102,7 @@
   [data-slot="menu-content"],
   [data-slot="select-content"],
   [data-slot="tooltip-content"],
+  [data-slot="hover-card-content"],
   .kbd {
     display: none;
   }
@@ -299,6 +300,7 @@
 
   .decision-card,
   .alert,
+  .field-list__item,
   .inline-thread__item,
   .entry,
   .queue-item,

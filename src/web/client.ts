@@ -4,6 +4,7 @@ import "@ui-sdk/web/collapsible";
 import "@ui-sdk/web/dialog";
 import "@ui-sdk/web/drawer";
 import "@ui-sdk/web/field";
+import "@ui-sdk/web/hover-card";
 import "@ui-sdk/web/input";
 import "@ui-sdk/web/menu";
 import "@ui-sdk/web/password-input";
@@ -28,6 +29,7 @@ import {
   writeDraftReply,
 } from "./client/drafts.js";
 import { startLiveVersionPoller } from "./client/live-poll.js";
+import { initRefPreview } from "./client/ref-preview.js";
 import { initColorScheme } from "./client/theme.js";
 import { initDocToc, openCollapsibleForHash, safeDecodeHash } from "./client/toc.js";
 import { initImageViewer, isPlainLeftClick } from "./image-viewer.js";
@@ -100,7 +102,9 @@ export function initPage(
 
   const stopTheme = initColorScheme(doc, win, signal, announce);
   const imageViewer = initImageViewer(doc, win, signal);
+  const refPreview = initRefPreview(doc, win, signal);
   unregisters.push(() => imageViewer.dispose());
+  unregisters.push(() => refPreview.dispose());
 
   let detailEvents: AbortController | null = null;
   let swapAbort: AbortController | null = null;
@@ -733,6 +737,7 @@ export function initPage(
     },
   ) => {
     imageViewer.close();
+    refPreview.close();
     if (!win || !canAjaxSwap()) {
       if (win) win.location.href = url;
       return;
@@ -859,6 +864,7 @@ export function initPage(
 
   const wireDetailScope = (scope: ParentNode, scopeSignal: AbortSignal) => {
     adaptModEnter(scope, win);
+    refPreview.enhance(scope);
 
     for (const textarea of scope.querySelectorAll<HTMLElement>("ui-textarea[data-submit-button]")) {
       textarea.addEventListener(
@@ -993,6 +999,7 @@ export function initPage(
               ? `<div class="alert alert--accent editor-preview__warnings" role="status"><p class="alert__title">引用检查提示</p><ul>${data.warnings.map((w) => `<li>${w.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</li>`).join("")}</ul></div>`
               : "";
           previewPane.innerHTML = `${warningBlock}${data.html || '<p class="muted">暂无内容可预览</p>'}`;
+          refPreview.enhance(previewPane);
         } catch {
           if (!scopeSignal.aborted) {
             previewPane.innerHTML = `<p class="muted">预览请求失败，请检查网络连接</p>`;

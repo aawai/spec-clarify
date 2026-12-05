@@ -4,7 +4,7 @@ import type StateCore from "markdown-it/lib/rules_core/state_core.mjs";
 import type Token from "markdown-it/lib/token.mjs";
 import { assetHref, parseLocalAssetRef, type AssetKind } from "../assets.js";
 import type { DocRef } from "./excerpt.js";
-import { applySafeInlineHtml } from "./inline-html.js";
+import { applySafeCodeHtml, applySafeInlineHtml, installSafeCodeRenderers } from "./inline-html.js";
 
 export interface AssetTarget {
   path: string;
@@ -516,8 +516,10 @@ function wrapTables(md: MarkdownIt) {
 export function createReviewRenderer(options?: { breaks?: boolean }) {
   const md = new MarkdownIt({ html: false, linkify: false, breaks: options?.breaks ?? false });
   md.core.ruler.push("safe_inline_html", applySafeInlineHtml);
+  md.core.ruler.push("safe_code_html", applySafeCodeHtml);
   md.core.ruler.push("doc_refs", linkRefs);
   md.core.ruler.push("asset_refs", linkAssets);
+  installSafeCodeRenderers(md);
   wrapTables(md);
   return md;
 }
@@ -807,11 +809,13 @@ function annotateSourceLineMarkers(state: StateCore) {
 export function createDocumentRenderer(options: { trustHtml: boolean; linkRefs?: boolean }) {
   const md = new MarkdownIt({ html: options.trustHtml, linkify: false });
   if (!options.trustHtml) md.core.ruler.push("safe_inline_html", applySafeInlineHtml);
+  md.core.ruler.push("safe_code_html", applySafeCodeHtml);
   if (options.linkRefs) md.core.ruler.push("doc_refs", linkRefs);
   md.core.ruler.push("asset_refs", linkAssets);
   md.core.ruler.push("line_annotations", annotateLines);
   if (options.linkRefs) md.core.ruler.push("review_item_links", linkReviewItems);
   else md.core.ruler.push("source_line_markers", annotateSourceLineMarkers);
+  installSafeCodeRenderers(md);
   md.renderer.rules.html_block = (tokens, index, _options, _env, self) => {
     const token = tokens[index];
     if (!token) return "";

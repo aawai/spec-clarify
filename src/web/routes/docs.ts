@@ -4,9 +4,12 @@ import { basename, extname, isAbsolute, relative, resolve } from "node:path";
 import { Readable } from "node:stream";
 import type { Hono } from "hono";
 import { html, raw } from "hono/html";
+import { z } from "zod";
 import { assetHref, assetTypeLabel, contentDisposition, formatFileSize } from "../../assets.js";
 import { itemState, STATUS_LABELS } from "../../clarification.js";
 import { diffStats, renderDiffHtml } from "../../render/diff.js";
+import { extractRefExcerptWindow, getOrBuildExcerptStructure } from "../../render/excerpt.js";
+import { renderSafeCodeHtmlText, renderSafeInlineHtmlText } from "../../render/inline-html.js";
 import {
   docHref,
   type DocHeading,
@@ -21,6 +24,7 @@ export function registerDocsRoutes(app: Hono<Env>, services: AppServices): void 
     config,
     entries,
     getWorkspace,
+    getExcerptCache,
     documentMd,
     reviewDocumentMd,
     documentLabel,
@@ -29,6 +33,149 @@ export function registerDocsRoutes(app: Hono<Env>, services: AppServices): void 
     docResolver,
     findRelatedReviewItems,
   } = services;
+
+  const ExcerptQuery = z.object({
+    path: z.string().trim().min(1, "缺少文档路径"),
+    line: z.coerce.number().int("行号须为正整数").min(1, "行号须为正整数"),
+    end: z.preprocess(
+      (value) => (value === "" || value === undefined ? undefined : value),
+      z.coerce.number().int("结束行号须为正整数").min(1, "结束行号须为正整数").optional(),
+    ),
+    rev: z.string().trim().min(1).optional(),
+    context: z.preprocess(
+      (value) => (value === "" || value === undefined ? undefined : value),
+      z.coerce.number().int().min(0).max(5).optional(),
+    ),
+  });
+
+  const escapePlainHtml = (value: string) =>
+    value
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;");
+
+  app.get("/docs/excerpt", async (c) => {
+    const parsed = ExcerptQuery.safeParse(c.req.query());
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? "参数无效" }, 422);
+    }
+    const { path: reqPath, line, end: rawEnd, rev: rawRev, context } = parsed.data;
+    const requestedEnd = rawEnd ?? line;
+    if (requestedEnd < line) {
+      return c.json({ error: "结束行号不能小于起始行号" }, 422);
+    }
+
+    const workspace = await getWorkspace();
+    let doc = workspace.documents.find((candidate) => candidate.path === reqPath);
+    let revParam = rawRev;
+    if (!doc) {
+      const resolved = workspace.resolve(reqPath);
+      if (resolved?.revision) {
+        doc = workspace.documents.find(
+          (candidate) => candidate.path === resolved.revision!.basePath,
+        );
+        revParam ??= resolved.revision.id;
+      } else if (resolved) {
+        doc = workspace.documents.find((candidate) => candidate.path === resolved.path);
+      }
+    }
+    if (!doc) {
+      return c.json({ error: "文档不存在" }, 404);
+    }
+
+    const effectiveRevId = revParam ?? doc.addedInRevision;
+    const activeRevConfig = effectiveRevId
+      ? config.revisions.find((rev) => rev.id === effectiveRevId)
+      : undefined;
+    if (effectiveRevId && !activeRevConfig) {
+      return c.json({ error: `修订版本「${effectiveRevId}」不存在` }, 404);
+    }
+
+    const revs = doc.revisions ?? [];
+    const activeRev = activeRevConfig
+      ? revs.find((rev) => rev.id === activeRevConfig.id)
+      : undefined;
+    const activeRevIndex = activeRevConfig
+      ? config.revisions.findIndex((rev) => rev.id === activeRevConfig.id)
+      : -1;
+    const inheritedRev =
+      activeRevConfig && !activeRev
+        ? revs
+            .filter((rev) => {
+              const idx = config.revisions.findIndex((cfg) => cfg.id === rev.id);
+              return idx >= 0 && idx < activeRevIndex;
+            })
+            .at(-1)
+        : undefined;
+    const isRemovedInActiveRev = Boolean(
+      activeRev?.removed || (!activeRev && inheritedRev?.removed),
+    );
+    const activeDocPath = activeRev?.path ?? inheritedRev?.path ?? doc.path;
+    const title = documentLabel(workspace, doc.path);
+
+    c.header("Cache-Control", "private, no-cache");
+    if (isRemovedInActiveRev) {
+      return c.json({
+        path: doc.path,
+        activePath: activeDocPath,
+        title,
+        rev: activeRevConfig?.id,
+        revLabel: activeRevConfig?.label,
+        start: line,
+        end: requestedEnd,
+        lineCount: 0,
+        href: docHref(doc.path, undefined, undefined, activeRevConfig?.id),
+        removed: true,
+        lines: [],
+      });
+    }
+
+    const displaySource = activeRev
+      ? activeRev.source
+      : inheritedRev
+        ? inheritedRev.source
+        : doc.source;
+    const lineCount = displaySource.split("\n").length;
+    if (line > lineCount) {
+      return c.json({ error: "行号超出文档范围" }, 404);
+    }
+    const effectiveEnd = Math.min(requestedEnd, lineCount);
+    const structure = getOrBuildExcerptStructure(
+      activeDocPath,
+      displaySource,
+      getExcerptCache(workspace),
+    );
+    const extracted = extractRefExcerptWindow(displaySource, structure, {
+      start: line,
+      end: effectiveEnd,
+      context: context ?? 2,
+      maxLines: 16,
+    });
+
+    return c.json({
+      path: doc.path,
+      activePath: activeDocPath,
+      title,
+      rev: activeRevConfig?.id,
+      revLabel: activeRevConfig?.label,
+      start: line,
+      end: effectiveEnd,
+      lineCount,
+      href: docHref(doc.path, line, effectiveEnd, activeRevConfig?.id),
+      removed: false,
+      ...(extracted.omitted ? { omitted: extracted.omitted } : {}),
+      lines: extracted.lines.map((entry) => ({
+        number: entry.number,
+        hit: entry.hit,
+        html: entry.code
+          ? escapePlainHtml(entry.text)
+          : entry.indentedCode
+            ? renderSafeCodeHtmlText(entry.text)
+            : renderSafeInlineHtmlText(entry.text),
+      })),
+    });
+  });
 
   app.get("/docs", async (c) => {
     const { documents, assets } = await getWorkspace();

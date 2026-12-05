@@ -1656,3 +1656,89 @@ test("batch resolve toggles disabled attribute on both submit button and parent 
     unmount();
   }
 });
+
+test("line reference links are enhanced with shared ui-hover-card, fetch/cache /docs/excerpt, and close on Ajax swap", async () => {
+  const unmount = await mountRoute("/items/A1?status=all");
+  const originalFetch = win.fetch;
+  const excerptRequests: string[] = [];
+  win.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const parsed = new URL(url, win.location.href);
+    if (parsed.pathname === "/docs/excerpt") {
+      excerptRequests.push(`${parsed.pathname}${parsed.search}`);
+    }
+    const headers = new Headers(init?.headers);
+    headers.set("Cookie", pmCookie);
+    return app.request(`${parsed.pathname}${parsed.search}`, {
+      method: init?.method ?? "GET",
+      headers,
+      body: init?.body,
+    });
+  }) as typeof win.fetch;
+
+  try {
+    const refLink = win.document.querySelector<HTMLAnchorElement>(
+      "#detail-stage a.ref[href*='line=']",
+    );
+    assert.ok(refLink, "expected at least one line reference link in detail stage");
+    const trigger = refLink.closest("ui-hover-card-trigger");
+    assert.ok(trigger, "line reference link should be wrapped in ui-hover-card-trigger");
+    assert.equal(trigger.getAttribute("for"), "ref-preview-card");
+    assert.equal(
+      refLink.getAttribute("title"),
+      null,
+      "native title should be moved to data-ref-title",
+    );
+    assert.ok(refLink.dataset.refTitle, "expected original title preserved on data-ref-title");
+
+    // Bare document links without `line=` must NOT be wrapped.
+    const bareDocLink = win.document.createElement("a");
+    bareDocLink.className = "ref";
+    bareDocLink.href = "/docs/view?path=specs%2Flogin.md";
+    bareDocLink.textContent = "login";
+    win.document.querySelector(".detail-sheet")?.append(bareDocLink);
+    assert.equal(bareDocLink.closest("ui-hover-card-trigger"), null);
+
+    // Open the shared hover card via its controller payload & verify /docs/excerpt fetch + render.
+    const card = win.document.getElementById("ref-preview-card") as HTMLElement & {
+      open?: boolean;
+      api?: {
+        open(opts?: { payload?: unknown; anchor?: Element }): Promise<unknown>;
+        close(): boolean;
+      };
+    };
+    assert.ok(card, "expected shared #ref-preview-card element");
+    const payload = (trigger as HTMLElement & { payload?: unknown }).payload;
+    assert.ok(payload, "expected structured payload on trigger");
+
+    void card.api?.open({ payload, anchor: refLink });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    assert.equal(excerptRequests.length, 1, "opening hover card should fetch /docs/excerpt once");
+    assert.match(excerptRequests[0] ?? "", /^\/docs\/excerpt\?path=specs%2Flogin\.md&line=3&end=3/);
+    const hitRow = card.querySelector<HTMLElement>(".ref-preview__line.is-hit");
+    assert.ok(hitRow, "expected highlighted hit line inside hover card");
+    assert.equal(hitRow.querySelector(".ref-preview__number")?.textContent, "3");
+    assert.match(hitRow.querySelector(".ref-preview__text")?.textContent ?? "", /输错 5 次锁定/);
+
+    // Re-opening with the same payload hits the in-memory cache (no second fetch).
+    card.api?.close();
+    void card.api?.open({ payload, anchor: refLink });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(excerptRequests.length, 1, "repeated hover of same line should use cache");
+
+    // Ajax navigation to another item closes the open hover card.
+    const a2Link = win.document.querySelector<HTMLAnchorElement>(
+      '#master-queue [data-item-id="A2"] a.item-link',
+    );
+    assert.ok(a2Link, "expected A2 link in master queue");
+    a2Link.dispatchEvent(
+      new win.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(card.open, false, "hover card should close when switching items via Ajax");
+  } finally {
+    win.fetch = originalFetch;
+    unmount();
+  }
+});

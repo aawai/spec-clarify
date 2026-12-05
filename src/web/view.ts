@@ -364,6 +364,34 @@ function confirmDialog(): Html {
   </ui-dialog>`;
 }
 
+function refPreviewCard(): Html {
+  return html`<ui-hover-card
+    id="ref-preview-card"
+    class="ref-preview-card"
+    delay="220"
+    close-delay="180"
+  >
+    <ui-hover-card-content
+      class="ref-preview"
+      side="bottom"
+      align="start"
+      side-offset="6"
+      collision-padding="12"
+      hidden
+    >
+      <div class="ref-preview__head">
+        <div class="ref-preview__meta">
+          <span class="ref-preview__title" data-ref-preview-title></span>
+          <span class="ref-preview__rev" data-ref-preview-rev hidden></span>
+          <span class="ref-preview__range mono" data-ref-preview-range></span>
+        </div>
+        <a class="ref-preview__open" data-ref-preview-open href="#">查看原文 ↗</a>
+      </div>
+      <div class="ref-preview__body" data-ref-preview-body></div>
+    </ui-hover-card-content>
+  </ui-hover-card>`;
+}
+
 export function layout(options: LayoutOptions, body: Html): Html {
   const {
     siteTitle,
@@ -601,7 +629,7 @@ export function layout(options: LayoutOptions, body: Html): Html {
                     aria-live="polite"
                     aria-atomic="true"
                   ></div>
-                  ${user ? html`${imageViewerDialog()}${confirmDialog()}` : ""}`
+                  ${user ? html`${imageViewerDialog()}${confirmDialog()}${refPreviewCard()}` : ""}`
           }
         </ui-preferences>
       </body>

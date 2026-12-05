@@ -292,6 +292,11 @@
     padding: 2px 10px 2px 8px;
   }
 
+  .ref-preview__line {
+    grid-template-columns: 30px minmax(0, 1fr);
+    padding: 2px 10px 2px 6px;
+  }
+
   .inline-thread,
   .excerpt__lines > .inline-composer {
     margin-left: 56px;

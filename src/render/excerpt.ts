@@ -13,8 +13,10 @@ export interface ExcerptLine {
   text: string;
   /** Whether a reference points at this line, as opposed to surrounding context. */
   hit: boolean;
-  /** True when the line belongs to a fenced or indented code block and must stay literal. */
+  /** True when the line belongs to a fenced code block and must stay strictly literal. */
   code?: boolean;
+  /** True when the line belongs to a 4-space indented code block (only paired styled HTML renders). */
+  indentedCode?: boolean;
 }
 
 export interface ExcerptWindow {
@@ -43,6 +45,115 @@ export interface ExcerptStructure {
   headingLines: Set<number>;
   verbatimLines: Set<number>;
   codeLines: Set<number>;
+  indentedCodeLines: Set<number>;
+}
+
+export interface RefExcerptResult {
+  lines: ExcerptLine[];
+  omitted?: { from: number; to: number; count: number };
+}
+
+/** Parses and optionally caches heading/code-block line metadata for a Markdown document. */
+export function getOrBuildExcerptStructure(
+  path: string,
+  text: string,
+  structureCache?: Map<string, ExcerptStructure>,
+): ExcerptStructure {
+  const cached = structureCache?.get(path);
+  if (cached) return cached;
+  const headingLines = new Set<number>();
+  const verbatimLines = new Set<number>();
+  const codeLines = new Set<number>();
+  const indentedCodeLines = new Set<number>();
+  for (const token of markdown.parse(text, {})) {
+    if (!token.map) continue;
+    if (token.type === "heading_open" && token.markup.startsWith("#")) {
+      headingLines.add(token.map[0] + 1);
+    } else if (token.type === "fence") {
+      for (let line = token.map[0] + 1; line <= token.map[1]; line++) {
+        verbatimLines.add(line);
+        codeLines.add(line);
+      }
+    } else if (token.type === "code_block") {
+      for (let line = token.map[0] + 1; line <= token.map[1]; line++) {
+        verbatimLines.add(line);
+        indentedCodeLines.add(line);
+      }
+    } else if (token.type === "html_block") {
+      for (let line = token.map[0] + 1; line <= token.map[1]; line++) verbatimLines.add(line);
+    }
+  }
+  const structure: ExcerptStructure = {
+    headingLines,
+    verbatimLines,
+    codeLines,
+    indentedCodeLines,
+  };
+  structureCache?.set(path, structure);
+  return structure;
+}
+
+function buildWindowLines(
+  lines: readonly string[],
+  structure: ExcerptStructure,
+  start: number,
+  end: number,
+  isHit: (lineNumber: number) => boolean,
+): ExcerptLine[] {
+  const { headingLines, verbatimLines, codeLines, indentedCodeLines } = structure;
+  const excerptLines = lines.slice(start - 1, end).map((line, index) => {
+    const number = start + index;
+    return {
+      number,
+      text: headingLines.has(number)
+        ? line.replace(/^ {0,3}#{1,6}(?:[ \t]+|$)/, "").replace(/[ \t]+#+[ \t]*$/, "")
+        : line,
+      hit: isHit(number),
+      ...(codeLines.has(number) ? { code: true } : {}),
+      ...(indentedCodeLines.has(number) ? { indentedCode: true } : {}),
+    };
+  });
+  // Keep referenced blank lines, but suppress redundant and edge-only context whitespace.
+  return excerptLines.filter((line, index) => {
+    if (line.hit || line.text.trim() || verbatimLines.has(line.number)) return true;
+    if (index === 0 || index === excerptLines.length - 1) return false;
+    return Boolean(excerptLines[index - 1]?.text.trim());
+  });
+}
+
+/**
+ * Extracts a compact preview window around `[start, end]` for hover cards, keeping both ends
+ * visible when the referenced range exceeds `maxLines`.
+ */
+export function extractRefExcerptWindow(
+  text: string,
+  structure: ExcerptStructure,
+  opts: { start: number; end: number; context?: number; maxLines?: number },
+): RefExcerptResult {
+  const lines = text.split("\n");
+  const context = Math.max(0, Math.min(5, opts.context ?? 2));
+  const maxLines = Math.max(4, opts.maxLines ?? 16);
+  const start = Math.max(1, opts.start - context);
+  const end = Math.min(lines.length, opts.end + context);
+  const isHit = (n: number) => n >= opts.start && n <= opts.end;
+
+  const full = buildWindowLines(lines, structure, start, end, isHit);
+  if (full.length <= maxLines) {
+    return { lines: full };
+  }
+  const headCount = Math.floor(maxLines / 2);
+  const tailCount = maxLines - headCount;
+  const head = full.slice(0, headCount);
+  const tail = full.slice(full.length - tailCount);
+  const omittedFrom = (head.at(-1)?.number ?? start) + 1;
+  const omittedTo = (tail[0]?.number ?? end) - 1;
+  const count = Math.max(0, full.length - head.length - tail.length);
+  return {
+    lines: [...head, ...tail],
+    ...(count > 0 && omittedTo >= omittedFrom
+      ? { omitted: { from: omittedFrom, to: omittedTo, count } }
+      : {}),
+  };
 }
 
 /**
@@ -63,28 +174,7 @@ export function buildExcerpts(
     if (text === undefined) continue;
     const lines = text.split("\n");
     // Use parsed headings rather than a line-only regex so fenced and indented code stays intact.
-    let structure = structureCache?.get(path);
-    if (!structure) {
-      const headingLines = new Set<number>();
-      const verbatimLines = new Set<number>();
-      const codeLines = new Set<number>();
-      for (const token of markdown.parse(text, {})) {
-        if (!token.map) continue;
-        if (token.type === "heading_open" && token.markup.startsWith("#")) {
-          headingLines.add(token.map[0] + 1);
-        } else if (token.type === "fence" || token.type === "code_block") {
-          for (let line = token.map[0] + 1; line <= token.map[1]; line++) {
-            verbatimLines.add(line);
-            codeLines.add(line);
-          }
-        } else if (token.type === "html_block") {
-          for (let line = token.map[0] + 1; line <= token.map[1]; line++) verbatimLines.add(line);
-        }
-      }
-      structure = { headingLines, verbatimLines, codeLines };
-      structureCache?.set(path, structure);
-    }
-    const { headingLines, verbatimLines, codeLines } = structure;
+    const structure = getOrBuildExcerptStructure(path, text, structureCache);
     const hits = new Set<number>();
     const spans: { start: number; end: number }[] = [];
     for (const ref of [...docRefs].sort((a, b) => a.start - b.start)) {
@@ -95,26 +185,11 @@ export function buildExcerpts(
       if (last && start <= last.end + 1) last.end = Math.max(last.end, end);
       else spans.push({ start, end });
     }
-    const window = (start: number, end: number): ExcerptWindow => {
-      const excerptLines = lines.slice(start - 1, end).map((line, index) => {
-        const number = start + index;
-        return {
-          number,
-          text: headingLines.has(number)
-            ? line.replace(/^ {0,3}#{1,6}(?:[ \t]+|$)/, "").replace(/[ \t]+#+[ \t]*$/, "")
-            : line,
-          hit: hits.has(number),
-          ...(codeLines.has(number) ? { code: true } : {}),
-        };
-      });
-      // Keep referenced blank lines, but suppress redundant and edge-only context whitespace.
-      const compact = excerptLines.filter((line, index) => {
-        if (line.hit || line.text.trim() || verbatimLines.has(line.number)) return true;
-        if (index === 0 || index === excerptLines.length - 1) return false;
-        return Boolean(excerptLines[index - 1]?.text.trim());
-      });
-      return { start, end, lines: compact };
-    };
+    const window = (start: number, end: number): ExcerptWindow => ({
+      start,
+      end,
+      lines: buildWindowLines(lines, structure, start, end, (number) => hits.has(number)),
+    });
     const half = MAX_WINDOW_LINES / 2;
     excerpts.push({
       path,

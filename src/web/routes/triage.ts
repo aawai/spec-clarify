@@ -11,6 +11,7 @@ import {
   type ItemSearchContext,
 } from "../../query-filter.js";
 import { renderDiffHtml } from "../../render/diff.js";
+import { splitNumberedField } from "../../render/field-list.js";
 import {
   buildExcerpts,
   extractAnchorContext,
@@ -1031,9 +1032,23 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
     const compactDoc = compactDocPath ? workspace.resolve(compactDocPath) : undefined;
     const refs: DocRef[] = [];
     const env: RefEnv = { ...refEnv(workspace, item), refs };
+    const renderFieldValue = (value: string): Html => {
+      const split = splitNumberedField(value);
+      if (!split) return inline(value, env);
+      return html`${split.lead ? html`<p class="field-list__lead">${inline(split.lead, env)}</p>` : ""}
+        <ol class="field-list">
+          ${split.items.map(
+            (entry) =>
+              html`<li class="field-list__item">
+                <span class="field-list__index mono">${entry.marker}</span>
+                <span class="field-list__text">${inline(entry.text, env)}</span>
+              </li>`,
+          )}
+        </ol>`;
+    };
     const fields = item.fields.map((field) => ({
       label: field.label,
-      value: inline(field.value, env),
+      value: renderFieldValue(field.value),
     }));
     const reviewBody = item.body ? raw(reviewMd.render(item.body, env)) : undefined;
     const excerpts = buildExcerpts(
