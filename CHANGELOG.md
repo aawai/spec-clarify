@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-06
+
+### Added
+
+- 内置 `spec-clarify` Skill 新增 `review-answers` 子命令（`references/review-answers.md`），用于在产品澄清完成后、`apply` 落地前（或全项目阶段终验时）执行四层复核：全局完成度门禁、逐条答复完整性与可落地性（含 `discussionAcks` 口径漂移与建议方案简写还原）、跨条目/源文档（按当前有效修订版）/真实源码一致性、以及衍生新问题识别与分流；默认全量只读出报告，支持 `--unapplied` / `--group` / `--since` 缩小范围，并在用户二次确认后按需通过 MCP `add_comment` 发表原条追问（附角色与防重校验）或将衍生新问题追加写入审核文档（`--comment` / `--append`）。
+- 内置 `spec-clarify` Skill 的 `apply` 工作流新增修订版副本落地模式（`--rev [修订ID] [--label <展示名>]`）：保留原有基线需求文档不改，无论单文档还是多文档统一以稀疏覆盖修订目录（默认沿用已有 `revisions` 布局或 `revisions/r1/...`）复制最新有效版本并应用修正，接入 `spec-clarify.config.json` 的 `revisions` 以避免基线行号漂移并支持跨版本 Diff 与 `review --diff` 增量复审。
+
+### Changed
+
+- 校准内置 `spec-clarify` Skill 子命令命名与参考手册文件：`audit` 调整为 `review`（`references/review.md`）、`revise` 归并为 `review --diff`、`verify` 调整为 `lint`（`references/lint.md`），同时在 `SKILL.md` 中保留 `audit` / `revise` / `verify` 兼容别名，避免与 CLI `check` 及新子命令产生语义混淆。
+- 优化内置 `spec-clarify` Skill 的 `help` 响应速度与排版：为无参 `help` 及所有单命令 `help <子命令>` 建立零工具直出快速路径，内联全套单命令速查摘要并采用以子命令居首的原生 Markdown 速查表格。
+
 ## [0.7.7] - 2026-12-05
 
 ### Changed

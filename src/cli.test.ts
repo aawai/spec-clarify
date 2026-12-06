@@ -122,8 +122,9 @@ test("skill path, install, check, stale cleanup, and legacy sibling notice work 
       "SKILL.md",
       "references/mcp.md",
       "references/format.md",
-      "references/audit.md",
-      "references/verify.md",
+      "references/review.md",
+      "references/lint.md",
+      "references/review-answers.md",
       "references/query.md",
       "references/apply.md",
     ];
