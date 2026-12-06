@@ -56,9 +56,9 @@ npm run dev
 
 ## 协作流程
 
-1. **审阅与校验**：由审核人员或 AI 助手（安装[内置 Agent Skill](#内置-agent-skill) 后可在对话中运行 `spec-clarify audit @prd.md`）生成审核文档，执行 `npx spec-clarify check` 确认编号全局唯一、引用有效且格式合法。
+1. **审阅与校验**：由审核人员或 AI 助手（安装[内置 Agent Skill](#内置-agent-skill) 后可在对话中运行 `spec-clarify review @prd.md`）生成审核文档，执行 `npx spec-clarify check`（或 `spec-clarify lint`）确认编号全局唯一、引用有效且格式合法。
 2. **启动与建号**：管理员完成 `spec-clarify.config.json` 配置并启动 `serve`，通过 `init` 向导、`spec-clarify user add` 或站内「管理后台」（`/admin/users`）为产品、工程及只读成员创建账号。
-3. **澄清与追问**：产品方在「待处理」队列中逐条定稿；工程方结合「原文对照」与版本 Diff 核对细节，有疑问时发表整体评论或原文行内评论追问（条目标为「待回复」），由产品方补充答复或更新澄清。
+3. **澄清与复核**：产品方在「待处理」队列中逐条定稿；工程方结合「原文对照」与版本 Diff 核对细节，有疑问时发表整体评论或原文行内评论追问（条目标为「待回复」），也可通过 AI 助手运行 `spec-clarify review-answers` 复核澄清完整度、交叉冲突与衍生新问题。
 4. **落地与回执**：工程方或 AI 助手通过[导出记录](#导出记录)或 [MCP 服务](#mcp-服务)获取已澄清结论并修改文档/代码，随后通过站内「标记已落地」、`spec-clarify ack` 或 MCP `resolve_items` 绑定当前澄清 ID 完成留痕。
 
 ## 项目配置
@@ -272,12 +272,13 @@ npx spec-clarify export -o docs/clarifications.md
 
 ### 内置 Agent Skill
 
-仓库内置符合 Agent Skills 规范的 [`skills/spec-clarify/`](skills/spec-clarify/SKILL.md) 工作流，包含入口路由 [`SKILL.md`](skills/spec-clarify/SKILL.md) 与 6 份按需加载参考手册：
+仓库内置符合 Agent Skills 规范的 [`skills/spec-clarify/`](skills/spec-clarify/SKILL.md) 工作流，包含入口路由 [`SKILL.md`](skills/spec-clarify/SKILL.md) 与 7 份按需加载参考手册：
 
 - [`mcp.md`](skills/spec-clarify/references/mcp.md)：多工具 MCP 自动配置
 - [`format.md`](skills/spec-clarify/references/format.md)：审核文档格式、引用与配置契约
-- [`audit.md`](skills/spec-clarify/references/audit.md)：需求自适应审阅与升版增量复审
-- [`verify.md`](skills/spec-clarify/references/verify.md)：三层质检与分级修复
+- [`review.md`](skills/spec-clarify/references/review.md)：需求自适应审阅与升版增量复审
+- [`lint.md`](skills/spec-clarify/references/lint.md)：审核文档三层质检与分级修复
+- [`review-answers.md`](skills/spec-clarify/references/review-answers.md)：产品澄清完整性、交叉一致性与衍生新问题复核
 - [`query.md`](skills/spec-clarify/references/query.md)：状态、列表、详情与文档/Diff 查询
 - [`apply.md`](skills/spec-clarify/references/apply.md)：已澄清结论回填与安全回执
 
@@ -289,14 +290,15 @@ npx spec-clarify skill install --target .claude/skills/spec-clarify
 npx spec-clarify skill check                                      # 升级依赖后校验已安装 Skill 是否与当前包一致
 ```
 
-亦可通过 `npx skills add aawai/spec-clarify` 安装，或用 `npx spec-clarify skill path` 获取包内路径自行软链接。安装后可在 AI 助手中调用全套工作流子命令：
+亦可通过 `npx skills add aawai/spec-clarify` 安装，或用 `npx spec-clarify skill path` 获取包内路径自行软链接。安装后可在 AI 助手中调用全套工作流子命令（旧名 `audit` / `revise` / `verify` 保持兼容）：
 
 - `spec-clarify mcp`：按当前 AI 工具（Claude Code、Codex、Cursor、Antigravity、VS Code 等）原生路径与格式自动合并 MCP 配置；
-- `spec-clarify audit @prd.md [@ref...]`：独立审阅需求文档并对照源码生成或追加审核条目；
-- `spec-clarify revise <修订版ID|@新版文档>`：基于修订差异增量复审；
-- `spec-clarify verify [@review.md] [--fix]`：执行硬校验、引用真实性与内容质量三层质检；
+- `spec-clarify review @prd.md [@ref...]`：独立审阅需求文档并对照源码生成或追加审核条目（兼容旧名 `audit`）；
+- `spec-clarify review --diff <修订版ID|@新版文档>`：基于修订差异或工作区 `git diff` 增量复审（兼容旧名 `revise`）；
+- `spec-clarify lint [@review.md] [--fix]`：对审核文档执行硬校验、引用真实性与内容质量三层质检（兼容旧名 `verify`）；
+- `spec-clarify review-answers [编号...] [--unapplied] [--group <分组>] [--since <澄清ID>] [--comment] [--append]`：复核产品澄清结论是否完整、有无跨条/源文档/真实源码冲突及是否衍生新问题（默认全量只读，确认后可 `add_comment` 追问或追加衍生新条目）；
 - `spec-clarify status` / `list [筛选]` / `show <编号...>`：查询全局进度、按条件筛选或查看完整上下文；
-- `spec-clarify apply [编号...]` / `ack` / `reopen`：拉取已澄清未落地批次并回填文档或变更落地回执；
+- `spec-clarify apply [编号...] [--rev [修订ID]] [--label <展示名>]` / `ack` / `reopen`：拉取已澄清未落地批次并回填文档或变更落地回执（`--rev` 保留原有基线文档，按稀疏修订目录复制修正并接入 `revisions`）；
 - `spec-clarify help [子命令]`：查看子命令速查与参数说明。
 
 ### MCP 服务

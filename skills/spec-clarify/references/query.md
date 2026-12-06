@@ -21,7 +21,7 @@
    - **分组进度表**：`分组 | 总数 | 已澄清 | 待处理`（按待处理降序，已清空放后；纯静态无库仅输出 `分组 | 条目数`）。
    - **下一步建议**（仅列非零项，≤3 条）：
      - 纯静态无库 → 提示运行 `spec-clarify mcp` 配置远程 `/mcp` 或本地 MCP；
-     - `unappliedClarified > 0` → 提示运行 `spec-clarify apply` 落地回填；
+     - `unappliedClarified > 0` → 提示先运行 `spec-clarify review-answers` 复核澄清完整度与冲突，确认无误后再运行 `spec-clarify apply` 落地回填；
      - `stale > 0` 或 `awaitingReply > 0` → 提示通知归属方复核或回复；
      - `open > 0` → 提示运行 `spec-clarify list pending` 按严重度查看高优待处理项。
 
@@ -51,4 +51,4 @@
 
 ## 只读文档与修订差异查询（自然语言）
 
-当用户仅需只读查看项目文档列表、某修订版文档原文或版本 Diff（如“有哪些源文档和修订版”“看看 `login.md` 的 `v2` 改了什么”）时，优先直接调用 MCP `list_documents` / `get_document` / `diff_document` 回答（无 MCP 时读本地配置与对应文档 / `git diff`），无需启动 `revise` 增量复审流程。
+当用户仅需只读查看项目文档列表、某修订版文档原文或版本 Diff（如“有哪些源文档和修订版”“看看 `login.md` 的 `v2` 改了什么”）时，优先直接调用 MCP `list_documents` / `get_document` / `diff_document` 回答（无 MCP 时读本地配置与对应文档 / `git diff`），无需启动 `review --diff` 增量复审流程。

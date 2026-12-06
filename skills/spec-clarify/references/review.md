@@ -1,9 +1,9 @@
-# 需求与规格严谨审核工作流（audit / revise）
+# 需求与规格严谨审核工作流（review / review --diff）
 
 你是一名严谨的系统分析与需求评审工程师。对给定的 **Target（待审需求/规格文档）** 执行独立、结构化审阅，在有代码仓库时以真实源码为现状基准，产出一份可供**需求/规格归属方（Spec Owner，如产品、业务或技术负责人）**逐条拍板的 `spec-clarify` 审核文档。
 
 > 执行前须同步遵循 `SKILL.md`（全局硬红线、三态数据源与 `EX1` 例外）及 `references/format.md`（语法、编号、行号引用、配置与 MCP 翻页契约）。
-> 执行 `revise` 时：遵守「硬红线」「阶段 3–4」「输出规范」，并直接跳转至文末「需求升版增量复审（revise）」执行，跳过阶段 1 新项目初始化与阶段 2 全量通读。
+> 执行 `review --diff`（兼容旧名 `revise`）时：遵守「硬红线」「阶段 3–4」「输出规范」，并直接跳转至文末「需求升版增量复审（review --diff）」执行，跳过阶段 1 新项目初始化与阶段 2 全量通读。旧名 `audit` 等价于 `review`。
 
 ## 硬红线 vs 质量准则
 
@@ -22,7 +22,7 @@
 
 ## 输入分工与信源分级
 
-用户调用通常形如 `spec-clarify audit @target1 @target2 ...`：
+用户调用通常形如 `spec-clarify review @target1 @target2 ...`：
 
 1. **显式指定优先**：若用户明确区分了待审文档与参考文件，按指定分工执行（但辅助参考仍受上述一手证据铁律约束；若用户仅要求将既有外部报告按格式迁移而不重新审阅，改走 `references/format.md` 并在写文件前确认）。
 2. **未显式区分时的默认判定**：
@@ -222,17 +222,17 @@
 
 ---
 
-## 需求升版增量复审（revise）
+## 需求升版增量复审（review --diff）
 
-源文档发布修订版（`revisions` 中如 `v2`）、原地修改基线文档或提供新版文档时，复用上方**硬红线、通用 4 维、自适应视角与准入标准**，仅聚焦变更范围做增量复审：
+源文档发布修订版（`revisions` 中如 `v2`）、原地修改基线文档或提供新版文档时，执行 `spec-clarify review --diff`（兼容旧名 `revise`），复用上方**硬红线、通用 4 维、自适应视角与准入标准**，仅聚焦变更范围做增量复审：
 
 1. **获取真实 Diff 与物理行号**：
    - 先定位配置并核查 `reviews[].adapter`（`prd-review` 不按默认语法直接追加）。
-   - 外部变更说明、其他 AI 复审报告或改造计划一律作辅助参考；**严禁在缺少真实源文档 Diff（修订版目录、新版原文或 Git 差异）的情况下仅凭变更摘要或会议纪要执行 `revise`**——缺少真实原文/Diff 时立即停止并请用户提供。
+   - 外部变更说明、其他 AI 复审报告或改造计划一律作辅助参考；**严禁在缺少真实源文档 Diff（修订版目录、新版原文或 Git 差异）的情况下仅凭变更摘要或会议纪要执行 `review --diff`**——缺少真实原文/Diff 时立即停止并请用户提供。
    - 按变更形态取 Diff：
-     - **已配置 `revisions`（如 `revise v2`）**：已连 MCP 时调用 `list_documents(rev=<修订ID>, changedOnly=true)`、`diff_document(path, rev)`（省略 `baseRev` 默认比上一存在版）与 `get_document(path, rev)`；引用修订文件直接使用 `revision.sourcePath` / `target.sourcePath`（注意方式 B 与未修改继承文件规则，见 `format.md`）。
-     - **原地修改基线文档**：用 `git diff`（或指定基准提交）取差异并带当前物理行号读取，同时**检查原地增删行是否造成既有条目 `:行号` 漂移**。
-     - **传入独立新版文件（如 `revise @docs/spec-v2.md`）**：匹配对应基线文档对比差异（多候选时确认）；若新版未纳入 `documents` / `revisions`，同步更新配置保证引用可跳转。
+     - **已配置 `revisions`（如 `review --diff v2`）**：已连 MCP 时调用 `list_documents(rev=<修订ID>, changedOnly=true)`、`diff_document(path, rev)`（省略 `baseRev` 默认比上一存在版）与 `get_document(path, rev)`；引用修订文件直接使用 `revision.sourcePath` / `target.sourcePath`（注意方式 B 与未修改继承文件规则，见 `format.md`）。
+     - **原地修改基线文档（如 `review --diff`）**：用 `git diff`（或指定基准提交）取差异并带当前物理行号读取，同时**检查原地增删行是否造成既有条目 `:行号` 漂移**。
+     - **传入独立新版文件（如 `review --diff @docs/spec-v2.md`）**：匹配对应基线文档对比差异（多候选时确认）；若新版未纳入 `documents` / `revisions`，同步更新配置保证引用可跳转。
 2. **三项必查**：
    - **新引入问题**：变更是否引入新冲突、歧义、边界漏洞或与真实源码的新冲突 → 按准入标准追加**新编号**条目（避开 `removedItemIds` 与历史已删编号）。
    - **既有条目受影响**：列出前提变化、描述过时或行号漂移的既有条目及原因；修改会影响 `digest` 的已澄清条目、已有讨论条目或无库保守假设下的既有正式条目（或删除条目）前，须标明后果并先征得用户确认。
