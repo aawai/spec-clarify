@@ -173,9 +173,14 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
   check: {
     name: "check",
     summary: "校验项目配置、源文档、修订集、文件资源与审核文档（含确定性静态质检）",
-    usage: ["spec-clarify check [--strict] [--json] [-c <文件>]"],
+    usage: ["spec-clarify check [--strict] [--prd] [--json] [-c <文件>]"],
     options: [
       { flag: "--strict", description: "存在任何警告（warning）时同样返回非零退出码（适合 CI）" },
+      {
+        flag: "--prd",
+        description:
+          "启用面向业务/产品 PRD 的术语检查（对研发黑话与底层错误码发出 PRD_JARGON 警告）",
+      },
       { flag: "--json", description: "以 JSON 格式输出结构化诊断结果" },
       {
         flag: "-c, --config <文件>",
@@ -185,6 +190,7 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
     ],
     examples: [
       "npx spec-clarify check",
+      "npx spec-clarify check --strict --prd",
       "npx spec-clarify check --strict --json",
       "npx spec-clarify check -c examples/basic/spec-clarify.config.json",
     ],

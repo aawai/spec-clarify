@@ -732,6 +732,36 @@ test("M1 CLI suite: option whitelist, check --strict/--json, init flags, user re
       execFileAsync(process.execPath, [...TSX_ARGS, "check", "--strict", "--json"], { cwd: dir }),
     );
 
+    // 3b. check --prd detects PRD_JARGON and --prd is rejected on non-check commands
+    await writeFile(
+      join(dir, "review.md"),
+      "# 审核\n\n## 组\n\n### A1 正常\n\n- 严重度：高\n- 文档：specs/s.md\n\n:3 与现网白名单冲突，直接返回 400。\n\n### A2 另一条\n\n- 严重度：中\n- 文档：specs/s.md\n\n:3 另一条。\n",
+    );
+    const prdCheckOut = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "check", "--prd", "--json"],
+      { cwd: dir },
+    );
+    const prdCheckData = JSON.parse(prdCheckOut.stdout) as {
+      ok: boolean;
+      strictOk: boolean;
+      prd: boolean;
+      diagnostics: Array<{ code: string }>;
+    };
+    assert.equal(prdCheckData.ok, true);
+    assert.equal(prdCheckData.strictOk, false);
+    assert.equal(prdCheckData.prd, true);
+    assert.ok(prdCheckData.diagnostics.some((d) => d.code === "PRD_JARGON"));
+    await assert.rejects(
+      execFileAsync(process.execPath, [...TSX_ARGS, "check", "--strict", "--prd", "--json"], {
+        cwd: dir,
+      }),
+    );
+    await assert.rejects(
+      execFileAsync(process.execPath, [...TSX_ARGS, "export", "--prd"], { cwd: dir }),
+      /--prd/,
+    );
+
     // 4. user error ordering, rename, role --role, import CSV, list --json
     await assert.rejects(
       execFileAsync(process.execPath, [...TSX_ARGS, "user", "unknowncmd"], { cwd: dir }),

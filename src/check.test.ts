@@ -187,3 +187,240 @@ test("checkWorkspace warns on inline numbered body paragraphs only for markdown 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("checkWorkspace warns on readability and atomicity issues only for markdown adapter with zero false positives", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-check-readability-"));
+  try {
+    await mkdir(join(dir, "specs"), { recursive: true });
+    const specLines = Array.from({ length: 20 }, (_, i) => `第 ${i + 1} 行规格内容`).join("\n");
+    await writeFile(join(dir, "specs/order.md"), `# 订单\n\n${specLines}\n`);
+
+    const overpackedSuggestion =
+      "1) 统一修改订单导出字段并同步增加部门筛选规则与状态流转限制且补充异常重试逻辑和历史数据迁移方案并保留旧版接口兼容同时补全审批节点权限校验与通知模板配置（推荐）；2) 维持现状仅调整前端展示并另行排期处理导出字段、部门筛选、状态流转、权限校验、通知模板、审批规则与历史数据迁移等全部未决事项";
+    assert.ok(overpackedSuggestion.length > 140);
+
+    await writeFile(
+      join(dir, "review.md"),
+      `# 审核
+
+## 订单
+
+### O1 各类可读性与原子性警告
+- 严重度：高
+- 文档：specs/order.md
+- 建议：${overpackedSuggestion}
+
+**现状**：现有实现（\`src/orders/service.ts:42\`）按旧规则处理，且多处引用 :1、2、3、4、5、6 存在冲突（\`src/orders/routes.ts:18\`）。
+
+**待确认**：
+
+1. 第一项独立决策是什么？
+2. 第二项独立决策是什么？
+3. 第三项独立决策是什么？
+
+### O2 行内多问与字段密集行号
+- 严重度：中
+- 文档：specs/order.md
+- 建议：清理 :1、2、3、4、5、6 处冗余描述（推荐）
+
+**待确认**：1) 第一问？2) 第二问？3) 第三问？
+
+### O3 干净规范条目
+- 严重度：高
+- 文档：specs/order.md
+- 建议：1) 按自然月统计（推荐）；2) 按查询区间统计
+
+**现状**：:1、2、3、4、5 定义了统计窗口，但未说明跨月处理。调用 \`POST /api/v1/orders\` 时按默认规则返回（参考代码：\`src/orders/service.ts:42\`）。
+
+（参考代码：\`src/orders/service.ts:42\`、\`src/orders/routes.ts:18\`）
+
+\`\`\`ts
+// src/orders/service.ts:99
+const ok = true;
+\`\`\`
+
+**待确认**：
+
+1. 跨月查询时以哪种统计窗口为准？
+   - 方案 A：按自然月统计
+   - 方案 B：按查询区间统计
+2. 是否需要在页面顶部展示当前统计口径说明？
+`,
+    );
+
+    await writeFile(
+      join(dir, "prd-review.md"),
+      `# PRD 审核
+
+## 4. 未定义的共享规则
+
+### G1 共享规则
+
+现状：参考 \`src/orders/service.ts:42\`，涉及 order.md:1、2、3、4、5、6。
+
+**待确认**：
+
+1. 问题一？
+2. 问题二？
+3. 问题三？
+`,
+    );
+
+    await writeFile(
+      join(dir, "spec-clarify.config.json"),
+      JSON.stringify({
+        documents: ["specs/*.md"],
+        reviews: [
+          { path: "review.md" },
+          {
+            path: "prd-review.md",
+            adapter: "prd-review",
+            options: { modules: { "order.md": "O" } },
+          },
+        ],
+        severities: ["高", "中", "低"],
+      }),
+    );
+
+    const config = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
+    const workspace = await loadWorkspace(config);
+    const result = checkWorkspace(config, workspace);
+
+    assert.equal(result.ok, true);
+    assert.equal(result.strictOk, false);
+
+    // O1 triggers all 4 readability/atomicity warnings
+    const o1Diags = result.diagnostics.filter((d) => d.itemId === "O1");
+    assert.equal(o1Diags.filter((d) => d.code === "OVERPACKED_SUGGESTION").length, 1);
+    assert.equal(o1Diags.find((d) => d.code === "OVERPACKED_SUGGESTION")?.line, 8);
+    assert.equal(o1Diags.filter((d) => d.code === "INLINE_SOURCE_REF").length, 2);
+    assert.equal(o1Diags.filter((d) => d.code === "DENSE_LINE_REFS").length, 1);
+    assert.equal(o1Diags.filter((d) => d.code === "TOO_MANY_QUESTIONS").length, 1);
+
+    // O2 triggers DENSE_LINE_REFS in field and TOO_MANY_QUESTIONS for inline 3-question paragraph
+    const o2Diags = result.diagnostics.filter((d) => d.itemId === "O2");
+    assert.equal(o2Diags.filter((d) => d.code === "DENSE_LINE_REFS").length, 1);
+    assert.equal(o2Diags.filter((d) => d.code === "TOO_MANY_QUESTIONS").length, 1);
+
+    // O3 is clean: zero warnings
+    assert.deepEqual(
+      result.diagnostics.filter((d) => d.itemId === "O3"),
+      [],
+    );
+
+    // prd-review adapter is immune to the markdown-only readability warnings
+    assert.deepEqual(
+      result.diagnostics.filter((d) => d.itemId === "G1"),
+      [],
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("checkWorkspace detects OVERLONG_ITEM_TITLE, MATH_SET_SYMBOL, and opt-in PRD_JARGON cleanly", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-check-prd-"));
+  try {
+    await mkdir(join(dir, "specs"), { recursive: true });
+    await writeFile(join(dir, "specs/order.md"), "# 订单\n\n第 3 行规则。\n第 4 行规则。\n");
+
+    const overlongTitle =
+      "订单列表多条件部门筛选规则与历史导出字段范围及异常重试状态流转边界全面冲突说明";
+    assert.ok(overlongTitle.length > 36);
+
+    await writeFile(
+      join(dir, "review.md"),
+      `# 审核
+
+## 订单
+
+### P1 ${overlongTitle}
+- 严重度：高
+- 文档：specs/order.md
+- 建议：1) 按目标部门 ∪ 协作部门合并展示（推荐）；2) 仅按目标部门展示
+
+**现状**：:3 未定义过滤语义，与现网白名单规则冲突，直接返回 400（参考代码：\`src/orders/service.ts:12\`）。
+
+### P2 干净业务条目含普通数字与代码
+- 严重度：中
+- 文档：specs/order.md
+- 建议：1) 单次导出上限 5000 条、备注限 500 字（推荐）；2) 金额超过 400 元需复核
+
+**现状**：:4 规定备注最长 500 字、满 400 元包邮；行内代码 \`A ∪ B\` 与 \`现网返回 500\` 不应误报。
+
+（参考代码：现网实现 \`src/orders/service.ts:20\`）
+
+\`\`\`text
+现网返回 500，集合 A ∩ B
+\`\`\`
+`,
+    );
+
+    await writeFile(
+      join(dir, "prd-review.md"),
+      `# PRD 审核
+
+## 4. 未定义的共享规则
+
+### G1 现网投影视图白名单与超长标题示例一二三四五六七八九十一二三四五六七八九十
+
+现状：按目标归属 ∪ 协作归属计算，返回 400。
+`,
+    );
+
+    await writeFile(
+      join(dir, "spec-clarify.config.json"),
+      JSON.stringify({
+        documents: ["specs/*.md"],
+        reviews: [
+          { path: "review.md" },
+          {
+            path: "prd-review.md",
+            adapter: "prd-review",
+            options: { modules: { "order.md": "O" } },
+          },
+        ],
+        severities: ["高", "中", "低"],
+      }),
+    );
+
+    const config = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
+    const workspace = await loadWorkspace(config);
+
+    // Default mode (prd: false): flags OVERLONG_ITEM_TITLE and MATH_SET_SYMBOL, not PRD_JARGON
+    const defaultResult = checkWorkspace(config, workspace);
+    assert.equal(defaultResult.ok, true);
+    assert.equal(defaultResult.strictOk, false);
+    const p1Default = defaultResult.diagnostics.filter((d) => d.itemId === "P1");
+    assert.equal(p1Default.filter((d) => d.code === "OVERLONG_ITEM_TITLE").length, 1);
+    assert.equal(p1Default.filter((d) => d.code === "MATH_SET_SYMBOL").length, 1);
+    assert.equal(p1Default.filter((d) => d.code === "PRD_JARGON").length, 0);
+    assert.deepEqual(
+      defaultResult.diagnostics.filter((d) => d.itemId === "P2"),
+      [],
+    );
+    assert.deepEqual(
+      defaultResult.diagnostics.filter((d) => d.itemId === "G1"),
+      [],
+    );
+
+    // PRD mode (prd: true): additionally flags PRD_JARGON on P1, still zero false positives on P2 & G1
+    const prdResult = checkWorkspace(config, workspace, { prd: true });
+    const p1Prd = prdResult.diagnostics.filter((d) => d.itemId === "P1");
+    const jargonDiags = p1Prd.filter((d) => d.code === "PRD_JARGON");
+    assert.equal(jargonDiags.length, 1);
+    assert.match(jargonDiags[0]?.message ?? "", /现网/);
+    assert.match(jargonDiags[0]?.message ?? "", /白名单/);
+    assert.match(jargonDiags[0]?.message ?? "", /返回 400/);
+    assert.deepEqual(
+      prdResult.diagnostics.filter((d) => d.itemId === "P2"),
+      [],
+    );
+    assert.deepEqual(
+      prdResult.diagnostics.filter((d) => d.itemId === "G1"),
+      [],
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

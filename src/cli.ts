@@ -47,9 +47,10 @@ async function main(argv: string[]) {
       const configPath = values.config ?? DEFAULT_CONFIG_FILE;
       const config = await loadProjectConfig(configPath);
       const workspace = await loadWorkspace(config);
-      const report = checkWorkspace(config, workspace);
+      const prd = Boolean(values.prd);
+      const report = checkWorkspace(config, workspace, { prd });
       const strict = Boolean(values.strict);
-      process.stdout.write(`${JSON.stringify({ configPath, strict, ...report }, null, 2)}\n`);
+      process.stdout.write(`${JSON.stringify({ configPath, strict, prd, ...report }, null, 2)}\n`);
       if (strict ? !report.strictOk : !report.ok) process.exitCode = 1;
       return;
     }

@@ -410,10 +410,11 @@ export async function runUiCommand(parsed: ParsedCliArgs): Promise<void> {
     case "check": {
       const config = await getConfig();
       const workspace = await loadWorkspace(config);
-      const report = checkWorkspace(config, workspace);
+      const prd = Boolean(values.prd);
+      const report = checkWorkspace(config, workspace, { prd });
       const strict = Boolean(values.strict);
       if (values.json) {
-        writeJson({ configPath, strict, ...report });
+        writeJson({ configPath, strict, prd, ...report });
       } else {
         printView(
           <CheckView

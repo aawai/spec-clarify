@@ -22,7 +22,19 @@ export type DiagnosticCode =
   | "EXCERPT_TRUNCATED"
   | "FALLBACK_ASSET"
   | "UNDECLARED_ASSET_REF"
-  | "INLINE_NUMBERED_LIST";
+  | "INLINE_NUMBERED_LIST"
+  | "INLINE_SOURCE_REF"
+  | "OVERPACKED_SUGGESTION"
+  | "TOO_MANY_QUESTIONS"
+  | "DENSE_LINE_REFS"
+  | "MATH_SET_SYMBOL"
+  | "OVERLONG_ITEM_TITLE"
+  | "PRD_JARGON";
+
+export interface CheckOptions {
+  /** Enable business/product PRD jargon & leaked HTTP error code checks (`PRD_JARGON`). */
+  prd?: boolean;
+}
 
 export interface CheckDiagnostic {
   severity: DiagnosticSeverity;
@@ -59,6 +71,10 @@ export interface CheckResult {
 
 const MAX_EXCERPT_WINDOW_LINES = 40;
 const EXCERPT_CONTEXT_LINES = 3;
+const MAX_SUGGESTION_CHARS = 140;
+const MAX_CONFIRM_QUESTIONS = 2;
+const MAX_INLINE_REF_ITEMS = 5;
+const MAX_ITEM_TITLE_CHARS = 36;
 
 const REF_RE =
   /(?<![A-Za-z0-9_:/.@-])(?:(\p{L}{1,4}@)?(?:(@\/)?((?:[\p{L}\p{N}_.-]+\/)*[\p{L}\p{N}_.-]+\.md))?:(\d+(?:[–-]\d+)?(?:(?:、|,\s*)\d+(?:[–-]\d+)?)*)|(@\/)?((?:[\p{L}\p{N}_.-]+\/)*[\p{L}\p{N}_.-]+\.md)(?![A-Za-z0-9_./-]|:\d))/gu;
@@ -69,8 +85,43 @@ const BACKTICK_REF_RE =
 const META_LINE_RE = /^- ([^:：\n]{1,20})[:：]\s*(.*)$/;
 const BUILTIN_META_KEYS = new Set(["严重度", "severity", "文档", "document", "相关", "related"]);
 const SINGLETON_META_KEYS = new Set(["严重度", "severity", "文档", "document"]);
+const SUGGESTION_FIELD_KEYS = new Set(["建议", "suggestion"]);
 const SUSPICIOUS_HEADING_RE =
   /^(?:#{4,6}\s+([A-Za-z][A-Za-z0-9_-]*)\s+\S|###([A-Za-z][A-Za-z0-9_-]*)\s+\S)/;
+const SOURCE_CODE_REF_RE =
+  /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|php|cs|cpp|c|h|hpp|sql|vue|svelte|swift|scala|sh):[0-9][0-9–—\-、,]*$/u;
+const TRAILING_SOURCE_NOTE_RE =
+  /(?:[（(]\s*(?:参考代码|参考源码|源码参考|代码参考|参考实现|源码|source|code\s*ref)\s*[:：][^）)]*[）)]\s*[。.]?\s*)$/iu;
+const STANDALONE_SOURCE_NOTE_RE =
+  /^(?:\*\*)?(?:参考代码|参考源码|源码参考|代码参考|参考实现|源码|source|code\s*ref)(?:\*\*)?\s*[:：]/iu;
+const CONFIRM_LEAD_RE =
+  /^(?:\*{1,2}|_{1,2})?\s*待确认(?:问题|事项)?\s*(?:\*{1,2}|_{1,2})?\s*[:：]?/u;
+const MATH_SET_SYMBOL_RE = /[∪∩]/gu;
+const PRD_SKIP_FIELD_KEYS = new Set(["文档", "document", "相关", "related"]);
+const PRD_JARGON_TERMS_RE =
+  /(?:现网|契约|强约束|强校验|硬编码|兜底|幂等|在途|回刷|切流|白名单|过滤语义|组合语义|交集语义|投影视图|双写|钳位|流式导出|非级联外键|部分唯一索引|CHECK\s*约束|SET\s+NULL|落库|互搏)/gu;
+const PRD_HTTP_CODE_RE =
+  /(?:(?:返回|报|报错|状态码|HTTP|触发|直接|拒绝|拦截|失败|错误|冲突|崩溃)\s*(?:400|403|409|500)(?![0-9])|(?<![0-9])(?:400|403|409|500)\s*(?:错误|报错|拒绝|拦截|失败|冲突|崩溃))/gu;
+
+function collectPrdJargonHits(text: string): string[] {
+  const hits: string[] = [];
+  const seen = new Set<string>();
+  for (const re of [PRD_JARGON_TERMS_RE, PRD_HTTP_CODE_RE]) {
+    for (const match of text.matchAll(re)) {
+      const term = match[0].trim();
+      if (term && !seen.has(term)) {
+        seen.add(term);
+        hits.push(term);
+      }
+    }
+  }
+  return hits;
+}
+
+function formatPrdJargonPreview(hits: readonly string[]): string {
+  const preview = hits.slice(0, 4).join("、");
+  return hits.length > 4 ? `${preview} 等` : preview;
+}
 
 const md = new MarkdownIt({ html: false, linkify: false });
 
@@ -139,6 +190,11 @@ function inspectMarkdownText(
     collectedRefs: DocRef[];
     seenUndeclaredAssets: Set<string>;
     checkInlineNumberedLists?: boolean;
+    checkSourceRefs?: boolean;
+    checkDenseLineRefs?: boolean;
+    checkTooManyQuestions?: boolean;
+    checkMathSetSymbols?: boolean;
+    checkPrdJargon?: boolean;
   },
 ): void {
   const tokens = md.parse(text, {});
@@ -155,7 +211,15 @@ function inspectMarkdownText(
     collectedRefs,
     seenUndeclaredAssets,
     checkInlineNumberedLists,
+    checkSourceRefs,
+    checkDenseLineRefs,
+    checkTooManyQuestions,
+    checkMathSetSymbols,
+    checkPrdJargon,
   } = opts;
+  const seenInlineSourceRefs = new Set<string>();
+  const seenMathSymbolLines = new Set<number>();
+  const seenPrdJargonLines = new Set<number>();
 
   for (let i = 0; i < tokens.length; i++) {
     const block = tokens[i];
@@ -188,10 +252,71 @@ function inspectMarkdownText(
       }
     }
 
+    if (
+      checkTooManyQuestions &&
+      (block.type === "paragraph_open" || block.type === "heading_open") &&
+      block.level === 0 &&
+      !block.hidden &&
+      tokens[i + 1]?.type === "inline" &&
+      (tokens[i + 2]?.type === "paragraph_close" || tokens[i + 2]?.type === "heading_close")
+    ) {
+      const inlineText = tokens[i + 1]!.content.trim();
+      if (CONFIRM_LEAD_RE.test(inlineText)) {
+        if (block.type === "paragraph_open") {
+          const split = splitNumberedField(inlineText);
+          if (split && split.items.length > MAX_CONFIRM_QUESTIONS) {
+            diagnostics.push({
+              severity: "warning",
+              code: "TOO_MANY_QUESTIONS",
+              file,
+              line: block.map ? baseLine + block.map[0] : baseLine,
+              itemId,
+              message: `条目 ${itemId} 的「待确认」包含 ${split.items.length} 个独立编号问题（建议每条 1–2 问），疑似复合条目未拆分`,
+              suggestion: "遵循“一条一决策”原则，将独立决策点拆分为多个条目并用「- 相关：」关联",
+            });
+          }
+        }
+        const nextList = tokens[i + 3];
+        if (nextList?.type === "ordered_list_open" && nextList.level === 0) {
+          let questionCount = 0;
+          for (let j = i + 4; j < tokens.length; j++) {
+            const t = tokens[j];
+            if (!t) break;
+            if (t.type === "ordered_list_close" && t.level === nextList.level) break;
+            if (t.type === "list_item_open" && t.level === nextList.level + 1) {
+              questionCount++;
+            }
+          }
+          if (questionCount > MAX_CONFIRM_QUESTIONS) {
+            diagnostics.push({
+              severity: "warning",
+              code: "TOO_MANY_QUESTIONS",
+              file,
+              line: nextList.map ? baseLine + nextList.map[0] : baseLine,
+              itemId,
+              message: `条目 ${itemId} 的「待确认」包含 ${questionCount} 个独立编号问题（建议每条 1–2 问），疑似复合条目未拆分`,
+              suggestion: "遵循“一条一决策”原则，将独立决策点拆分为多个条目并用「- 相关：」关联",
+            });
+          }
+        }
+      }
+    }
+
     if (block.type !== "inline" || !block.children) continue;
     const line = block.map ? baseLine + block.map[0] : baseLine;
+    const trimmedContent = block.content.trim();
+    const unwrappedContent = trimmedContent
+      .replace(/^[（(]\s*/, "")
+      .replace(/\s*[）)]\s*[。.]?$/, "")
+      .trim();
+    const isStandaloneSourceNote = STANDALONE_SOURCE_NOTE_RE.test(unwrappedContent);
+    const mainProse =
+      checkSourceRefs && !isStandaloneSourceNote
+        ? block.content.replace(TRAILING_SOURCE_NOTE_RE, "")
+        : "";
     let currentFile = defaultDoc;
     let linkDepth = 0;
+    const plainTextParts: string[] = [];
 
     for (const child of block.children) {
       if (child.type === "link_open") {
@@ -239,11 +364,31 @@ function inspectMarkdownText(
               message: `条目 ${itemId} 以反引号引用了本地资源 \`${onDisk}\`，但该文件未包含在 assets 配置中`,
               suggestion: `在 spec-clarify.config.json 的 assets 中补充该路径或其目录 glob`,
             });
+          } else if (
+            !onDisk &&
+            checkSourceRefs &&
+            SOURCE_CODE_REF_RE.test(content) &&
+            mainProse.includes(child.content)
+          ) {
+            const sourceKey = `${itemId}:${line}:${content}`;
+            if (!seenInlineSourceRefs.has(sourceKey)) {
+              seenInlineSourceRefs.add(sourceKey);
+              diagnostics.push({
+                severity: "warning",
+                code: "INLINE_SOURCE_REF",
+                file,
+                line,
+                itemId,
+                message: `条目 ${itemId} 在正文主句中嵌入了源码锚点 \`${content}\`，可能干扰业务阅读`,
+                suggestion: `先用业务语言描述当前系统行为，将源码锚点统一附在「现状」末尾括注或独立尾行（如 （参考代码：\`${content}\`））`,
+              });
+            }
           }
         }
         continue;
       }
       if (child.type !== "text" || linkDepth > 0) continue;
+      plainTextParts.push(child.content);
 
       let cursor = 0;
       for (const match of child.content.matchAll(REF_RE)) {
@@ -309,6 +454,18 @@ function inspectMarkdownText(
         }
 
         const listParts = (list ?? "").split(/(、|,\s*)/);
+        const refCount = Math.ceil(listParts.length / 2);
+        if (checkDenseLineRefs && refCount > MAX_INLINE_REF_ITEMS) {
+          diagnostics.push({
+            severity: "warning",
+            code: "DENSE_LINE_REFS",
+            file,
+            line,
+            itemId,
+            message: `条目 ${itemId} 单处行号引用 "${match[0]}" 连续列举了 ${refCount} 处离散行号，易打断阅读流`,
+            suggestion: "精选 2–3 处最核心的定义或冲突行号并在正文说明“等处”，避免单处堆砌过多行号",
+          });
+        }
         for (let idx = 0; idx < listParts.length; idx += 2) {
           const range = listParts[idx] ?? "";
           const [start = 0, end = start] = range.split(/[–-]/).map(Number);
@@ -329,6 +486,44 @@ function inspectMarkdownText(
       }
       const trailing = child.content.slice(cursor);
       if (/[；;]/.test(trailing)) currentFile = defaultDoc;
+    }
+
+    if (plainTextParts.length > 0 && (checkMathSetSymbols || checkPrdJargon)) {
+      const joinedPlain = plainTextParts.join("");
+      if (checkMathSetSymbols && !seenMathSymbolLines.has(line)) {
+        const symbols = [
+          ...new Set([...joinedPlain.matchAll(MATH_SET_SYMBOL_RE)].map((m) => m[0])),
+        ];
+        if (symbols.length > 0) {
+          seenMathSymbolLines.add(line);
+          diagnostics.push({
+            severity: "warning",
+            code: "MATH_SET_SYMBOL",
+            file,
+            line,
+            itemId,
+            message: `条目 ${itemId} 正文/字段使用了数学集合符号（${symbols.join("、")}），非技术读者不易直接理解`,
+            suggestion: "改用直白业务表达（如“合并包含（A 和 B 都算）”“同时满足（A 且 B）”）",
+          });
+        }
+      }
+      if (checkPrdJargon && !isStandaloneSourceNote && !seenPrdJargonLines.has(line)) {
+        const prosePlain = joinedPlain.replace(TRAILING_SOURCE_NOTE_RE, "");
+        const hits = collectPrdJargonHits(prosePlain);
+        if (hits.length > 0) {
+          seenPrdJargonLines.add(line);
+          diagnostics.push({
+            severity: "warning",
+            code: "PRD_JARGON",
+            file,
+            line,
+            itemId,
+            message: `条目 ${itemId} 在业务/产品模式（--prd）下包含研发术语或底层错误码（${formatPrdJargonPreview(hits)}），可能影响业务读者理解`,
+            suggestion:
+              "改写为直白业务语言（如“现有系统”“规则”“具体字段清单”“提交会报错失败”），底层代码细节仅放末尾参考代码附注",
+          });
+        }
+      }
     }
   }
 }
@@ -404,6 +599,19 @@ function inspectRawMarkdownItemSource(
           seenSingleton.set(canonical, lineNo);
         }
       }
+      if (SUGGESTION_FIELD_KEYS.has(key) && val.length > MAX_SUGGESTION_CHARS) {
+        const label = meta[1]?.trim() ?? key;
+        diagnostics.push({
+          severity: "warning",
+          code: "OVERPACKED_SUGGESTION",
+          file: item.group.source,
+          line: lineNo,
+          itemId: item.id,
+          message: `条目 ${item.id} 的「${label}」字段长达 ${val.length} 字（超过 ${MAX_SUGGESTION_CHARS} 字），可能在一项建议中捆绑了多个独立决策`,
+          suggestion:
+            "精简为当前单一决策的 2–3 个简短互斥选项（建议 ≤100 字）；若包含多个独立问题请拆分为独立条目",
+        });
+      }
       if (canonical === "相关" && val) {
         const tokens = val
           .split(/[^\p{L}\p{N}_-]+/u)
@@ -472,9 +680,14 @@ function inspectRawMarkdownItemSource(
  * Runs deterministic static quality checks across a loaded workspace: reference validity, line
  * bounds, metadata pitfalls, unknown severities, excerpt truncation, and undeclared assets.
  */
-export function checkWorkspace(config: ProjectConfig, workspace: Workspace): CheckResult {
+export function checkWorkspace(
+  config: ProjectConfig,
+  workspace: Workspace,
+  options: CheckOptions = {},
+): CheckResult {
   const diagnostics: CheckDiagnostic[] = [];
   const { review, reviews, documents, assets } = workspace;
+  const prdMode = Boolean(options.prd);
 
   const knownItemIds = new Set(review.items.map((item) => item.id));
   const configuredSeverities = new Set(config.severities);
@@ -522,6 +735,33 @@ export function checkWorkspace(config: ProjectConfig, workspace: Workspace): Che
 
     // 3. Raw markdown adapter structural checks
     const isMarkdownAdapter = reviewAdapterByPath.get(item.group.source) === "markdown";
+    const trimmedTitle = item.title.trim();
+    if (isMarkdownAdapter && trimmedTitle.length > MAX_ITEM_TITLE_CHARS) {
+      diagnostics.push({
+        severity: "warning",
+        code: "OVERLONG_ITEM_TITLE",
+        file: item.group.source,
+        line: item.line,
+        itemId: item.id,
+        message: `条目 ${item.id} 标题长达 ${trimmedTitle.length} 字（超过 ${MAX_ITEM_TITLE_CHARS} 字），可能在一项中打包了多个无关主题`,
+        suggestion: "压缩为 ≤24 字的单议题标题；若包含多个独立决策请拆分为多个条目",
+      });
+    }
+    if (isMarkdownAdapter && prdMode) {
+      const titleHits = collectPrdJargonHits(trimmedTitle);
+      if (titleHits.length > 0) {
+        diagnostics.push({
+          severity: "warning",
+          code: "PRD_JARGON",
+          file: item.group.source,
+          line: item.line,
+          itemId: item.id,
+          message: `条目 ${item.id} 标题在业务/产品模式（--prd）下包含研发术语或底层错误码（${formatPrdJargonPreview(titleHits)}），可能影响业务读者理解`,
+          suggestion:
+            "改写为直白业务语言（如“现有系统”“规则”“具体字段清单”“提交会报错失败”），底层代码细节仅放末尾参考代码附注",
+        });
+      }
+    }
     let bodyStartLine: number | undefined;
     if (isMarkdownAdapter) {
       const rawLines = reviewLinesByPath.get(item.group.source);
@@ -546,6 +786,12 @@ export function checkWorkspace(config: ProjectConfig, workspace: Workspace): Che
         diagnostics,
         collectedRefs,
         seenUndeclaredAssets,
+        checkDenseLineRefs: isMarkdownAdapter,
+        checkMathSetSymbols: isMarkdownAdapter,
+        checkPrdJargon:
+          isMarkdownAdapter &&
+          prdMode &&
+          !PRD_SKIP_FIELD_KEYS.has(field.label.trim().toLowerCase()),
       });
     }
     if (item.body) {
@@ -562,6 +808,11 @@ export function checkWorkspace(config: ProjectConfig, workspace: Workspace): Che
         collectedRefs,
         seenUndeclaredAssets,
         checkInlineNumberedLists: isMarkdownAdapter,
+        checkSourceRefs: isMarkdownAdapter,
+        checkDenseLineRefs: isMarkdownAdapter,
+        checkTooManyQuestions: isMarkdownAdapter,
+        checkMathSetSymbols: isMarkdownAdapter,
+        checkPrdJargon: isMarkdownAdapter && prdMode,
       });
     }
 

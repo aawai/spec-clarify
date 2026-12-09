@@ -138,4 +138,4 @@ description: 执行 spec-clarify 澄清工作流：配置 MCP 接入（mcp）、
    - **状态 2（无 MCP + 本地 SQLite 文件已存在）**：确认配置 `database` 解析后的文件在磁盘上真实存在后，方可用 `export` / `ack` / `reopen`；**严禁**将仓库里历史残留的静态导出 Markdown 当作实时状态（除非用户显式指定该离线文件并标明快照性质）。
    - **状态 3（无 MCP + 本地 SQLite 文件不存在）**：只读 `export`、`user list` 与只读 `mcp` 虽不会静默建空库，但仍看不到远程站点的在线记录——**严禁**执行本地写命令（`ack` / `reopen` / `mcp --write`）或将本地空结果误判为远程项目全未澄清。此时对既有审核文档中的正式条目遵循**保守假设（Fail-Safe）**，一律按“可能已在线澄清”对待——修改会改变 `digest` 的字段/正文或删除前须列清单请用户确认（唯独 `spec-clarify init` 生成的初始占位模板 `### EX1 示例待澄清项` 在首次正式审阅时可直接替换）。
 3. **编号、格式与 MCP 契约归口**：所有审核文档编写、行号引用、`digest` 触发条件、配置 schema 与 MCP 翻页/回执规则以 [references/format.md](./references/format.md) 为唯一权威标准。条目编号全局唯一且**发布后绝不改动或复用**（含历史已删编号）。
-4. **改后必校验**：新建或修改审核文档与配置后，必须运行 `npx --no-install -- spec-clarify check -c <配置文件>` 通过后再交付。
+4. **改后必校验（`--strict` 强卡点）**：新建或修改审核文档与配置后，必须运行 `npx --no-install -- spec-clarify check --strict -c <配置文件>`（审阅业务/产品 PRD 时加 `--prd`）；全新项目须退出码 0 零警告，增量项目须确保**本次新增与未澄清条目 0 warning**（老项目存量已澄清条目严禁静默改写以免触发「需复核」，在汇报中注明即可）。
