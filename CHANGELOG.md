@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-09
+
+### Added
+
+- `spec-clarify check`（`checkWorkspace`）针对默认 `markdown` 适配器新增 6 项通用静态可读性与原子性警告：正文主句嵌入源码锚点（`INLINE_SOURCE_REF`）、单行「建议」字段过长疑似捆绑多决策（`OVERPACKED_SUGGESTION`，>140 字）、「待确认」包含 ≥3 个独立编号问题（`TOO_MANY_QUESTIONS`）、单处连续堆砌 ≥6 处离散行号（`DENSE_LINE_REFS`）、条目标题过长（`OVERLONG_ITEM_TITLE`，>36 字）以及正文/字段使用数学集合符号 `∪`/`∩`（`MATH_SET_SYMBOL`）。
+- `spec-clarify check` 新增可选 `--prd` 选项（对应库 API `CheckOptions.prd`），启用面向业务/产品 PRD 的术语静态检查（`PRD_JARGON`），拦截标题、字段与正文中的研发/运维黑话及带报错上下文的底层 HTTP 状态码，对普通数字单位、代码块、末尾参考代码附注与非 PRD 技术规格零误报。
+
+### Changed
+
+- 升级内置 `spec-clarify` Skill（`SKILL.md`、`review.md`、`format.md`、`lint.md`、`review-answers.md`）的面向业务读者写作与质检规范：明确“一条一决策”量化门槛（标题 ≤24 字、待确认 1–2 问、建议 ≤100 字且互斥可拍板、禁止跨主题打包与明显笔误混写），扩充禁用工程抽象词、数学集合符号与底层表字段/HTTP 状态码外泄规范，要求真实业务词举例、开放清单先给默认推荐项、行号精选与自包含写作（禁用增量日记腔与内部澄清流水号），补充多文档大项目分批审阅防压缩策略，并将交付校验升级为 `check --strict [--prd]` 强卡点（附存量已澄清条目防误触发「需复核」豁免规则）及「业务读者 5 问门禁」。
+
 ## [0.8.0] - 2026-12-06
 
 ### Added

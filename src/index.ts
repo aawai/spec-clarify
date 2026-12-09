@@ -2,6 +2,7 @@ export type { AssetKind } from "./assets.js";
 export {
   checkWorkspace,
   type CheckDiagnostic,
+  type CheckOptions,
   type CheckResult,
   type CheckSummary,
   type DiagnosticCode,

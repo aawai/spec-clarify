@@ -107,6 +107,7 @@ const CLI_OPTIONS = {
   scopes: { type: "string" },
   "expires-days": { type: "string" },
   strict: { type: "boolean" },
+  prd: { type: "boolean" },
   json: { type: "boolean" },
   status: { type: "string" },
   group: { type: "string" },
@@ -148,7 +149,7 @@ const COMMAND_ALLOWED_OPTIONS: Record<KnownCommand, ReadonlySet<CliOptionName>> 
     "mcp-token",
     "help",
   ]),
-  check: new Set(["config", "strict", "json", "help"]),
+  check: new Set(["config", "strict", "prd", "json", "help"]),
   export: new Set(["config", "output", "status", "group", "applied", "severity", "q", "help"]),
   backup: new Set(["config", "json", "help"]),
   ack: new Set(["config", "clarification", "by", "note", "input", "json", "help"]),
@@ -211,6 +212,7 @@ export interface ParsedCliArgs {
     scopes?: string;
     "expires-days"?: string;
     strict?: boolean;
+    prd?: boolean;
     json?: boolean;
     status?: string;
     group?: string;
