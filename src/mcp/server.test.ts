@@ -1030,3 +1030,120 @@ test("M4.2 MCP PAT scopes, new tools (get_items, assets, activity, search_docume
     }
   });
 });
+
+test("MCP add_comment supports explicit needsReply for admin follow-ups and engineer opt-out", async () => {
+  await withFixture(async ({ config, entries, users, tokens, pmId }) => {
+    const adminUser = await users.create({
+      username: "admin2",
+      displayName: "管理员",
+      role: "admin",
+      passwordHash: await hashPassword("admin123456"),
+    });
+    const devUser = (await users.byUsername("dev"))!;
+    const adminPat = await tokens.create({
+      userId: adminUser.id,
+      name: "Admin Review",
+      scopes: ["read", "comment", "resolve"],
+    });
+    const devPat = await tokens.create({
+      userId: devUser.id,
+      name: "Dev Review",
+      scopes: ["read", "comment"],
+    });
+    const app = createApp({ config, entries, users, tokens });
+    const l1Initial = await getItem({ config, entries }, "L1");
+    assert.ok(l1Initial?.digest);
+    const clarified = await entries.add({
+      itemId: "L1",
+      kind: "clarification",
+      userId: pmId,
+      body: "锁定 30 分钟",
+      itemDigest: l1Initial.digest,
+      baseClarificationId: 0,
+    });
+    assert.ok(clarified.ok);
+
+    const connectWithPat = async (token: string) => {
+      const client = new Client({ name: "test-client", version: "1.0.0" });
+      const transport = new StreamableHTTPClientTransport(new URL("http://localhost/mcp"), {
+        fetch: async (input, init) =>
+          app.request(input instanceof Request ? input : String(input), init),
+        requestInit: { headers: { Authorization: `Bearer ${token}` } },
+      });
+      await client.connect(transport);
+      return client;
+    };
+
+    const adminClient = await connectWithPat(adminPat.token);
+    const devClient = await connectWithPat(devPat.token);
+    try {
+      // Admin comment with needsReply=true triggers awaitingReply on already-clarified L1.
+      const adminFollowUp = parseToolJson<{
+        ok: boolean;
+        entry: { id: number; needsReply?: boolean };
+      }>(
+        (await adminClient.callTool({
+          name: "add_comment",
+          arguments: {
+            itemId: "L1",
+            body: "管理员通过 MCP 发起追问",
+            needsReply: true,
+          },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.equal(adminFollowUp.ok, true);
+      assert.equal(adminFollowUp.entry.needsReply, true);
+
+      const l1AfterAdmin = parseToolJson<{
+        awaitingReply?: boolean;
+        entries: Array<{ id: number; needsReply?: boolean }>;
+      }>(
+        (await adminClient.callTool({
+          name: "get_item",
+          arguments: { id: "L1" },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.equal(l1AfterAdmin.awaitingReply, true);
+      assert.equal(
+        l1AfterAdmin.entries.find((e) => e.id === adminFollowUp.entry.id)?.needsReply,
+        true,
+      );
+
+      // Clear awaitingReply with discussion ack, then verify engineer needsReply=false does NOT re-trigger.
+      const acked = await entries.ackDiscussion({
+        itemId: "L1",
+        userId: adminUser.id,
+        afterEntryId: adminFollowUp.entry.id,
+        note: "已答复",
+      });
+      assert.ok(acked.ok);
+
+      const devNote = parseToolJson<{
+        ok: boolean;
+        entry: { id: number; needsReply?: boolean };
+      }>(
+        (await devClient.callTool({
+          name: "add_comment",
+          arguments: {
+            itemId: "L1",
+            body: "收到，无需回复",
+            needsReply: false,
+          },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.equal(devNote.ok, true);
+      assert.equal(devNote.entry.needsReply, false);
+
+      const l1AfterDevNote = parseToolJson<{ awaitingReply?: boolean }>(
+        (await devClient.callTool({
+          name: "get_item",
+          arguments: { id: "L1" },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.equal(l1AfterDevNote.awaitingReply, false);
+    } finally {
+      await adminClient.close();
+      await devClient.close();
+    }
+  });
+});

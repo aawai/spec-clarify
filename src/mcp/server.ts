@@ -402,6 +402,12 @@ export function createMcpServer(ctx: McpContext, options: CreateMcpServerOptions
             })
             .optional()
             .describe("可选：锚定到源文档具体行号的行内评论"),
+          needsReply: z
+            .boolean()
+            .optional()
+            .describe(
+              "可选：是否将该评论标记为「待回复」追问（默认：engineer 为 true，product/admin 为 false）",
+            ),
         },
         annotations: WRITE_ANNOTATIONS,
       },

@@ -19,8 +19,8 @@ export const STATUSES = Object.keys(STATUS_LABELS) as ItemStatus[];
 export interface ItemState {
   status: ItemStatus;
   /**
-   * A question from a non-clarifier role arrived after the latest clarification and latest
-   * discussion acknowledgement, so someone awaits an answer.
+   * A follow-up comment marked as needing a reply arrived after the latest clarification and
+   * latest discussion acknowledgement, so someone awaits an answer.
    */
   awaitingReply: boolean;
   /** Whether the latest clarification has an active applied resolution against the current item text. */

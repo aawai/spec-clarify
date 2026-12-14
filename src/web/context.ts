@@ -196,6 +196,14 @@ export const EntryForm = z.object({
       .min(1, "回复目标无效，请刷新后重试")
       .optional(),
   ),
+  needsReply: z.preprocess(
+    (value) => (value === "" || value === undefined ? undefined : value),
+    z
+      .enum(["0", "1", "true", "false", "on"], { error: "追问标记无效，请刷新后重试" })
+      .transform((value) => value === "1" || value === "true" || value === "on")
+      .optional(),
+  ),
+  needsReplyPresent: z.literal("1").optional(),
 });
 
 export const ReconfirmForm = z.object({
@@ -329,6 +337,7 @@ export interface FormState {
   conflictLatest?: Entry;
   anchor?: { path: string; line: number };
   replyTo?: number;
+  needsReply?: boolean;
 }
 
 export interface Receipt {

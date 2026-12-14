@@ -1,4 +1,4 @@
-import { isRole, type Role } from "./users.js";
+import { canClarify, isRole, type Role } from "./users.js";
 import type { Client, Row } from "@libsql/client";
 
 export type EntryKind = "clarification" | "comment";
@@ -69,7 +69,7 @@ export interface DiscussionAck {
 export interface NewDiscussionAck {
   itemId: string;
   userId: number;
-  /** Optimistic check: must match the latest active non-clarifier comment ID on this item. */
+  /** Optimistic check: must match the latest active question comment ID (`needsReply`) on this item. */
   afterEntryId: number;
   note?: string;
 }
@@ -117,8 +117,23 @@ export interface Entry {
   createdAt: string;
   /** Optional target entry ID within the same item that this entry replies to. */
   replyToId?: number;
+  /**
+   * For comments: whether this comment requests a reply and triggers `awaitingReply`.
+   * Legacy records without an explicit flag fall back to `!canClarify(author.role)`.
+   */
+  needsReply?: boolean;
   /** Present when a comment has been retracted via append-only retraction log. */
   retracted?: EntryRetraction;
+}
+
+/**
+ * Resolves whether an entry is a follow-up question that triggers `awaitingReply`.
+ * Explicit `needsReply` takes precedence; legacy records without it fall back to `!canClarify(role)`.
+ */
+export function commentNeedsReply(entry: Pick<Entry, "kind" | "author" | "needsReply">): boolean {
+  if (entry.kind !== "comment") return false;
+  if (entry.needsReply !== undefined) return entry.needsReply;
+  return !canClarify(entry.author.role);
 }
 
 export interface NewEntry {
@@ -135,6 +150,11 @@ export interface NewEntry {
   baseClarificationId?: number;
   /** Optional target entry ID within the same item that this entry replies to. */
   replyToId?: number;
+  /**
+   * For comments: whether to mark as awaiting reply.
+   * When omitted, defaults to `!canClarify(author.role)` at write time.
+   */
+  needsReply?: boolean;
 }
 
 export interface RetractCommentInput {
@@ -163,8 +183,8 @@ export interface ItemActivity {
   /** ID of the latest active comment (any role). */
   latestCommentId?: number;
   /**
-   * ID of the latest active comment by a non-clarifier role (`!canClarify(role)`), or `0` when
-   * none exists. Used to determine `awaitingReply`.
+   * ID of the latest active follow-up comment (`needsReply === true`), or `0` when none exists.
+   * Used to determine `awaitingReply`.
    */
   latestQuestionCommentId?: number;
   latestDiscussionAck?: DiscussionAck;
@@ -173,6 +193,11 @@ export interface ItemActivity {
   entryCount: number;
   lastActivity: string;
 }
+
+const QUESTION_COMMENT_SQL = `entries.kind = 'comment' AND (
+  entries.needs_reply = 1
+  OR (entries.needs_reply IS NULL AND users.role NOT IN ('admin', 'product'))
+)`;
 
 const SELECT = `SELECT entries.*, users.username, users.display_name, users.role,
     er.target_entry_id AS reply_to_id,
@@ -248,6 +273,12 @@ function toEntry(row: Row): Entry {
   }
   if (row.reply_to_id !== null && row.reply_to_id !== undefined) {
     entry.replyToId = Number(row.reply_to_id);
+  }
+  if (kind === "comment") {
+    entry.needsReply =
+      row.needs_reply === null || row.needs_reply === undefined
+        ? !canClarify(role)
+        : Number(row.needs_reply) === 1;
   }
   if (row.retracted_by_id !== null && row.retracted_by_id !== undefined) {
     const retractedRole = String(row.retracted_by_role);
@@ -359,18 +390,35 @@ export class EntryStore {
           throw new Error(`Invalid reply target ${entry.replyToId} for item ${entry.itemId}`);
         }
       }
-      const inserted = await tx.execute({
-        sql: `INSERT INTO entries (item_id, kind, user_id, body, item_digest, created_at)
-              VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
-        args: [
-          entry.itemId,
-          entry.kind,
-          entry.userId,
-          entry.body,
-          entry.itemDigest,
-          now.toISOString(),
-        ],
-      });
+      const inserted =
+        entry.kind === "comment" && entry.needsReply === undefined
+          ? await tx.execute({
+              sql: `INSERT INTO entries (item_id, kind, user_id, body, item_digest, created_at, needs_reply)
+                    VALUES (?, ?, ?, ?, ?, ?, CASE WHEN (SELECT role FROM users WHERE id = ?) NOT IN ('admin', 'product') THEN 1 ELSE 0 END)
+                    RETURNING id`,
+              args: [
+                entry.itemId,
+                entry.kind,
+                entry.userId,
+                entry.body,
+                entry.itemDigest,
+                now.toISOString(),
+                entry.userId,
+              ],
+            })
+          : await tx.execute({
+              sql: `INSERT INTO entries (item_id, kind, user_id, body, item_digest, created_at, needs_reply)
+                    VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+              args: [
+                entry.itemId,
+                entry.kind,
+                entry.userId,
+                entry.body,
+                entry.itemDigest,
+                now.toISOString(),
+                entry.kind === "comment" ? (entry.needsReply ? 1 : 0) : null,
+              ],
+            });
       const id = inserted.rows[0]?.id;
       if (id !== undefined && entry.replyToId !== undefined) {
         await tx.execute({
@@ -636,8 +684,7 @@ export class EntryStore {
               JOIN users ON users.id = entries.user_id
               LEFT JOIN entry_retractions ret ON ret.entry_id = entries.id
               WHERE entries.item_id = ?
-                AND entries.kind = 'comment'
-                AND users.role NOT IN ('admin', 'product')
+                AND ${QUESTION_COMMENT_SQL}
                 AND ret.entry_id IS NULL`,
         args: [input.itemId],
       });
@@ -747,7 +794,7 @@ export class EntryStore {
       this.client
         .execute(`SELECT entries.item_id, COUNT(*) AS entry_count, MAX(entries.created_at) AS last_activity,
           MAX(CASE WHEN entries.kind = 'comment' THEN entries.id END) AS latest_comment_id,
-          MAX(CASE WHEN entries.kind = 'comment' AND users.role NOT IN ('admin', 'product') THEN entries.id END) AS latest_question_comment_id
+          MAX(CASE WHEN ${QUESTION_COMMENT_SQL} THEN entries.id END) AS latest_question_comment_id
         FROM entries
         JOIN users ON users.id = entries.user_id
         LEFT JOIN entry_retractions ret ON ret.entry_id = entries.id

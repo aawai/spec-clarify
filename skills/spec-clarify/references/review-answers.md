@@ -101,9 +101,9 @@ spec-clarify review-answers [编号...] [--unapplied] [--group <分组>] [--sinc
 
 1. **发表原条追问（`add_comment`）**：
    - 先核查 `get_project_info()` 的 `capabilities.comment` 与 `auth.user.role`：
-     - **角色提醒（防产品漏看）**：仅非澄清角色（如 `engineer`）发表的评论会触发 `awaitingReply`；若当前绑定账号角色为 `product` 或 `admin`，**必须在发送前显式提醒用户**“当前账号发评论不会进入产品「待回复」队列，建议改用 `engineer` 账号或另行知会产品”。
+     - **触发待回复标记**：调用 `add_comment` 发起追问时**显式传入 `needsReply: true`**，确保无论当前绑定账号是 `engineer`、`admin` 还是 `product`，追问均会触发 `awaitingReply` 并进入「待处理 / 待回复」队列（不再受角色默认值限制）。
      - **防重复追问**：若目标条目已处于 `awaitingReply === true` 且评论区已有相同主题的未决追问，**禁止重复发表同类评论刷屏**，仅在报告中注明沿用既有追问。
-   - 具备 `comment` 能力且确认无误后：逐条调用 `add_comment(itemId, body, replyToId?, anchor?)`（追问针对最新澄清时优先传 `replyToId: latestClarification.id`；定位到具体源文档行时可附 `anchor: { path, line }`；正文面向产品写大白话，并给出 2–3 个清晰选项与推荐项），汇总每条发布结果。
+   - 具备 `comment` 能力且确认无误后：逐条调用 `add_comment(itemId, body, replyToId?, anchor?, needsReply: true)`（追问针对最新澄清时优先传 `replyToId: latestClarification.id`；定位到具体源文档行时可附 `anchor: { path, line }`；正文面向产品写大白话，并给出 2–3 个清晰选项与推荐项），汇总每条发布结果。
    - 若不具备 `comment` 能力（只读 MCP 或无 MCP）：明确提示原因与开启方式（远程 `/mcp` 需授予 `comment` scope 的账号 PAT；本地 stdio 需 `--write` 且绑定可评论账号），保留完整草稿供用户复制到站点评论区。
 2. **追加衍生新条目到审核文档**：
    - 多份 `reviews` 项目按主题匹配目标审核文档（无法唯一判定时请用户选择）；若目标文档为 `"adapter": "prd-review"`，**禁止**按默认 `markdown` 语法直接追加，应建议新建默认格式审核文档并加入配置 `reviews`。
@@ -159,7 +159,7 @@ spec-clarify review-answers [编号...] [--unapplied] [--group <分组>] [--sinc
 
 ### 待确认执行清单（回复“确认”后执行）
 
-- 拟发追问（`add_comment`，当前账号角色：`<role>`，`<会/不会>`触发待回复）：列出 `编号`、`replyToId`、`anchor`（如有）与精确评论正文
+- 拟发追问（`add_comment`，当前账号角色：`<role>`，带 `needsReply: true` 触发待回复）：列出 `编号`、`replyToId`、`anchor`（如有）与精确评论正文
 - 拟增条目（写入 `<目标审核文档>`）：列出预分配编号与条目摘要
 
 ### 下一步建议

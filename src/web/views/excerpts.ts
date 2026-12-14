@@ -35,6 +35,7 @@ export interface ExcerptsViewParams {
   inlineReplyTarget?: Entry;
   inlineReplySnippet?: string;
   canComment?: boolean;
+  defaultNeedsReply?: boolean;
   form?: FormState;
   inlineError?: Html | string;
 }
@@ -53,6 +54,7 @@ export function renderExcerptsView({
   inlineReplyTarget,
   inlineReplySnippet,
   canComment = true,
+  defaultNeedsReply = false,
   form,
   inlineError,
 }: ExcerptsViewParams): Html {
@@ -63,8 +65,12 @@ export function renderExcerptsView({
     errorHtml: Html | string = "",
     isTemplate = false,
     replyTarget?: Entry,
-  ) =>
-    html`<div
+  ) => {
+    const needsReplyChecked =
+      !isTemplate && form?.kind === "comment" && form.needsReply !== undefined
+        ? form.needsReply
+        : defaultNeedsReply;
+    return html`<div
       class="inline-composer"
       data-inline-composer
       data-anchor-path="${path}"
@@ -114,14 +120,27 @@ export function renderExcerptsView({
               maxlength="5000"
               data-draft-key="${isTemplate ? "" : `comment:${item.id}:${path}:${lineNumber}`}"
               data-server-value="${!isTemplate && value ? "1" : "0"}"
-              placeholder="输入行内评论"
+              placeholder="输入行内评论或追问"
             >
 ${value}</textarea>
           </ui-textarea>
           <ui-field-error></ui-field-error>
         </ui-field>
         <div class="form-actions">
-          <span class="field-hint">支持 Markdown 与 <code>文件:行号</code></span>
+          <div class="form-actions__meta">
+            <input type="hidden" name="needsReplyPresent" value="1" />
+            <label class="comment-followup-check">
+              <input
+                type="checkbox"
+                name="needsReply"
+                value="1"
+                data-needs-reply-checkbox
+                ${needsReplyChecked ? "checked" : ""}
+              />
+              <span>标记为待回复</span>
+            </label>
+            <span class="field-hint">支持 Markdown 与 <code>文件:行号</code></span>
+          </div>
           <div class="form-actions__right">
             <span class="char-count" data-inline-char-count aria-live="off"></span>
             <ui-button>
@@ -138,6 +157,7 @@ ${value}</textarea>
         </div>
       </form>
     </div>`;
+  };
 
   return html`<section class="detail-section detail-block--sources" id="sources">
     <div class="section-head">

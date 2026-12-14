@@ -205,6 +205,13 @@ export const MIGRATIONS: readonly Migration[] = [
         BEGIN SELECT RAISE(ABORT, 'item_assignments are append-only'); END`,
     ],
   },
+  {
+    version: 7,
+    description: "explicit needs_reply flag on comments for role-independent follow-up tracking",
+    statements: [
+      "ALTER TABLE entries ADD COLUMN needs_reply INTEGER CHECK (needs_reply IN (0, 1))",
+    ],
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;

@@ -26,6 +26,7 @@ import {
 import { createReviewRenderer, type RefEnv } from "../render/markdown.js";
 import type { ReviewField, ReviewItem } from "../review/model.js";
 import {
+  commentNeedsReply,
   ENTRY_LABELS,
   RESOLUTION_LABELS,
   type DiscussionAck,
@@ -36,7 +37,7 @@ import {
   type Resolution,
   type ResolutionAction,
 } from "../store/entries.js";
-import { canClarify, canComment, ROLE_LABELS, type Role, type User } from "../store/users.js";
+import { canComment, ROLE_LABELS, type Role, type User } from "../store/users.js";
 
 export type ListFilterStatus = FilterStatus;
 export const DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024;
@@ -163,6 +164,7 @@ export interface ItemEntryDetail {
   itemDigest: string;
   stale: boolean;
   createdAt: string;
+  needsReply?: boolean;
   replyTo?: {
     id: number;
     kind: Entry["kind"];
@@ -314,6 +316,9 @@ function formatEntry(
       entry.itemDigest !== currentDigest,
     createdAt: entry.createdAt,
   };
+  if (entry.kind === "comment") {
+    detail.needsReply = commentNeedsReply(entry);
+  }
   if (target) {
     detail.replyTo = {
       id: target.id,
@@ -545,7 +550,7 @@ function buildGetItemResult(
       latestClarification = entry;
     } else {
       latestCommentId = entry.id;
-      if (!canClarify(entry.author.role)) latestQuestionCommentId = entry.id;
+      if (commentNeedsReply(entry)) latestQuestionCommentId = entry.id;
     }
   }
   const state = itemState(item, {
@@ -1286,6 +1291,7 @@ export interface AddCommentInput {
   body: string;
   replyToId?: number;
   anchor?: { path: string; line: number };
+  needsReply?: boolean;
 }
 
 export async function addComment(
@@ -1357,6 +1363,7 @@ export async function addComment(
     itemDigest: item.digest,
     anchor,
     replyToId: input.replyToId,
+    needsReply: input.needsReply,
   });
   if (!added.ok) {
     throw new QueryError("Unexpected conflict while adding comment", {

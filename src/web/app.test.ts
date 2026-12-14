@@ -2970,3 +2970,123 @@ test("multi-suggestion fields render as ordered hanging-indent lists and /docs/e
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("explicit needsReply checkbox lets admin/product request replies and engineer opt out", async () => {
+  await withSite(async ({ app, entries }) => {
+    const admin = await signIn(app, "admin");
+    const pm = await signIn(app, "pm");
+    const dev = await signIn(app, "dev");
+
+    // 1. Default checkbox state: unchecked for admin/product, checked for engineer.
+    const adminDetail = await (
+      await app.request("/items/A1?status=all", { headers: { Cookie: admin } })
+    ).text();
+    assert.match(adminDetail, /name="needsReplyPresent" value="1"/);
+    assert.doesNotMatch(adminDetail, /data-needs-reply-checkbox\s+checked/);
+
+    const devDetail = await (
+      await app.request("/items/A1?status=all", { headers: { Cookie: dev } })
+    ).text();
+    assert.match(devDetail, /data-needs-reply-checkbox\s+checked/);
+
+    // Clarify A1 so it leaves pending queue, and verify clarification card's 追问 trigger carries data-reply-needs-reply="1".
+    const a1 = await formValues(app, pm, "A1");
+    assert.equal(
+      (
+        await post(app, pm, "/items/A1/clarifications", {
+          body: "锁定 30 分钟",
+          digest: a1.digest,
+          base: a1.base ?? "0",
+        })
+      ).status,
+      303,
+    );
+    const clarifiedAdminDetail = await (
+      await app.request("/items/A1?status=all", { headers: { Cookie: admin } })
+    ).text();
+    assert.match(clarifiedAdminDetail, /data-reply-needs-reply="1"[\s\S]*?>\s*追问\s*</);
+
+    // 2. Admin posting a normal comment (needsReplyPresent=1 without needsReply=1) does NOT trigger pending/awaiting.
+    assert.equal(
+      (
+        await post(app, admin, "/items/A1/comments", {
+          body: "管理员普通备注",
+          digest: a1.digest,
+          needsReplyPresent: "1",
+        })
+      ).status,
+      303,
+    );
+    const pendingAfterNote = await (
+      await app.request("/?status=pending", { headers: { Cookie: pm } })
+    ).text();
+    assert.doesNotMatch(pendingAfterNote, /data-item-id="A1"/);
+
+    // 3. Admin posting a comment with needsReply=1 DOES trigger awaitingReply and returns A1 to pending queue.
+    assert.equal(
+      (
+        await post(app, admin, "/items/A1/comments", {
+          body: "管理员追问：锁定期间允许找回密码吗？",
+          digest: a1.digest,
+          needsReplyPresent: "1",
+          needsReply: "1",
+        })
+      ).status,
+      303,
+    );
+    const pendingAfterFollowUp = await (
+      await app.request("/?status=pending", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(pendingAfterFollowUp, /data-item-id="A1"/);
+    const awaitingAfterFollowUp = await (
+      await app.request("/?status=awaiting", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(awaitingAfterFollowUp, /data-item-id="A1"/);
+
+    // PM can clear admin's follow-up via discussion-acks.
+    const adminQuestionId = (await entries.entriesFor("A1")).at(-1)!.id;
+    assert.equal(
+      (
+        await post(app, pm, "/items/A1/discussion-acks", {
+          afterEntryId: String(adminQuestionId),
+          note: "允许找回密码，结论不变",
+        })
+      ).status,
+      303,
+    );
+    const pendingAfterAck = await (
+      await app.request("/?status=pending", { headers: { Cookie: pm } })
+    ).text();
+    assert.doesNotMatch(pendingAfterAck, /data-item-id="A1"/);
+
+    // 4. Engineer explicitly unchecking (needsReplyPresent=1 without needsReply) does NOT trigger awaitingReply.
+    assert.equal(
+      (
+        await post(app, dev, "/items/A1/comments", {
+          body: "收到，已按结论开发",
+          digest: a1.digest,
+          needsReplyPresent: "1",
+        })
+      ).status,
+      303,
+    );
+    const awaitingAfterDevNote = await (
+      await app.request("/?status=awaiting", { headers: { Cookie: pm } })
+    ).text();
+    assert.doesNotMatch(awaitingAfterDevNote, /data-item-id="A1"/);
+
+    // 5. Validation error (422) preserves explicit needsReply=1 selection for admin.
+    const invalidRes = await post(app, admin, "/items/A1/comments", {
+      body: "   ",
+      digest: a1.digest,
+      needsReplyPresent: "1",
+      needsReply: "1",
+    });
+    assert.equal(invalidRes.status, 422);
+    const invalidHtml = await invalidRes.text();
+    assert.match(
+      invalidHtml,
+      /data-reply-form="comment"[\s\S]*?data-needs-reply-checkbox\s+checked/,
+    );
+  });
+});
