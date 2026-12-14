@@ -382,3 +382,95 @@ test("comment retraction enforces ownership/subsequent-activity rules, lets admi
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("explicit needsReply overrides role defaults and preserves legacy NULL fallback", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-needs-reply-"));
+  const client = await openDatabase(join(dir, "test.db"));
+  try {
+    const userStore = new UserStore(client);
+    const admin = await userStore.create({
+      username: "admin",
+      displayName: "管理员",
+      role: "admin",
+      passwordHash: "hash",
+    });
+    const pm = await userStore.create({
+      username: "pm",
+      displayName: "产品",
+      role: "product",
+      passwordHash: "hash",
+    });
+    const dev = await userStore.create({
+      username: "dev",
+      displayName: "工程",
+      role: "engineer",
+      passwordHash: "hash",
+    });
+    const entries = new EntryStore(client);
+
+    // Clarify C1 first.
+    const ans = await entries.add(clarification({ userId: pm.id, body: "初始澄清" }));
+    assert.ok(ans.ok);
+    assert.equal(ans.entry.needsReply, undefined);
+
+    // 1. Admin comment without explicit needsReply defaults to false (no awaitingReply).
+    const adminNote = await entries.add({
+      itemId: "C1",
+      kind: "comment",
+      userId: admin.id,
+      body: "管理员补充说明",
+      itemDigest: "d1",
+    });
+    assert.ok(adminNote.ok);
+    assert.equal(adminNote.entry.needsReply, false);
+    assert.equal((await stateOf(entries)).awaitingReply, false);
+
+    // 2. Admin comment with explicit needsReply=true triggers awaitingReply and can be acked.
+    const adminFollowUp = await entries.add({
+      itemId: "C1",
+      kind: "comment",
+      userId: admin.id,
+      body: "管理员追问：这里是否包含超管？",
+      itemDigest: "d1",
+      needsReply: true,
+    });
+    assert.ok(adminFollowUp.ok);
+    assert.equal(adminFollowUp.entry.needsReply, true);
+    assert.equal((await stateOf(entries)).awaitingReply, true);
+
+    const acked = await entries.ackDiscussion({
+      itemId: "C1",
+      userId: pm.id,
+      afterEntryId: adminFollowUp.entry.id,
+      note: "已答复管理员追问",
+    });
+    assert.ok(acked.ok);
+    assert.equal((await stateOf(entries)).awaitingReply, false);
+
+    // 3. Engineer comment with explicit needsReply=false does NOT trigger awaitingReply.
+    const devAckNote = await entries.add({
+      itemId: "C1",
+      kind: "comment",
+      userId: dev.id,
+      body: "收到，按此实现",
+      itemDigest: "d1",
+      needsReply: false,
+    });
+    assert.ok(devAckNote.ok);
+    assert.equal(devAckNote.entry.needsReply, false);
+    assert.equal((await stateOf(entries)).awaitingReply, false);
+
+    // 4. Legacy NULL row falls back to !canClarify(role): engineer triggers, admin does not.
+    await client.execute({
+      sql: `INSERT INTO entries (item_id, kind, user_id, body, item_digest, created_at, needs_reply)
+            VALUES ('C1', 'comment', ?, '旧版工程追问', 'd1', '2026-01-05T00:00:00.000Z', NULL)`,
+      args: [dev.id],
+    });
+    assert.equal((await stateOf(entries)).awaitingReply, true);
+    const latestEntry = (await entries.entriesFor("C1")).at(-1)!;
+    assert.equal(latestEntry.needsReply, true);
+  } finally {
+    client.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

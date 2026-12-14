@@ -23,6 +23,7 @@ import {
 import { docHref, type RefEnv } from "../../render/markdown.js";
 import { formatItemSnapshot, type ReviewGroup, type ReviewItem } from "../../review/model.js";
 import {
+  commentNeedsReply,
   ENTRY_LABELS,
   type DiscussionAck,
   type Entry,
@@ -1025,7 +1026,7 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
     const isAwaitingComment = (entry: Entry) =>
       entry.kind === "comment" &&
       !entry.retracted &&
-      !canClarify(entry.author.role) &&
+      commentNeedsReply(entry) &&
       entry.id > answeredThrough;
     // Review text is rendered before the page so the references it links can be excerpted.
     const compactDocPath = compactDocumentFor(workspace, item);
@@ -1781,6 +1782,11 @@ ${valueFor("clarification")}</textarea>
             </p>
           </section>`;
 
+    const defaultCommentNeedsReply = !canClarify(user.role);
+    const commentNeedsReplyChecked =
+      form?.kind === "comment" && !anchorMatchesExcerpt && form.needsReply !== undefined
+        ? form.needsReply
+        : defaultCommentNeedsReply;
     const commentFormInner = html`<form
       method="post"
       action="${action("comments")}"
@@ -1813,8 +1819,8 @@ ${valueFor("clarification")}</textarea>
             data-server-value="${form?.kind === "comment" && !anchorMatchesExcerpt ? "1" : "0"}"
             placeholder="${
               canClarify(user.role)
-                ? "输入补充说明或回复讨论（不会触发「待回复」）"
-                : "输入评论或追问（提交后标记「待回复」）"
+                ? "输入补充说明或回复讨论（勾选「标记为待回复」可发起追问）"
+                : "输入评论或追问（默认标记「待回复」，可取消勾选）"
             }"
           >
 ${valueFor("comment")}</textarea>
@@ -1823,7 +1829,20 @@ ${valueFor("comment")}</textarea>
         <ui-field-error></ui-field-error>
       </ui-field>
       <div class="form-actions">
-        <span class="field-hint">支持 Markdown 与 <code>文件:行号</code></span>
+        <div class="form-actions__meta">
+          <input type="hidden" name="needsReplyPresent" value="1" />
+          <label class="comment-followup-check">
+            <input
+              type="checkbox"
+              name="needsReply"
+              value="1"
+              data-needs-reply-checkbox
+              ${commentNeedsReplyChecked ? "checked" : ""}
+            />
+            <span>标记为待回复</span>
+          </label>
+          <span class="field-hint">支持 Markdown 与 <code>文件:行号</code></span>
+        </div>
         <div class="form-actions__right">
           <span class="char-count" data-char-count-for="comment-body" aria-live="off"></span>
           <ui-button>
@@ -2168,6 +2187,7 @@ ${valueFor("comment")}</textarea>
                     inlineReplyTarget,
                     inlineReplySnippet,
                     canComment: allowComment,
+                    defaultNeedsReply: defaultCommentNeedsReply,
                     form,
                     inlineError: inlineCommentError,
                   })
@@ -2244,6 +2264,7 @@ ${valueFor("comment")}</textarea>
                                   data-reply-id="${clarification.id}"
                                   data-reply-label="${clarification.author.displayName}（澄清 #${clarification.id}）"
                                   data-reply-snippet="${entrySnippet(clarification.body)}"
+                                  data-reply-needs-reply="1"
                                 >
                                   追问
                                 </button>`
@@ -2414,6 +2435,17 @@ ${valueFor("comment")}</textarea>
     const rawReplyTo = Number(text(submitted, "replyTo").trim());
     const submittedReplyTo =
       Number.isInteger(rawReplyTo) && rawReplyTo >= 1 ? rawReplyTo : undefined;
+    const rawNeedsReply = text(submitted, "needsReply");
+    const submittedNeedsReply =
+      kind === "comment"
+        ? rawNeedsReply === "1" || rawNeedsReply === "true" || rawNeedsReply === "on"
+          ? true
+          : rawNeedsReply === "0" || rawNeedsReply === "false"
+            ? false
+            : text(submitted, "needsReplyPresent") === "1"
+              ? false
+              : undefined
+        : undefined;
     let loadedWorkspace: Workspace | undefined;
     const fail = (error: string, status: 409 | 422, conflictLatest?: Entry) =>
       renderItem(
@@ -2426,6 +2458,7 @@ ${valueFor("comment")}</textarea>
           conflictLatest,
           anchor: submittedAnchor,
           replyTo: submittedReplyTo,
+          needsReply: submittedNeedsReply,
         },
         status,
         loadedWorkspace,
@@ -2437,6 +2470,7 @@ ${valueFor("comment")}</textarea>
     let formAnchorPath: string | undefined;
     let formAnchorLine: number | undefined;
     let formReplyTo: number | undefined;
+    let formNeedsReply: boolean | undefined;
     let formBody = "";
 
     if (isKeepPrevious) {
@@ -2461,6 +2495,12 @@ ${valueFor("comment")}</textarea>
       formAnchorPath = parsed.data.anchorPath;
       formAnchorLine = parsed.data.anchorLine;
       formReplyTo = parsed.data.replyTo;
+      formNeedsReply =
+        parsed.data.needsReply !== undefined
+          ? parsed.data.needsReply
+          : parsed.data.needsReplyPresent === "1"
+            ? false
+            : undefined;
       formBody = parsed.data.body;
     }
 
@@ -2551,6 +2591,7 @@ ${valueFor("comment")}</textarea>
       anchor: entryAnchor,
       baseClarificationId: kind === "clarification" ? formBase : undefined,
       replyToId: formReplyTo,
+      needsReply: kind === "comment" ? formNeedsReply : undefined,
     });
     if (!result.ok) {
       const { latest } = result;

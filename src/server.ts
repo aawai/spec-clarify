@@ -6,6 +6,7 @@ export {
   type BackupResult,
 } from "./store/database.js";
 export {
+  commentNeedsReply,
   ENTRY_LABELS,
   EntryStore,
   RESOLUTION_LABELS,

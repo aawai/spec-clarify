@@ -1257,15 +1257,20 @@ export function initPage(
       anchorLine: string;
       returnFocusTo?: HTMLElement | null;
       reply?: { id: string; label: string; snippet: string };
+      needsReply?: boolean;
     }) => {
-      const { anchorPath, anchorLine, returnFocusTo, reply } = opts;
+      const { anchorPath, anchorLine, returnFocusTo, reply, needsReply } = opts;
       const alreadyOpen = scope.querySelector<HTMLElement>(
         `[data-inline-composer][data-anchor-path="${CSS.escape(anchorPath)}"][data-anchor-line="${CSS.escape(anchorLine)}"]`,
       );
       if (alreadyOpen) {
-        if (reply) {
+        if (reply || needsReply) {
           const form = alreadyOpen.querySelector<HTMLFormElement>("form");
-          if (form) setReplyTarget(form, reply);
+          if (form && reply) setReplyTarget(form, reply);
+          if (form && needsReply) {
+            const checkbox = form.querySelector<HTMLInputElement>("[data-needs-reply-checkbox]");
+            if (checkbox) checkbox.checked = true;
+          }
         }
         const openTextarea = alreadyOpen.querySelector<HTMLTextAreaElement>("textarea");
         openTextarea?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
@@ -1306,6 +1311,10 @@ export function initPage(
 
       const form = composer.querySelector<HTMLFormElement>("form");
       if (form && reply) setReplyTarget(form, reply);
+      if (form && needsReply) {
+        const checkbox = form.querySelector<HTMLInputElement>("[data-needs-reply-checkbox]");
+        if (checkbox) checkbox.checked = true;
+      }
 
       const itemId =
         doc.querySelector<HTMLElement>(".detail-sheet[data-item-id]")?.dataset.itemId ?? "";
@@ -1405,12 +1414,14 @@ export function initPage(
           const snippet = replyTrigger.dataset.replySnippet ?? "";
           const replyAnchorPath = replyTrigger.dataset.replyAnchorPath;
           const replyAnchorLine = replyTrigger.dataset.replyAnchorLine;
+          const replyNeedsReply = replyTrigger.dataset.replyNeedsReply === "1";
           if (targetKind === "comment" && replyAnchorPath && replyAnchorLine) {
             openInlineComposer({
               anchorPath: replyAnchorPath,
               anchorLine: replyAnchorLine,
               returnFocusTo: replyTrigger,
               reply: { id: replyId, label, snippet },
+              needsReply: replyNeedsReply,
             });
             return;
           }
@@ -1421,6 +1432,12 @@ export function initPage(
           const collapsible = targetForm.closest("ui-collapsible") as OpenableElement | null;
           if (collapsible && !collapsible.open) collapsible.api?.open();
           setReplyTarget(targetForm, { id: replyId, label, snippet });
+          if (replyNeedsReply) {
+            const checkbox = targetForm.querySelector<HTMLInputElement>(
+              "[data-needs-reply-checkbox]",
+            );
+            if (checkbox) checkbox.checked = true;
+          }
           const textarea = targetForm.querySelector<HTMLTextAreaElement>("textarea[name='body']");
           if (textarea) {
             textarea.scrollIntoView({ block: "nearest", behavior: "smooth" });

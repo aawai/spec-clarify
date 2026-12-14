@@ -104,6 +104,20 @@ test("upgrades a legacy v0.6.1 database (user_version = 0) losslessly and enforc
       );
       await assert.rejects(() => upgraded.execute("DELETE FROM item_assignments"), /append-only/);
 
+      // V7: entries.needs_reply accepts 0/1/NULL, preserves legacy NULL rows, and rejects invalid values.
+      await upgraded.execute({
+        sql: `INSERT INTO entries (item_id, kind, user_id, body, item_digest, created_at, needs_reply)
+              VALUES ('A1', 'comment', 1, '管理员追问', 'd1', '2026-01-04T00:00:00.000Z', 1)`,
+      });
+      await assert.rejects(
+        () =>
+          upgraded.execute({
+            sql: `INSERT INTO entries (item_id, kind, user_id, body, item_digest, created_at, needs_reply)
+                  VALUES ('A1', 'comment', 1, '非法标记', 'd1', '2026-01-04T00:01:00.000Z', 2)`,
+          }),
+        /CHECK/,
+      );
+
       const fk = await upgraded.execute("PRAGMA foreign_key_check");
       assert.equal(fk.rows.length, 0);
     } finally {

@@ -2334,6 +2334,40 @@ span.excerpt__comment-badge:hover {
   gap: 10px;
 }
 
+.form-actions__meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.comment-followup-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+  cursor: pointer;
+  user-select: none;
+  transition: color var(--motion-fast) var(--ease-out);
+}
+
+.comment-followup-check:hover,
+.comment-followup-check:has(input:checked) {
+  color: var(--ink);
+}
+
+.comment-followup-check:has(input:checked) {
+  font-weight: var(--font-weight-medium);
+}
+
+.comment-followup-check input[type="checkbox"] {
+  margin: 0;
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+
 .field__foot {
   display: flex;
   align-items: center;

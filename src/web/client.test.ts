@@ -1742,3 +1742,54 @@ test("line reference links are enhanced with shared ui-hover-card, fetch/cache /
     unmount();
   }
 });
+
+test("clicking clarification 追问 trigger automatically checks needsReply checkbox for clarifier roles", async () => {
+  const pageHtml = await (
+    await app.request("/items/A2?status=all", { headers: { Cookie: pmCookie } })
+  ).text();
+  const digest = /name="digest" value="([^"]+)"/.exec(pageHtml)?.[1] ?? "";
+  assert.ok(digest);
+  // Ensure A2 has a clarification so the conclusion card renders the 追问 button.
+  const baseMatch = /name="base" value="(\d+)"/.exec(pageHtml);
+  const clarifyRes = await app.request("/items/A2/clarifications", {
+    method: "POST",
+    headers: {
+      Cookie: pmCookie,
+      Origin: "http://localhost",
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({
+      digest,
+      base: baseMatch?.[1] ?? "0",
+      body: "用于验证追问自动勾选待回复",
+    }),
+  });
+  assert.equal(clarifyRes.status, 303);
+
+  const unmount = await mountRoute("/items/A2?status=all");
+  try {
+    const commentForm = win.document.querySelector<HTMLFormElement>(
+      'form[data-reply-form="comment"]',
+    );
+    assert.ok(commentForm, "expected overall comment form");
+    const checkbox = commentForm.querySelector<HTMLInputElement>("[data-needs-reply-checkbox]");
+    assert.ok(checkbox, "expected needsReply checkbox");
+    assert.equal(checkbox.checked, false, "clarifier role should start with needsReply unchecked");
+
+    const followUpBtn = win.document.querySelector<HTMLButtonElement>(
+      '[data-reply-trigger][data-reply-needs-reply="1"]',
+    );
+    assert.ok(followUpBtn, "expected clarification 追问 button");
+    followUpBtn.click();
+
+    assert.equal(
+      checkbox.checked,
+      true,
+      "clicking 追问 on clarification card should auto-check needsReply",
+    );
+    const replyInput = commentForm.querySelector<HTMLInputElement>("[data-reply-input]");
+    assert.equal(replyInput?.value, followUpBtn.dataset.replyId);
+  } finally {
+    unmount();
+  }
+});
