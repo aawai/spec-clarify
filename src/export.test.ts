@@ -275,7 +275,7 @@ test("renderExportHtmlWithMeta inlines Markdown images via resolveImageDataUri a
     },
   });
 
-  assert.match(html, /\.prose img\s*\{/);
+  assert.match(html, /\.prose img,\s*\.prose svg\.export-img-ref\s*\{/);
   assert.match(html, /<img src="data:image\/png;base64,ZmlnMS5wbmc=" alt="附图1">/);
   assert.match(html, /<img src="data:image\/svg\+xml;base64,PHN2Zz48L3N2Zz4=" alt="流程图">/);
   assert.match(
@@ -385,9 +385,25 @@ test("createExportImageResolver preloads local, Chinese, /docs/asset, and SVG im
     const expectedPngUri = `data:image/png;base64,${TINY_PNG.toString("base64")}`;
     const expectedSvgUri = `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString("base64")}`;
 
-    assert.ok(html.includes(`<img src="${expectedPngUri}" alt="附图 2：提成计算分支图">`));
+    // 附图2.png appears twice (item body + comment) -> deduplicated into <defs> + <use>
+    assert.equal(html.split(expectedPngUri).length - 1, 1);
+    assert.ok(
+      html.includes(
+        `<svg class="img-defs" aria-hidden="true" focusable="false"><defs><image id="export-img-0" href="${expectedPngUri}" width="1" height="1"/></defs></svg>`,
+      ),
+    );
+    assert.ok(
+      html.includes(
+        '<svg class="export-img-ref" viewBox="0 0 1 1" width="1" height="1" role="img" aria-label="附图 2：提成计算分支图"><title>附图 2：提成计算分支图</title><use href="#export-img-0"/></svg>',
+      ),
+    );
+    assert.ok(
+      html.includes(
+        '<svg class="export-img-ref" viewBox="0 0 1 1" width="1" height="1" role="img" aria-label="资源图"><title>资源图</title><use href="#export-img-0"/></svg>',
+      ),
+    );
+    // Single-use image stays as a plain <img>
     assert.ok(html.includes(`<img src="${expectedSvgUri}" alt="流程">`));
-    assert.ok(html.includes(`<img src="${expectedPngUri}" alt="资源图">`));
     // Symlink pointing outside project root must not be read or inlined.
     assert.ok(html.includes(`<img src="images/escape.png" alt="越界">`));
 
@@ -488,4 +504,53 @@ test("buildExportFilename formats title, deduplication, sanitization, mode tags,
     generatedAt,
   });
   assert.equal(longResult.filename, `${"超".repeat(60)}-澄清纪要-${stamp}.html`);
+});
+
+test("renderExportHtml deduplicates repeated base64 images via SVG defs/use and falls back cleanly", () => {
+  const input = makeFixture();
+  const png320x180 = Buffer.from(TINY_PNG);
+  png320x180.writeUInt32BE(320, 16);
+  png320x180.writeUInt32BE(180, 20);
+  const repeatedPngUri = `data:image/png;base64,${png320x180.toString("base64")}`;
+  const repeatedSvgUri = `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><rect width="400" height="200"/></svg>').toString("base64")}`;
+  const uniquePngUri = `data:image/png;base64,${Buffer.from("unique").toString("base64")}`;
+  const invalidRepeatedUri = `data:image/png;base64,${Buffer.from("not-a-valid-png").toString("base64")}`;
+
+  input.review.items[0]!.body =
+    "![图A](shared.png)\n\n![图B](unique.png)\n\n![矢量A](shared.svg)\n\n![坏图1](bad.png)";
+  input.review.items[1]!.body =
+    "![<script>alert(1)</script>](shared.png)\n\n![矢量B](shared.svg)\n\n![坏图2](bad.png)";
+  input.entries[0]!.body = "澄清引用：![图C](shared.png)";
+
+  const map: Record<string, string> = {
+    "shared.png": repeatedPngUri,
+    "shared.svg": repeatedSvgUri,
+    "unique.png": uniquePngUri,
+    "bad.png": invalidRepeatedUri,
+  };
+  const html = renderExportHtml({
+    ...input,
+    resolveImageDataUri: (src) => map[src],
+  });
+
+  // Repeated valid PNG (4 uses: L1 body, L2 body, L1 latestClarification + timeline) and SVG (2 uses) emit their base64 payload only once in <defs>.
+  assert.equal(html.split(repeatedPngUri).length - 1, 1);
+  assert.equal(html.split(repeatedSvgUri).length - 1, 1);
+  assert.equal(html.split('<use href="#export-img-0"/>').length - 1, 4);
+  assert.equal(html.split('<use href="#export-img-1"/>').length - 1, 2);
+  assert.ok(html.includes('viewBox="0 0 320 180" width="320" height="180"'));
+  assert.ok(html.includes('viewBox="0 0 400 200" width="400" height="200"'));
+  assert.ok(html.includes('aria-label="&lt;script&gt;alert(1)&lt;/script&gt;"'));
+  assert.doesNotMatch(html, /<script[\s>]/i);
+
+  // Single-use image and unparseable repeated image fall back to native <img>.
+  assert.ok(html.includes(`<img src="${uniquePngUri}" alt="图B">`));
+  assert.equal(html.split(invalidRepeatedUri).length - 1, 2);
+
+  // No repeated images -> no <svg class="img-defs"> emitted.
+  const singleOnlyHtml = renderExportHtml({
+    ...makeFixture(),
+    resolveImageDataUri: () => uniquePngUri,
+  });
+  assert.doesNotMatch(singleOnlyHtml, /class="img-defs"/);
 });

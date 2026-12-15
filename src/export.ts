@@ -1,6 +1,8 @@
+import { randomBytes } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import MarkdownIt from "markdown-it";
+import { readImageDimensions, type ImageDimensions } from "./assets.js";
 import { itemState, STATUS_LABELS, STATUSES, type ItemStatus } from "./clarification.js";
 import type { AssetFile, Workspace } from "./project.js";
 import {
@@ -1366,12 +1368,24 @@ const DOSSIER_CSS = `
     border-radius: 2px;
   }
   .prose pre code { background: transparent; padding: 0; font-size: 1em; }
-  .prose img {
+  .img-defs {
+    position: absolute;
+    width: 0;
+    height: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .prose img,
+  .prose svg.export-img-ref {
     max-width: 100%;
     height: auto;
     border-radius: 3px;
     border: 1px solid var(--rule);
     break-inside: avoid;
+  }
+  .prose svg.export-img-ref {
+    display: inline-block;
+    vertical-align: middle;
   }
   .prose table {
     width: 100%;
@@ -1652,8 +1666,24 @@ export function renderExportHtmlWithMeta(input: ExportInput): FormattedExportRes
     stateOf,
   } = scope;
 
+  const INLINE_BASE64_IMAGE_RE = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/;
   const safeMd = new MarkdownIt({ html: false, linkify: false, breaks: true });
   const resolveImage = input.resolveImageDataUri;
+  const imgNonce = randomBytes(16).toString("hex");
+  const inlineImages = new Map<
+    string,
+    {
+      dataUri: string;
+      mime: string;
+      base64: string;
+      count: number;
+      defId?: string;
+      dims?: ImageDimensions;
+    }
+  >();
+  const imgSites: Array<{ entryKey: string; alt: string; title?: string; defaultHtml: string }> =
+    [];
+
   if (resolveImage) {
     safeMd.core.ruler.push("inline_export_images", (state) => {
       const env = state.env as { imageContext?: ExportImageContext } | undefined;
@@ -1668,6 +1698,29 @@ export function renderExportHtmlWithMeta(input: ExportInput): FormattedExportRes
         }
       }
     });
+
+    const defaultImageRule =
+      safeMd.renderer.rules.image ??
+      ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
+    safeMd.renderer.rules.image = (tokens, idx, options, env, self) => {
+      const token = tokens[idx];
+      const defaultHtml = defaultImageRule(tokens, idx, options, env, self);
+      if (!token) return defaultHtml;
+      const src = token.attrGet("src") ?? "";
+      const match = INLINE_BASE64_IMAGE_RE.exec(src);
+      if (!match?.[1] || !match[2]) return defaultHtml;
+      let entry = inlineImages.get(src);
+      if (!entry) {
+        entry = { dataUri: src, mime: match[1], base64: match[2], count: 0 };
+        inlineImages.set(src, entry);
+      }
+      entry.count++;
+      const alt = self.renderInlineAsText(token.children ?? [], options, env);
+      const title = token.attrGet("title") ?? undefined;
+      const siteId = imgSites.length;
+      imgSites.push({ entryKey: src, alt, title, defaultHtml });
+      return `<!--sc-img:${imgNonce}:${siteId}-->`;
+    };
   }
   const filterParts = describeExportFilter(input.filter);
 
@@ -1896,6 +1949,45 @@ export function renderExportHtmlWithMeta(input: ExportInput): FormattedExportRes
         </section>`
       : "";
 
+  const defsList: string[] = [];
+  if (imgSites.length > 0) {
+    let defIndex = 0;
+    for (const entry of inlineImages.values()) {
+      if (entry.count < 2) continue;
+      const dims = readImageDimensions(Buffer.from(entry.base64, "base64"), entry.mime);
+      if (!dims) continue;
+      const defId = `export-img-${defIndex++}`;
+      entry.defId = defId;
+      entry.dims = dims;
+      defsList.push(
+        `<image id="${defId}" href="${entry.dataUri}" width="${dims.width}" height="${dims.height}"/>`,
+      );
+    }
+  }
+
+  const finalizeExportImages = (htmlFragment: string): string => {
+    if (imgSites.length === 0) return htmlFragment;
+    const markerRe = new RegExp(`<!--sc-img:${imgNonce}:(\\d+)-->`, "g");
+    return htmlFragment.replace(markerRe, (_full, rawId: string) => {
+      const site = imgSites[Number(rawId)];
+      if (!site) return "";
+      const entry = inlineImages.get(site.entryKey);
+      if (!entry?.defId || !entry.dims) return site.defaultHtml;
+      const { width, height } = entry.dims;
+      const labelAttr = site.alt ? ` aria-label="${escapeHtml(site.alt)}"` : ' aria-hidden="true"';
+      const titleText = site.title ?? site.alt;
+      const titleEl = titleText ? `<title>${escapeHtml(titleText)}</title>` : "";
+      return `<svg class="export-img-ref" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img"${labelAttr}>${titleEl}<use href="#${entry.defId}"/></svg>`;
+    });
+  };
+
+  const finalGroupsHtml = finalizeExportImages(groupsHtml);
+  const finalOrphanHtml = finalizeExportImages(orphanHtml);
+  const imgDefsHtml =
+    defsList.length > 0
+      ? `<svg class="img-defs" aria-hidden="true" focusable="false"><defs>${defsList.join("")}</defs></svg>\n  `
+      : "";
+
   const content = `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -1905,7 +1997,7 @@ export function renderExportHtmlWithMeta(input: ExportInput): FormattedExportRes
   <style>${DOSSIER_CSS}</style>
 </head>
 <body>
-  <main class="dossier" id="top">
+  ${imgDefsHtml}<main class="dossier" id="top">
     <header class="cover">
       <div class="cover__top">
         <p class="kicker mono">SPEC-CLARIFY / OFFLINE DOSSIER</p>
@@ -1949,8 +2041,8 @@ export function renderExportHtmlWithMeta(input: ExportInput): FormattedExportRes
         : `<p class="meta">当前范围下无条目。</p>`
     }
 
-    ${groupsHtml}
-    ${orphanHtml}
+    ${finalGroupsHtml}
+    ${finalOrphanHtml}
   </main>
 </body>
 </html>`;
