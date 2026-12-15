@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-15
+
+### Changed
+
+- 离线 HTML 导出（`/export.html`、`spec-clarify export --format html`）对重复引用图片（≥ 2 次）采用零脚本内联 SVG `<defs>` + `<use>` 去重，使同一图片的 Base64 数据在导出文件中仅保留一份。
+
 ## [0.9.1] - 2026-12-15
 
 ### Changed

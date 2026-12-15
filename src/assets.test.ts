@@ -8,6 +8,7 @@ import {
   formatFileSize,
   isAutoDiscoverableAsset,
   parseLocalAssetRef,
+  readImageDimensions,
   suggestAssetGlobs,
 } from "./assets.js";
 
@@ -167,4 +168,107 @@ test("suggestAssetGlobs deduplicates nested directories and keeps root files exp
     "docs/**/*",
     "root-diagram.png",
   ]);
+});
+
+test("readImageDimensions parses PNG, GIF, JPEG (including EXIF rotation), WebP, BMP, and SVG safely", () => {
+  // PNG: 320x180
+  const png = Buffer.alloc(24);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0);
+  png.write("IHDR", 12, "ascii");
+  png.writeUInt32BE(320, 16);
+  png.writeUInt32BE(180, 20);
+  assert.deepEqual(readImageDimensions(png, "image/png"), { width: 320, height: 180 });
+
+  // GIF89a: 640x480
+  const gif = Buffer.alloc(10);
+  gif.write("GIF89a", 0, "ascii");
+  gif.writeUInt16LE(640, 6);
+  gif.writeUInt16LE(480, 8);
+  assert.deepEqual(readImageDimensions(gif, "image/gif"), { width: 640, height: 480 });
+
+  // JPEG without EXIF: 800x600
+  const jpg = Buffer.from([
+    0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x02, 0x58, 0x03, 0x20, 0x03, 0x01, 0x22, 0x00, 0x02,
+    0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xd9,
+  ]);
+  assert.deepEqual(readImageDimensions(jpg, "image/jpeg"), { width: 800, height: 600 });
+
+  // JPEG with EXIF Orientation 6 (90 deg CW -> swaps 800x600 to 600x800)
+  const exifApp1 = Buffer.alloc(32);
+  exifApp1.writeUInt16BE(0xffe1, 0);
+  exifApp1.writeUInt16BE(30, 2); // seg length (includes 2-byte length field)
+  exifApp1.write("Exif\0\0", 4, "ascii");
+  exifApp1.write("II", 10, "ascii");
+  exifApp1.writeUInt16LE(0x002a, 12);
+  exifApp1.writeUInt32LE(8, 14); // IFD0 offset from TIFF start
+  exifApp1.writeUInt16LE(1, 18); // 1 entry
+  exifApp1.writeUInt16LE(0x0112, 20); // Orientation tag
+  exifApp1.writeUInt16LE(3, 22); // SHORT
+  exifApp1.writeUInt32LE(1, 24);
+  exifApp1.writeUInt16LE(6, 28); // Orientation = 6
+  const jpgRotated = Buffer.concat([jpg.subarray(0, 2), exifApp1, jpg.subarray(2)]);
+  assert.deepEqual(readImageDimensions(jpgRotated, "image/jpeg"), { width: 600, height: 800 });
+
+  // WebP VP8 (lossy): 256x144
+  const webpVp8 = Buffer.alloc(30);
+  webpVp8.write("RIFF", 0, "ascii");
+  webpVp8.write("WEBP", 8, "ascii");
+  webpVp8.write("VP8 ", 12, "ascii");
+  webpVp8[23] = 0x9d;
+  webpVp8[24] = 0x01;
+  webpVp8[25] = 0x2a;
+  webpVp8.writeUInt16LE(256, 26);
+  webpVp8.writeUInt16LE(144, 28);
+  assert.deepEqual(readImageDimensions(webpVp8, "image/webp"), { width: 256, height: 144 });
+
+  // WebP VP8L (lossless): 128x64
+  const webpVp8l = Buffer.alloc(25);
+  webpVp8l.write("RIFF", 0, "ascii");
+  webpVp8l.write("WEBP", 8, "ascii");
+  webpVp8l.write("VP8L", 12, "ascii");
+  webpVp8l[20] = 0x2f;
+  webpVp8l.writeUInt32LE(((64 - 1) << 14) | (128 - 1), 21);
+  assert.deepEqual(readImageDimensions(webpVp8l, "image/webp"), { width: 128, height: 64 });
+
+  // WebP VP8X (extended): 1024x768
+  const webpVp8x = Buffer.alloc(30);
+  webpVp8x.write("RIFF", 0, "ascii");
+  webpVp8x.write("WEBP", 8, "ascii");
+  webpVp8x.write("VP8X", 12, "ascii");
+  const wMinus1 = 1024 - 1;
+  const hMinus1 = 768 - 1;
+  webpVp8x[24] = wMinus1 & 0xff;
+  webpVp8x[25] = (wMinus1 >> 8) & 0xff;
+  webpVp8x[26] = (wMinus1 >> 16) & 0xff;
+  webpVp8x[27] = hMinus1 & 0xff;
+  webpVp8x[28] = (hMinus1 >> 8) & 0xff;
+  webpVp8x[29] = (hMinus1 >> 16) & 0xff;
+  assert.deepEqual(readImageDimensions(webpVp8x, "image/webp"), { width: 1024, height: 768 });
+
+  // BMP: 100x50 (top-down negative height)
+  const bmp = Buffer.alloc(26);
+  bmp.write("BM", 0, "ascii");
+  bmp.writeUInt32LE(40, 14);
+  bmp.writeInt32LE(100, 18);
+  bmp.writeInt32LE(-50, 22);
+  assert.deepEqual(readImageDimensions(bmp, "image/bmp"), { width: 100, height: 50 });
+
+  // SVG: explicit px attributes and viewBox fallback
+  assert.deepEqual(
+    readImageDimensions(Buffer.from('<svg width="400px" height="200">'), "image/svg+xml"),
+    { width: 400, height: 200 },
+  );
+  assert.deepEqual(
+    readImageDimensions(Buffer.from('<svg viewBox="0 0 640 360">'), "image/svg+xml"),
+    { width: 640, height: 360 },
+  );
+  assert.equal(
+    readImageDimensions(Buffer.from('<svg width="100%" height="auto">'), "image/svg+xml"),
+    undefined,
+  );
+
+  // Truncated / unknown payloads return undefined without throwing
+  assert.equal(readImageDimensions(Buffer.from([0x89, 0x50]), "image/png"), undefined);
+  assert.equal(readImageDimensions(Buffer.from("bad"), "image/jpeg"), undefined);
+  assert.equal(readImageDimensions(png, "image/avif"), undefined);
 });
