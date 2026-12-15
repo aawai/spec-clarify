@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
+  buildExportFilename,
+  createExportImageResolver,
+  formatTime,
   renderExport,
   renderExportCsv,
   renderExportHtml,
@@ -8,6 +14,7 @@ import {
   renderExportJson,
   renderExportWithMeta,
 } from "./export.js";
+import { loadProjectConfig, loadWorkspace } from "./project.js";
 import { parseMarkdownReview } from "./review/adapters/markdown.js";
 import { buildReview } from "./review/model.js";
 import type { Entry, ItemActivity, ItemAssignment, Resolution } from "./store/entries.js";
@@ -245,4 +252,240 @@ test("renderExportHtml generates self-contained offline dossier with filter echo
   const filtered = renderExportHtml({ ...input, filter: { status: "clarified" } });
   assert.match(filtered, /筛选范围：状态=已澄清/);
   assert.doesNotMatch(filtered, /已从审核文档移除的历史记录/);
+});
+
+test("renderExportHtmlWithMeta inlines Markdown images via resolveImageDataUri across fields, body, clarification, comments, and removed items", () => {
+  const input = makeFixture();
+  input.review.items[0]!.fields.push({
+    label: "图示",
+    value: "1) 首图 ![附图1](fig1.png)；2) 矢量 ![流程图](diagram.svg)",
+  });
+  input.review.items[0]!.body = "正文附图：\n\n![附图 2：提成计算分支图](fig2.png)";
+  input.entries[0]!.body = "澄清附图：![澄清图](clar.png)";
+  input.entries[1]!.body = "追问附图：![追问图](comment.png)";
+  input.entries[2]!.body = "历史附图：![历史图](old.png)";
+
+  const calls: Array<{ src: string; defaultDocument?: string; reviewSource?: string }> = [];
+  const html = renderExportHtml({
+    ...input,
+    resolveImageDataUri: (src, context) => {
+      calls.push({ src, ...context });
+      if (src === "diagram.svg") return "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=";
+      return `data:image/png;base64,${Buffer.from(src).toString("base64")}`;
+    },
+  });
+
+  assert.match(html, /\.prose img\s*\{/);
+  assert.match(html, /<img src="data:image\/png;base64,ZmlnMS5wbmc=" alt="附图1">/);
+  assert.match(html, /<img src="data:image\/svg\+xml;base64,PHN2Zz48L3N2Zz4=" alt="流程图">/);
+  assert.match(
+    html,
+    /<img src="data:image\/png;base64,ZmlnMi5wbmc=" alt="附图 2：提成计算分支图">/,
+  );
+  assert.match(html, /<img src="data:image\/png;base64,Y2xhci5wbmc=" alt="澄清图">/);
+  assert.match(html, /<img src="data:image\/png;base64,Y29tbWVudC5wbmc=" alt="追问图">/);
+  assert.match(html, /<img src="data:image\/png;base64,b2xkLnBuZw==" alt="历史图">/);
+  assert.ok(
+    calls.some(
+      (c) =>
+        c.src === "fig2.png" &&
+        c.defaultDocument === "specs/login.md" &&
+        c.reviewSource === "review.md",
+    ),
+  );
+});
+
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
+
+test("createExportImageResolver preloads local, Chinese, /docs/asset, and SVG images while rejecting outside symlinks", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sc-export-img-"));
+  const outside = await mkdtemp(join(tmpdir(), "sc-export-outside-"));
+  try {
+    await mkdir(join(dir, "docs", "images"), { recursive: true });
+    await mkdir(join(dir, "review-assets"), { recursive: true });
+    await writeFile(
+      join(dir, "docs", "spec.md"),
+      "# Spec\n\n![附图 2](images/附图2.png)\n",
+      "utf8",
+    );
+    await writeFile(join(dir, "docs", "images", "附图2.png"), TINY_PNG);
+    await writeFile(
+      join(dir, "review-assets", "flow.svg"),
+      '<svg xmlns="http://www.w3.org/2000/svg"/>',
+    );
+    await writeFile(join(outside, "secret.png"), TINY_PNG);
+    await writeFile(join(dir, "docs", "images", "escape.png"), TINY_PNG);
+
+    await writeFile(
+      join(dir, "review.md"),
+      `## 核对
+
+### R1 附图展示
+- 严重度：高
+- 文档：docs/spec.md
+
+![附图 2：提成计算分支图](images/附图2.png)
+
+![流程](review-assets/flow.svg)
+
+![越界](images/escape.png)
+
+### R2 仅过滤外条目
+- 严重度：低
+
+正文无图。
+`,
+      "utf8",
+    );
+    await writeFile(
+      join(dir, "spec-clarify.config.json"),
+      JSON.stringify({
+        title: "图片导出测试",
+        documents: ["docs/*.md"],
+        assets: ["docs/images/*", "review-assets/*"],
+        reviews: [{ path: "review.md" }],
+      }),
+      "utf8",
+    );
+
+    const config = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
+    const workspace = await loadWorkspace(config);
+    // Replace the asset with an outside symlink after workspace load to exercise resolver's own realpath guard.
+    await unlink(join(dir, "docs", "images", "escape.png"));
+    await symlink(join(outside, "secret.png"), join(dir, "docs", "images", "escape.png"));
+    const r1 = workspace.review.items[0]!;
+    const entries: Entry[] = [
+      {
+        id: 1,
+        itemId: "R1",
+        kind: "comment",
+        author: DEV,
+        body: "见资源 ![资源图](/docs/asset?path=docs%2Fimages%2F%E9%99%84%E5%9B%BE2.png)",
+        itemDigest: r1.digest,
+        createdAt: "2026-03-01T10:00:00.000Z",
+        needsReply: false,
+      },
+    ];
+
+    const exportInput = {
+      title: config.title,
+      sources: workspace.reviews.map((d) => d.path),
+      review: workspace.review,
+      entries,
+      activity: new Map<string, ItemActivity>(),
+      generatedAt: new Date("2026-03-02T00:00:00.000Z"),
+    };
+
+    const resolveImageDataUri = await createExportImageResolver(dir, workspace, exportInput);
+    const html = renderExportHtml({ ...exportInput, resolveImageDataUri });
+
+    const expectedPngUri = `data:image/png;base64,${TINY_PNG.toString("base64")}`;
+    const expectedSvgUri = `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString("base64")}`;
+
+    assert.ok(html.includes(`<img src="${expectedPngUri}" alt="附图 2：提成计算分支图">`));
+    assert.ok(html.includes(`<img src="${expectedSvgUri}" alt="流程">`));
+    assert.ok(html.includes(`<img src="${expectedPngUri}" alt="资源图">`));
+    // Symlink pointing outside project root must not be read or inlined.
+    assert.ok(html.includes(`<img src="images/escape.png" alt="越界">`));
+
+    // Filtered scope that excludes R1 should not inline R1's images.
+    const filteredResolver = await createExportImageResolver(dir, workspace, {
+      ...exportInput,
+      filter: { severity: "低" },
+    });
+    assert.equal(
+      filteredResolver("images/附图2.png", {
+        defaultDocument: "docs/spec.md",
+        reviewSource: "review.md",
+      }),
+      undefined,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
+test("buildExportFilename formats title, deduplication, sanitization, mode tags, and YYYYMMDD-HHmm timestamp", () => {
+  const generatedAt = new Date("2026-12-15T03:45:00.000Z");
+  const formatted = formatTime(generatedAt.toISOString());
+  const match = /^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})$/.exec(formatted);
+  assert.ok(match);
+  const stamp = `${match[1]}${match[2]}${match[3]}-${match[4]}${match[5]}`;
+
+  assert.deepEqual(
+    buildExportFilename({
+      title: "销售提成制度",
+      format: "html",
+      generatedAt,
+    }),
+    {
+      filename: `销售提成制度-澄清纪要-${stamp}.html`,
+      asciiFallback: `clarifications-${stamp}.html`,
+    },
+  );
+
+  // Titles already containing "澄清" avoid duplicating "澄清纪要".
+  assert.deepEqual(
+    buildExportFilename({
+      title: "规格澄清",
+      format: "md",
+      generatedAt,
+      filtered: true,
+      selfContained: true,
+    }),
+    {
+      filename: `规格澄清-筛选-自包含-${stamp}.md`,
+      asciiFallback: `clarifications-filtered-full-${stamp}.md`,
+    },
+  );
+
+  // selfContained only applies to md exports.
+  assert.deepEqual(
+    buildExportFilename({
+      title: "规格澄清",
+      format: "json",
+      generatedAt,
+      selfContained: true,
+    }),
+    {
+      filename: `规格澄清-${stamp}.json`,
+      asciiFallback: `clarifications-${stamp}.json`,
+    },
+  );
+
+  // Strips illegal filesystem characters, trailing dots, Windows reserved names, and truncates long titles.
+  assert.equal(
+    buildExportFilename({
+      title: '  /订单:A*B? "V2".... ',
+      format: "csv",
+      generatedAt,
+    }).filename,
+    `订单-A-B-V2-澄清纪要-${stamp}.csv`,
+  );
+  assert.equal(
+    buildExportFilename({
+      title: "CON",
+      format: "html",
+      generatedAt,
+    }).filename,
+    `澄清纪要-${stamp}.html`,
+  );
+  assert.equal(
+    buildExportFilename({
+      title: "???...",
+      format: "html",
+      generatedAt,
+    }).filename,
+    `澄清纪要-${stamp}.html`,
+  );
+  const longResult = buildExportFilename({
+    title: "超".repeat(80),
+    format: "html",
+    generatedAt,
+  });
+  assert.equal(longResult.filename, `${"超".repeat(60)}-澄清纪要-${stamp}.html`);
 });

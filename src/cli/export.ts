@@ -1,4 +1,5 @@
 import {
+  createExportImageResolver,
   renderExportCsvWithMeta,
   renderExportHtmlWithMeta,
   renderExportJsonWithMeta,
@@ -25,7 +26,8 @@ export async function exportProject(
 ): Promise<FormattedExportResult> {
   const format: ExportFormat = options.format ?? "md";
   const config = await loadProjectConfig(configPath);
-  const { review, reviews } = await loadWorkspace(config);
+  const workspace = await loadWorkspace(config);
+  const { review, reviews } = workspace;
   const client = await openDatabaseIfExists(config.databasePath);
   try {
     const entries = client ? new EntryStore(client) : undefined;
@@ -45,7 +47,10 @@ export async function exportProject(
     };
     if (format === "json") return renderExportJsonWithMeta(input);
     if (format === "csv") return renderExportCsvWithMeta(input);
-    if (format === "html") return renderExportHtmlWithMeta(input);
+    if (format === "html") {
+      const resolveImageDataUri = await createExportImageResolver(config.root, workspace, input);
+      return renderExportHtmlWithMeta({ ...input, resolveImageDataUri });
+    }
     const res = renderExportWithMeta(input);
     return { content: res.markdown, format: "md", itemCount: res.itemCount };
   } finally {

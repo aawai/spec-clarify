@@ -2388,7 +2388,12 @@ test("M3.1 & M3.2: unified search, applied/sort filters, batch resolve, filtered
     assert.equal(filteredExportRes.status, 200);
     assert.match(
       filteredExportRes.headers.get("Content-Disposition") ?? "",
-      /clarifications-filtered\.md/,
+      /^attachment; filename="clarifications-filtered-\d{8}-\d{4}\.md"; filename\*=UTF-8''/,
+    );
+    assert.ok(
+      (filteredExportRes.headers.get("Content-Disposition") ?? "").includes(
+        encodeURIComponent("规格澄清-筛选-"),
+      ),
     );
     const filteredMd = await filteredExportRes.text();
     assert.match(filteredMd, /\| A2 \|/);
@@ -3413,6 +3418,15 @@ test("P2 web suite: batch-assign, @username mentions, involvement filter, and mu
 
     const fullMdRes = await app.request("/export.md?mode=full", { headers: { Cookie: pm } });
     assert.equal(fullMdRes.status, 200);
+    assert.match(
+      fullMdRes.headers.get("Content-Disposition") ?? "",
+      /^attachment; filename="clarifications-full-\d{8}-\d{4}\.md"; filename\*=UTF-8''/,
+    );
+    assert.ok(
+      (fullMdRes.headers.get("Content-Disposition") ?? "").includes(
+        encodeURIComponent("规格澄清-自包含-"),
+      ),
+    );
     const fullMd = await fullMdRes.text();
     assert.match(fullMd, /自包含模式/);
     assert.match(fullMd, /#### 审核意见/);
@@ -3420,10 +3434,80 @@ test("P2 web suite: batch-assign, @username mentions, involvement filter, and mu
     const htmlRes = await app.request("/export.html?status=clarified", { headers: { Cookie: pm } });
     assert.equal(htmlRes.status, 200);
     assert.match(htmlRes.headers.get("Content-Type") ?? "", /text\/html/);
-    assert.match(htmlRes.headers.get("Content-Disposition") ?? "", /clarifications-filtered\.html/);
+    assert.match(
+      htmlRes.headers.get("Content-Disposition") ?? "",
+      /^attachment; filename="clarifications-filtered-\d{8}-\d{4}\.html"; filename\*=UTF-8''/,
+    );
+    assert.ok(
+      (htmlRes.headers.get("Content-Disposition") ?? "").includes(
+        encodeURIComponent("规格澄清-筛选-"),
+      ),
+    );
     assert.match(htmlRes.headers.get("Content-Security-Policy") ?? "", /default-src 'none'/);
     const htmlExport = await htmlRes.text();
     assert.match(htmlExport, /SPEC-CLARIFY \/ OFFLINE DOSSIER/);
     assert.doesNotMatch(htmlExport, /<script/i);
   });
+});
+
+test("HTML export route /export.html inlines local Markdown images as base64 data URIs", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sc-export-html-img-"));
+  try {
+    const tinyPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    await mkdir(join(dir, "images"), { recursive: true });
+    await writeFile(join(dir, "images", "fig.png"), tinyPng);
+    await writeFile(
+      join(dir, "review.md"),
+      "## 分组\n\n### I1 图片条目\n- 严重度：高\n\n![附图：分支图](images/fig.png)\n",
+      "utf8",
+    );
+    await writeFile(
+      join(dir, "spec-clarify.config.json"),
+      JSON.stringify({
+        title: "HTML 图片测试",
+        reviews: [{ path: "review.md" }],
+        assets: ["images/*"],
+      }),
+      "utf8",
+    );
+
+    const config = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
+    const db = await openDatabase(config.databasePath);
+    try {
+      const users = new UserStore(db);
+      await users.create({
+        username: "pm",
+        displayName: "产品",
+        role: "product",
+        passwordHash: await hashPassword("password-1"),
+      });
+      const app = createApp({ config, entries: new EntryStore(db), users });
+      const pm = await signIn(app, "pm");
+      const res = await app.request("/export.html", { headers: { Cookie: pm } });
+      assert.equal(res.status, 200);
+      assert.match(
+        res.headers.get("Content-Disposition") ?? "",
+        /^attachment; filename="clarifications-\d{8}-\d{4}\.html"; filename\*=UTF-8''/,
+      );
+      assert.ok(
+        (res.headers.get("Content-Disposition") ?? "").includes(
+          encodeURIComponent("HTML-图片测试-澄清纪要-"),
+        ),
+      );
+      assert.match(res.headers.get("Content-Security-Policy") ?? "", /img-src data:/);
+      const html = await res.text();
+      assert.ok(
+        html.includes(`src="data:image/png;base64,${tinyPng.toString("base64")}"`),
+        "expected exported HTML to inline local PNG as data URI",
+      );
+      assert.ok(html.includes('alt="附图：分支图"'));
+    } finally {
+      db.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

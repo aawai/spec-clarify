@@ -1,8 +1,11 @@
 import type { Context, Hono } from "hono";
 import { html, raw } from "hono/html";
+import { contentDisposition } from "../../assets.js";
 import { newSessionToken } from "../../auth.js";
 import { itemState, STATUS_LABELS } from "../../clarification.js";
 import {
+  buildExportFilename,
+  createExportImageResolver,
   formatTime,
   renderExport,
   renderExportCsv,
@@ -3570,7 +3573,8 @@ ${valueFor("comment")}</textarea>
 
   const handleExport = (format: ExportFormat) => async (c: Context<Env>) => {
     const { user } = session(c);
-    const { review, reviews } = await getWorkspace();
+    const workspace = await getWorkspace();
+    const { review, reviews } = workspace;
     const [all, activity, resolutions, discussionAcks, assignments] = await Promise.all([
       entries.all(),
       entries.activity(),
@@ -3642,30 +3646,42 @@ ${valueFor("comment")}</textarea>
       severities: config.severities,
     };
 
-    const baseName = hasFilter ? "clarifications-filtered" : "clarifications";
+    const { filename, asciiFallback } = buildExportFilename({
+      title: config.title,
+      format,
+      generatedAt: exportInput.generatedAt,
+      filtered: hasFilter,
+      selfContained,
+    });
+    const disposition = contentDisposition("attachment", filename, asciiFallback);
     if (format === "json") {
       return c.body(renderExportJson(exportInput), 200, {
         "Content-Type": "application/json; charset=utf-8",
-        "Content-Disposition": `attachment; filename="${baseName}.json"`,
+        "Content-Disposition": disposition,
       });
     }
     if (format === "csv") {
       return c.body(renderExportCsv(exportInput), 200, {
         "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": `attachment; filename="${baseName}.csv"`,
+        "Content-Disposition": disposition,
       });
     }
     if (format === "html") {
-      return c.body(renderExportHtml(exportInput), 200, {
+      const resolveImageDataUri = await createExportImageResolver(
+        config.root,
+        workspace,
+        exportInput,
+      );
+      return c.body(renderExportHtml({ ...exportInput, resolveImageDataUri }), 200, {
         "Content-Type": "text/html; charset=utf-8",
-        "Content-Disposition": `attachment; filename="${baseName}.html"`,
+        "Content-Disposition": disposition,
         "Content-Security-Policy":
           "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'",
       });
     }
     return c.body(renderExport(exportInput), 200, {
       "Content-Type": "text/markdown; charset=utf-8",
-      "Content-Disposition": `attachment; filename="${baseName}.md"`,
+      "Content-Disposition": disposition,
     });
   };
 
