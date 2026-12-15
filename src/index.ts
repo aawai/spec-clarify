@@ -16,6 +16,8 @@ export {
   type ItemStatus,
 } from "./clarification.js";
 export {
+  buildExportFilename,
+  createExportImageResolver,
   formatTime,
   renderExport,
   renderExportCsv,
@@ -25,9 +27,13 @@ export {
   renderExportJson,
   renderExportJsonWithMeta,
   renderExportWithMeta,
+  type ExportFilenameOptions,
+  type ExportFilenameResult,
   type ExportFilter,
   type ExportFilterStatus,
   type ExportFormat,
+  type ExportImageContext,
+  type ExportImageResolver,
   type ExportInput,
   type ExportResult,
   type FormattedExportResult,

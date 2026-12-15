@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-15
+
+### Changed
+
+- Web 导出下载文件名（`/export.md`、`/export.json`、`/export.csv`、`/export.html`）从固定 `clarifications` 升级为 `<项目标题>-澄清纪要[-筛选][-自包含]-YYYYMMDD-HHmm.<ext>`，通过 RFC 5987 UTF-8 编码并保留可读 ASCII fallback。
+
+### Fixed
+
+- 修复离线 HTML 导出（`/export.html`、`spec-clarify export --format html`）中本地图片碎图问题：自动按条目默认文档与审核文档上下文解析 Markdown 本地图片引用（含 `/docs/asset?path=...`、中文及相对路径、SVG/PNG 等图片资源），安全校验路径后内联为 Base64 `data:` URI，并为 `.prose img` 补充响应式缩放与防打印截断样式。
+
 ## [0.9.0] - 2026-12-15
 
 ### Added

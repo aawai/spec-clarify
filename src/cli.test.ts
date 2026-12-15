@@ -1158,6 +1158,25 @@ test("P2 CLI suite: status/list/show/diff (zero DB creation), export --format js
     assert.match(expHtml, /<!doctype html>/i);
     assert.match(expHtml, /SPEC-CLARIFY \/ OFFLINE DOSSIER/);
 
+    // Verify CLI HTML export inlines local images as base64 data URIs
+    const imgPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    await writeFile(join(dir, "specs", "fig.png"), imgPng);
+    const prevReview = await readFile(join(dir, "review.md"), "utf8");
+    await writeFile(join(dir, "review.md"), `${prevReview}\n![附图 CLI](specs/fig.png)\n`, "utf8");
+    const expHtmlWithImg = (
+      await execFileAsync(process.execPath, [...TSX_ARGS, "export", "--format", "html"], {
+        cwd: dir,
+      })
+    ).stdout;
+    assert.ok(
+      expHtmlWithImg.includes(`src="data:image/png;base64,${imgPng.toString("base64")}"`),
+      "CLI HTML export should inline local PNG as data URI",
+    );
+    await writeFile(join(dir, "review.md"), prevReview, "utf8");
+
     // 3. Seed clarification on L1 (leaving L2 open) -> ack --atomic rolls back whole batch!
     const db = await openDatabase(dbPath);
     try {

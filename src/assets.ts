@@ -151,9 +151,14 @@ function encodeRfc5987(value: string): string {
  * Formats an RFC 6266 / RFC 5987 `Content-Disposition` header with a safe ASCII fallback so
  * non-ASCII filenames (e.g. Chinese) never fail Node/Fetch header validation.
  */
-export function contentDisposition(disposition: "inline" | "attachment", filename: string): string {
+export function contentDisposition(
+  disposition: "inline" | "attachment",
+  filename: string,
+  asciiFallback?: string,
+): string {
   const cleaned = filename.replace(/[\r\n]/g, "");
-  const ascii = cleaned
+  const fallbackSource = (asciiFallback ?? cleaned).replace(/[\r\n]/g, "");
+  const ascii = fallbackSource
     .replace(/[^\x20-\x7E]/g, "_")
     .replace(/["\\]/g, "_")
     .trim();

@@ -1,5 +1,8 @@
+import { readFile, realpath, stat } from "node:fs/promises";
+import { isAbsolute, relative, resolve } from "node:path";
 import MarkdownIt from "markdown-it";
 import { itemState, STATUS_LABELS, STATUSES, type ItemStatus } from "./clarification.js";
+import type { AssetFile, Workspace } from "./project.js";
 import {
   buildSearchContextMap,
   matchesItemFilter,
@@ -37,6 +40,75 @@ export function formatTime(iso: string): string {
   return TIME_FORMAT.format(new Date(iso));
 }
 
+export interface ExportFilenameOptions {
+  title: string;
+  format: ExportFormat;
+  generatedAt: Date;
+  filtered?: boolean;
+  selfContained?: boolean;
+}
+
+export interface ExportFilenameResult {
+  filename: string;
+  asciiFallback: string;
+}
+
+const WINDOWS_RESERVED_FILENAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+const MAX_EXPORT_TITLE_CODEPOINTS = 60;
+
+function formatExportFilenameStamp(generatedAt: Date): string {
+  const formatted = formatTime(generatedAt.toISOString());
+  const match = /^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})$/.exec(formatted);
+  if (match) {
+    return `${match[1]}${match[2]}${match[3]}-${match[4]}${match[5]}`;
+  }
+  const iso = generatedAt.toISOString();
+  return `${iso.slice(0, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}-${iso.slice(11, 13)}${iso.slice(14, 16)}`;
+}
+
+function sanitizeExportFilenameTitle(rawTitle: string): string {
+  const cleaned = rawTitle
+    // eslint-disable-next-line no-control-regex
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, "-")
+    .replace(/[\s-]+/g, "-")
+    .replace(/^[-.]+|[-.]+$/g, "");
+  const truncated = Array.from(cleaned)
+    .slice(0, MAX_EXPORT_TITLE_CODEPOINTS)
+    .join("")
+    .replace(/[-.]+$/g, "");
+  if (!truncated || WINDOWS_RESERVED_FILENAME_RE.test(truncated)) return "";
+  return truncated;
+}
+
+/**
+ * Builds a descriptive download filename (`<title>-澄清纪要[-筛选][-自包含]-YYYYMMDD-HHmm.<ext>`)
+ * along with a clean ASCII fallback for RFC 5987 `Content-Disposition`.
+ */
+export function buildExportFilename(options: ExportFilenameOptions): ExportFilenameResult {
+  const stamp = formatExportFilenameStamp(options.generatedAt);
+  const safeTitle = sanitizeExportFilenameTitle(options.title);
+  const isSelfContainedMd = Boolean(options.selfContained && options.format === "md");
+
+  const parts = safeTitle
+    ? safeTitle.includes("澄清")
+      ? [safeTitle]
+      : [safeTitle, "澄清纪要"]
+    : ["澄清纪要"];
+  if (options.filtered) parts.push("筛选");
+  if (isSelfContainedMd) parts.push("自包含");
+  parts.push(stamp);
+
+  const asciiParts = ["clarifications"];
+  if (options.filtered) asciiParts.push("filtered");
+  if (isSelfContainedMd) asciiParts.push("full");
+  asciiParts.push(stamp);
+
+  return {
+    filename: `${parts.join("-")}.${options.format}`,
+    asciiFallback: `${asciiParts.join("-")}.${options.format}`,
+  };
+}
+
 export type ExportFormat = "md" | "json" | "csv" | "html";
 export type ExportFilterStatus = ItemStatus | "awaiting" | "pending" | "all";
 
@@ -62,6 +134,15 @@ export interface FormattedExportResult {
   itemCount: number;
 }
 
+export interface ExportImageContext {
+  /** Item or group default document name/path (may be a short name like `spec.md`). */
+  defaultDocument?: string;
+  /** Review document path where the item is defined (e.g. `review.md`). */
+  reviewSource?: string;
+}
+
+export type ExportImageResolver = (src: string, context?: ExportImageContext) => string | undefined;
+
 export interface ExportInput {
   title: string;
   /** Paths of the review documents the items come from. */
@@ -80,6 +161,8 @@ export interface ExportInput {
   selfContained?: boolean;
   /** Optional severity scale from project config for tiered badge rendering in HTML export. */
   severities?: readonly string[];
+  /** Optional resolver turning local Markdown image `src` into inline `data:` URIs for offline HTML export. */
+  resolveImageDataUri?: ExportImageResolver;
 }
 
 const FILTER_STATUS_LABELS: Record<ExportFilterStatus, string> = {
@@ -1283,6 +1366,13 @@ const DOSSIER_CSS = `
     border-radius: 2px;
   }
   .prose pre code { background: transparent; padding: 0; font-size: 1em; }
+  .prose img {
+    max-width: 100%;
+    height: auto;
+    border-radius: 3px;
+    border: 1px solid var(--rule);
+    break-inside: avoid;
+  }
   .prose table {
     width: 100%;
     border-collapse: collapse;
@@ -1404,6 +1494,145 @@ const DOSSIER_CSS = `
   }
 `.trim();
 
+const EXPORT_IMAGE_READ_CONCURRENCY = 16;
+
+function resolveExportImageAsset(
+  workspace: Workspace,
+  rawSrc: string,
+  context?: ExportImageContext,
+  singleSourceDoc?: string,
+): AssetFile | undefined {
+  const trimmed = rawSrc.trim();
+  if (!trimmed) return undefined;
+
+  let asset: AssetFile | undefined;
+  if (trimmed.startsWith("/docs/asset?")) {
+    const pathParam = new URL(trimmed, "http://localhost").searchParams.get("path")?.trim();
+    if (!pathParam) return undefined;
+    asset = workspace.resolveAsset(pathParam);
+  } else {
+    const currentDocument = context?.defaultDocument
+      ? (workspace.resolve(context.defaultDocument)?.path ?? context.defaultDocument)
+      : undefined;
+    asset =
+      (currentDocument ? workspace.resolveAsset(trimmed, currentDocument) : undefined) ??
+      (context?.reviewSource ? workspace.resolveAsset(trimmed, context.reviewSource) : undefined) ??
+      (singleSourceDoc &&
+      singleSourceDoc !== currentDocument &&
+      singleSourceDoc !== context?.reviewSource
+        ? workspace.resolveAsset(trimmed, singleSourceDoc)
+        : undefined) ??
+      workspace.resolveAsset(trimmed);
+  }
+  return asset?.kind === "image" ? asset : undefined;
+}
+
+function collectMarkdownImageSources(md: MarkdownIt, source: string, out: string[]): void {
+  for (const block of md.parse(source, {})) {
+    if (block.type !== "inline" || !block.children) continue;
+    for (const child of block.children) {
+      if (child.type !== "image") continue;
+      const src = child.attrGet("src")?.trim();
+      if (src) out.push(src);
+    }
+  }
+}
+
+/**
+ * Preloads project image assets referenced by items in the exported HTML scope into base64
+ * `data:` URIs so offline HTML exports remain self-contained without broken relative images.
+ */
+export async function createExportImageResolver(
+  root: string,
+  workspace: Workspace,
+  input: ExportInput,
+): Promise<ExportImageResolver> {
+  const scope = resolveExportScope(input);
+  const reviewPaths = new Set(workspace.reviews.map((doc) => doc.path));
+  const sourceDocs = workspace.documents.filter((doc) => !reviewPaths.has(doc.path));
+  const singleSourceDoc = sourceDocs.length === 1 ? sourceDocs[0]?.path : undefined;
+
+  const md = new MarkdownIt({ html: false, linkify: false, breaks: true });
+  const neededAssets = new Map<string, AssetFile>();
+
+  const collectFromText = (text: string | undefined, context?: ExportImageContext) => {
+    if (!text) return;
+    const sources: string[] = [];
+    collectMarkdownImageSources(md, text, sources);
+    for (const src of sources) {
+      const asset = resolveExportImageAsset(workspace, src, context, singleSourceDoc);
+      if (asset && !neededAssets.has(asset.path)) {
+        neededAssets.set(asset.path, asset);
+      }
+    }
+  };
+
+  for (const item of scope.includedItems) {
+    const context: ExportImageContext = {
+      defaultDocument: item.defaultDocument ?? item.group.defaultDocument,
+      reviewSource: item.group.source,
+    };
+    for (const field of item.fields) {
+      collectFromText(field.value, context);
+    }
+    collectFromText(item.body, context);
+    collectFromText(input.activity.get(item.id)?.latestClarification?.body, context);
+    for (const entry of scope.byItem.get(item.id) ?? []) {
+      if (!entry.retracted) collectFromText(entry.body, context);
+    }
+  }
+
+  if (!scope.hasFilter) {
+    for (const orphanId of scope.orphanedIds) {
+      collectFromText(input.activity.get(orphanId)?.latestClarification?.body, {});
+      for (const entry of scope.byItem.get(orphanId) ?? []) {
+        if (!entry.retracted) collectFromText(entry.body, {});
+      }
+    }
+  }
+
+  if (neededAssets.size === 0) return () => undefined;
+
+  let realRoot: string;
+  try {
+    realRoot = await realpath(root);
+  } catch {
+    return () => undefined;
+  }
+
+  const dataUris = new Map<string, string>();
+  const assetList = [...neededAssets.values()];
+  let cursor = 0;
+  const workerCount = Math.min(EXPORT_IMAGE_READ_CONCURRENCY, assetList.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < assetList.length) {
+        const asset = assetList[cursor++];
+        if (!asset) continue;
+        try {
+          const abs = resolve(root, asset.path);
+          const realAbs = await realpath(abs);
+          const rel = relative(realRoot, realAbs);
+          if (!rel || rel.startsWith("..") || isAbsolute(rel)) continue;
+          const info = await stat(realAbs);
+          if (!info.isFile()) continue;
+          const buf = await readFile(realAbs);
+          dataUris.set(asset.path, `data:${asset.mime};base64,${buf.toString("base64")}`);
+        } catch {
+          // Skip unreadable or missing files without failing the entire export.
+        }
+      }
+    }),
+  );
+
+  if (dataUris.size === 0) return () => undefined;
+
+  return (src, context) => {
+    const asset = resolveExportImageAsset(workspace, src, context, singleSourceDoc);
+    return asset ? dataUris.get(asset.path) : undefined;
+  };
+}
+
 /**
  * Renders a completely self-contained offline HTML5 clarification dossier.
  * Contains zero external dependencies, zero scripts, and escapes all untrusted HTML.
@@ -1424,6 +1653,22 @@ export function renderExportHtmlWithMeta(input: ExportInput): FormattedExportRes
   } = scope;
 
   const safeMd = new MarkdownIt({ html: false, linkify: false, breaks: true });
+  const resolveImage = input.resolveImageDataUri;
+  if (resolveImage) {
+    safeMd.core.ruler.push("inline_export_images", (state) => {
+      const env = state.env as { imageContext?: ExportImageContext } | undefined;
+      for (const block of state.tokens) {
+        if (block.type !== "inline" || !block.children) continue;
+        for (const child of block.children) {
+          if (child.type !== "image") continue;
+          const src = child.attrGet("src");
+          if (!src) continue;
+          const dataUri = resolveImage(src, env?.imageContext);
+          if (dataUri) child.attrSet("src", dataUri);
+        }
+      }
+    });
+  }
   const filterParts = describeExportFilter(input.filter);
 
   const countStatus = (list: readonly ReviewItem[], st: ItemStatus) =>
@@ -1448,16 +1693,17 @@ export function renderExportHtmlWithMeta(input: ExportInput): FormattedExportRes
     return `<span class="tag ${tone}">${escapeHtml(sev)}</span>`;
   };
 
-  const renderFieldValue = (value: string) => {
+  const renderFieldValue = (value: string, imageContext?: ExportImageContext) => {
+    const env = { imageContext };
     const split = splitNumberedField(value);
-    if (!split) return safeMd.render(value);
+    if (!split) return safeMd.render(value, env);
     const leadHtml = split.lead
-      ? `<p class="field-list__lead">${safeMd.renderInline(split.lead)}</p>`
+      ? `<p class="field-list__lead">${safeMd.renderInline(split.lead, env)}</p>`
       : "";
     const itemsHtml = split.items
       .map(
         (entry) =>
-          `<li class="field-list__item"><span class="field-list__index mono">${escapeHtml(entry.marker)}</span><span>${safeMd.renderInline(entry.text)}</span></li>`,
+          `<li class="field-list__item"><span class="field-list__index mono">${escapeHtml(entry.marker)}</span><span>${safeMd.renderInline(entry.text, env)}</span></li>`,
       )
       .join("");
     return `${leadHtml}<ol class="field-list">${itemsHtml}</ol>`;
@@ -1494,7 +1740,7 @@ export function renderExportHtmlWithMeta(input: ExportInput): FormattedExportRes
     })
     .join("\n");
 
-  const renderTimelineList = (itemId: string) => {
+  const renderTimelineList = (itemId: string, imageContext?: ExportImageContext) => {
     const timeline = buildSortedTimelineEvents(
       byItem.get(itemId),
       resolutionsByItem.get(itemId),
@@ -1502,6 +1748,7 @@ export function renderExportHtmlWithMeta(input: ExportInput): FormattedExportRes
       assignmentsByItem.get(itemId),
     );
     if (timeline.length === 0) return "";
+    const env = { imageContext };
     return `<ul class="timeline">${timeline
       .map((ev) => {
         if (ev.kind === "entry") {
@@ -1517,7 +1764,7 @@ export function renderExportHtmlWithMeta(input: ExportInput): FormattedExportRes
                   : "";
               })()
             : "";
-          return `<li><span class="mono">${escapeHtml(formatTime(e.createdAt))}</span> · <strong>${escapeHtml(e.author.displayName)}</strong> [${escapeHtml(ENTRY_LABELS[e.kind])}]${replyNote}：<div class="prose">${safeMd.render(e.body)}</div></li>`;
+          return `<li><span class="mono">${escapeHtml(formatTime(e.createdAt))}</span> · <strong>${escapeHtml(e.author.displayName)}</strong> [${escapeHtml(ENTRY_LABELS[e.kind])}]${replyNote}：<div class="prose">${safeMd.render(e.body, env)}</div></li>`;
         }
         if (ev.kind === "ack") {
           return `<li><span class="mono">${escapeHtml(formatTime(ev.ack.createdAt))}</span> · ${escapeHtml(ev.ack.by.displayName)} 标记已答复${ev.ack.note ? `（${escapeHtml(ev.ack.note)}）` : ""}</li>`;
@@ -1560,17 +1807,23 @@ export function renderExportHtmlWithMeta(input: ExportInput): FormattedExportRes
             .filter(Boolean)
             .join(" ");
 
+          const imageContext: ExportImageContext = {
+            defaultDocument: item.defaultDocument ?? item.group.defaultDocument,
+            reviewSource: item.group.source,
+          };
+          const imageEnv = { imageContext };
+
           const fieldsHtml = item.fields.length
             ? `<dl class="fields">${item.fields
                 .map(
                   (f) =>
-                    `<div class="field-row"><dt>${escapeHtml(f.label)}</dt><dd class="prose">${renderFieldValue(f.value)}</dd></div>`,
+                    `<div class="field-row"><dt>${escapeHtml(f.label)}</dt><dd class="prose">${renderFieldValue(f.value, imageContext)}</dd></div>`,
                 )
                 .join("")}</dl>`
             : "";
 
           const bodyHtml = item.body
-            ? `<div class="item-body prose">${safeMd.render(item.body)}</div>`
+            ? `<div class="item-body prose">${safeMd.render(item.body, imageEnv)}</div>`
             : "";
 
           const decisionHtml = latestClar
@@ -1580,11 +1833,11 @@ export function renderExportHtmlWithMeta(input: ExportInput): FormattedExportRes
                     ? ` · 已落地（${escapeHtml(latestRes.actor)}${latestRes.note ? `：${escapeHtml(latestRes.note)}` : ""}）`
                     : ""
                 }</div>
-                <div class="prose">${safeMd.render(latestClar.body)}</div>
+                <div class="prose">${safeMd.render(latestClar.body, imageEnv)}</div>
               </div>`
             : `<p class="decision--pending">待澄清 · 尚未提交正式结论</p>`;
 
-          const timelineHtml = renderTimelineList(item.id);
+          const timelineHtml = renderTimelineList(item.id, imageContext);
 
           return `<article class="item" id="item-${encodeURIComponent(item.id)}">
             <div class="item-head">${tags}</div>
@@ -1629,10 +1882,10 @@ export function renderExportHtmlWithMeta(input: ExportInput): FormattedExportRes
               const decisionHtml = latestClar
                 ? `<div class="decision">
                     <div class="decision-head"><strong>历史澄清</strong> · ${escapeHtml(latestClar.author.displayName)}（${escapeHtml(ROLE_LABELS[latestClar.author.role])}）· <span class="mono">${escapeHtml(formatTime(latestClar.createdAt))}</span></div>
-                    <div class="prose">${safeMd.render(latestClar.body)}</div>
+                    <div class="prose">${safeMd.render(latestClar.body, { imageContext: {} })}</div>
                   </div>`
                 : "";
-              const timelineHtml = renderTimelineList(id);
+              const timelineHtml = renderTimelineList(id, {});
               return `<article class="item" id="item-${encodeURIComponent(id)}">
                 <div class="item-head"><span class="tag tag--id mono">${escapeHtml(id)}</span><span class="tag tag--meta">已移除</span></div>
                 ${decisionHtml}

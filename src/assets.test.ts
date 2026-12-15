@@ -58,6 +58,16 @@ test("builds RFC 5987 Content-Disposition headers safe for non-ASCII and spaced 
     spaced,
     "attachment; filename=\"image _1_.png\"; filename*=UTF-8''image%20%221%22.png",
   );
+
+  const customFallback = contentDisposition(
+    "attachment",
+    "销售提成制度-澄清纪要-20261215-1140.html",
+    "clarifications-20261215-1140.html",
+  );
+  assert.equal(
+    customFallback,
+    `attachment; filename="clarifications-20261215-1140.html"; filename*=UTF-8''${encodeURIComponent("销售提成制度-澄清纪要-20261215-1140.html")}`,
+  );
 });
 
 test("formats asset URLs, sizes and type labels", () => {
