@@ -3,7 +3,7 @@ import { ROLE_LABELS, type Role, type User } from "../../store/users.js";
 import { Callout, CredentialCard, DataTable } from "../ui/primitives.js";
 import { COLORS, SYMBOLS } from "../ui/theme.js";
 
-function roleColor(role: Role): "cyan" | "green" | "gray" {
+function roleColor(role: Role): string | undefined {
   if (role === "admin") return COLORS.accent;
   if (role === "product") return COLORS.success;
   return COLORS.muted;
@@ -104,7 +104,7 @@ export function UserPasswordResetView({ username, password }: UserPasswordResetV
     <CredentialCard
       title="已重置密码"
       username={username}
-      sessionNote="已注销该账号全部已登录会话"
+      sessionNote="已注销该账号全部已登录会话并吊销所有 PAT"
       passwordLabel="新密码"
       password={password}
       marginTop={0}

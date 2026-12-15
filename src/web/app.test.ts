@@ -35,6 +35,8 @@ async function withSite(
     writeReview: (source: string) => Promise<void>;
     writeDocument: (name: string, source: string) => Promise<void>;
     entries: EntryStore;
+    users: UserStore;
+    tokens: TokenStore;
   }) => Promise<void>,
   appOptions?: {
     devReload?: boolean;
@@ -69,11 +71,14 @@ async function withSite(
     await users.create({ username: "dev", displayName: "开发", role: "engineer", passwordHash });
     await users.create({ username: "admin", displayName: "管理员", role: "admin", passwordHash });
     const entries = new EntryStore(client);
+    const tokens = new TokenStore(client);
     await run({
-      app: createApp({ config, entries, users, ...appOptions }),
+      app: createApp({ config, entries, users, tokens, ...appOptions }),
       writeReview,
       writeDocument: (name, source) => writeFile(join(dir, "specs", name), source),
       entries,
+      users,
+      tokens,
     });
   } finally {
     client.close();
@@ -684,7 +689,8 @@ test("default view omits filter-reset chrome, empty pending queue links to all, 
       });
     }
     const emptyPending = await (await app.request("/", { headers: { Cookie: pm } })).text();
-    assert.match(emptyPending, /暂无待处理条目/);
+    assert.match(emptyPending, /data-zero-inbox/);
+    assert.match(emptyPending, /当前所有审核条目均已澄清/);
     assert.match(emptyPending, /href="\/\?status=all"[^>]*>查看全部/);
   });
 });
@@ -694,7 +700,10 @@ test("shell brand mark, login heading hierarchy, and item-head index eyebrow ord
     const loginHtml = await (await app.request("/login")).text();
     assert.match(loginHtml, /<span class="brand__mark"[^>]*>SC<\/span>/);
     assert.doesNotMatch(loginHtml, /<header class="app-header">/);
-    assert.match(loginHtml, /<div class="login-head">\s*<h1>登录<\/h1>\s*<\/div>/);
+    assert.match(
+      loginHtml,
+      /<div class="login-head">\s*<p class="login-head__kicker mono">SPEC-CLARIFY \/ WORKSPACE<\/p>\s*<h1>登录<\/h1>\s*<\/div>/,
+    );
 
     const pm = await signIn(app, "pm");
     const detail = await (await app.request("/items/A1", { headers: { Cookie: pm } })).text();
@@ -740,7 +749,7 @@ test("list keeps stable columns across status tabs, shows pending context, and p
     assert.match(page1, /accesskey="n"/);
     assert.match(
       page1,
-      /href="\/export\.md"[\s\S]*?<ui-tooltip-content[^>]*>[^<]*不受筛选条件影响/,
+      /class="rail-export"[\s\S]*?title="[^"]*不受筛选条件影响[^"]*"[\s\S]*?href="\/export\.md"[\s\S]*?href="\/export\.json"[\s\S]*?href="\/export\.csv"/,
     );
 
     // Switching to page 2 carries page=2 to detail links and breadcrumb return links
@@ -863,7 +872,8 @@ test("detail scaffolding supports permanent initial panel, prefill=1, 409 latest
     );
 
     const listAwaiting = await (await app.request("/", { headers: { Cookie: pm } })).text();
-    assert.match(listAwaiting, /progress-bar__awaiting/);
+    assert.doesNotMatch(listAwaiting, /id="top-progress"/);
+    assert.match(listAwaiting, /class="queue-flag queue-flag--awaiting"/);
     assert.match(
       listAwaiting,
       /class="group-nav__link"[^>]*title="[^"]*待处理 3[^"]*"[^>]*>[\s\S]*?class="group-nav__badge"[^>]*>\s*3<\/span\s*>/,
@@ -1706,9 +1716,9 @@ test("color scheme cookie drives SSR attributes under strict CSP, and dark/print
     const defaultHtml = await defaultRes.text();
     assert.match(defaultHtml, /<html lang="zh-CN" data-color-scheme="system">/);
     assert.match(defaultHtml, /<meta name="color-scheme" content="light dark" \/>/);
-    assert.match(defaultHtml, /data-theme-toggle/);
-    assert.match(defaultHtml, /data-theme-current="system"/);
-    assert.doesNotMatch(defaultHtml, /data-theme-menu/);
+    assert.match(defaultHtml, /class="rail-account-menu"/);
+    assert.match(defaultHtml, /data-theme-option="system"[^>]*data-active="true"/);
+    assert.doesNotMatch(defaultHtml, /data-theme-toggle/);
     assert.doesNotMatch(defaultHtml, /<script(?![^>]*\bsrc=)[^>]*>/);
 
     // Explicit dark cookie propagates across login, triage, item, docs, and account pages
@@ -1723,7 +1733,15 @@ test("color scheme cookie drives SSR attributes under strict CSP, and dark/print
       const html = await (await app.request(path, { headers: { Cookie: cookie } })).text();
       assert.match(html, /<html lang="zh-CN" data-color-scheme="dark">/, `dark attr on ${path}`);
       assert.match(html, /<meta name="color-scheme" content="dark" \/>/, `dark meta on ${path}`);
-      assert.match(html, /data-theme-current="dark"/, `dark toggle state on ${path}`);
+      if (path === "/login") {
+        assert.match(html, /data-theme-current="dark"/, `dark toggle state on ${path}`);
+      } else {
+        assert.match(
+          html,
+          /data-theme-option="dark"[^>]*data-active="true"/,
+          `dark menu option state on ${path}`,
+        );
+      }
       if (path === "/account") {
         assert.match(html, /default-value="dark"/, `dark default-value on ${path}`);
       }
@@ -2713,7 +2731,7 @@ test("M4.1 & M4.3: viewer read-only, /login redirect & empty-user hint, /account
         assignedDetailHtml,
         /class="top-nav__link top-nav__link--secondary"[^>]*>最近动态/,
       );
-      assert.match(assignedDetailHtml, /class="rail-account-btn"/);
+      assert.match(assignedDetailHtml, /class="rail-account-menu"/);
       assert.match(assignedDetailHtml, /data-assign-menu/);
       assert.match(assignedDetailHtml, /<span>指派<\/span>/);
       assert.match(assignedDetailHtml, /data-assign-radio/);
@@ -2972,7 +2990,7 @@ test("multi-suggestion fields render as ordered hanging-indent lists and /docs/e
 });
 
 test("explicit needsReply checkbox lets admin/product request replies and engineer opt out", async () => {
-  await withSite(async ({ app, entries }) => {
+  await withSite(async ({ app, entries, users, tokens }) => {
     const admin = await signIn(app, "admin");
     const pm = await signIn(app, "pm");
     const dev = await signIn(app, "dev");
@@ -3088,5 +3106,324 @@ test("explicit needsReply checkbox lets admin/product request replies and engine
       invalidHtml,
       /data-reply-form="comment"[\s\S]*?data-needs-reply-checkbox\s+checked/,
     );
+
+    // 6. P0 consistency checks: assignee filter lists team members, /export.md honors assignee,
+    // /activity includes assignment and role-filtered resolutions, and password change revokes PATs.
+    const listHtml = await (await app.request("/?status=all", { headers: { Cookie: pm } })).text();
+    assert.match(listHtml, /<ui-select-item value="dev" label="开发">/);
+
+    const devUser = (await users.byUsername("dev"))!;
+    assert.equal(
+      (
+        await post(app, pm, "/items/A1/assign", {
+          assigneeId: String(devUser.id),
+        })
+      ).status,
+      303,
+    );
+    const exportDev = await (
+      await app.request("/export.md?assignee=dev", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(exportDev, /\| A1 \|/);
+    assert.doesNotMatch(exportDev, /\| A2 \|/);
+    const exportMineForDev = await (
+      await app.request("/export.md?assignee=mine", { headers: { Cookie: dev } })
+    ).text();
+    assert.match(exportMineForDev, /\| A1 \|/);
+    assert.doesNotMatch(exportMineForDev, /\| A2 \|/);
+
+    // Engineer resolves A1 so resolution carries user_id and appears in /activity?role=engineer.
+    const latestClar = (await entries.entriesFor("A1"))
+      .filter((e) => e.kind === "clarification")
+      .at(-1)!;
+    assert.equal(
+      (
+        await post(app, dev, "/items/A1/resolutions", {
+          clarificationId: String(latestClar.id),
+          action: "applied",
+          note: "已落地验证",
+        })
+      ).status,
+      303,
+    );
+    const activityAll = await (await app.request("/activity", { headers: { Cookie: pm } })).text();
+    assert.match(activityAll, /将条目指派给 开发/);
+    assert.match(activityAll, /tag--activity-assignment/);
+    const activityEng = await (
+      await app.request("/activity?role=engineer&type=resolution", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(activityEng, /已落地验证/);
+
+    // Changing password via /account/password revokes existing PATs immediately.
+    const devPat = await tokens.create({
+      userId: devUser.id,
+      name: "Dev Token",
+      scopes: ["read"],
+    });
+    assert.ok(await tokens.authenticate(devPat.token));
+    assert.equal(
+      (
+        await post(app, dev, "/account/password", {
+          current: "password-1",
+          password: "dev-pass-new-2",
+          confirm: "dev-pass-new-2",
+        })
+      ).status,
+      303,
+    );
+    assert.equal(await tokens.authenticate(devPat.token), undefined);
+  });
+});
+
+test("P1 workbench: adopt suggestion buttons, multi-clarification diff, item summary/command-index, and /docs full-text search", async () => {
+  await withSite(async ({ app, writeReview, entries }) => {
+    await writeReview(`# 审核
+
+## 登录
+
+### A1 锁定时长
+- 严重度：高
+- 文档：specs/login.md
+- 相关：A2
+- 建议：1) 锁定 15 分钟；2) 锁定 30 分钟
+
+:3 未写锁定时长。
+
+### A2 会话续期
+- 严重度：低
+- 建议：滑动续期 7 天
+
+默认续期规则待定。
+`);
+    const pm = await signIn(app, "pm");
+    const dev = await signIn(app, "dev");
+
+    // M1.1: Suggestion adopt buttons rendered for clarifier, omitted for engineer.
+    const pmA1 = await (
+      await app.request("/items/A1?status=all", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(pmA1, /data-adopt-suggestion="锁定 15 分钟"/);
+    assert.match(pmA1, /data-adopt-suggestion="锁定 30 分钟"/);
+    assert.match(pmA1, /data-item-preview="A2"/);
+    assert.match(pmA1, /tag__dot--open/);
+    assert.match(pmA1, /data-toggle-master/);
+    assert.match(pmA1, /id="command-palette"/);
+
+    const devA1 = await (
+      await app.request("/items/A1?status=all", { headers: { Cookie: dev } })
+    ).text();
+    assert.doesNotMatch(devA1, /data-adopt-suggestion=/);
+
+    const pmA2 = await (
+      await app.request("/items/A2?status=all", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(pmA2, /data-adopt-suggestion="滑动续期 7 天"/);
+
+    // M1.2: Two clarifications produce inline clarification diff & version badges.
+    const digest = /name="digest" value="([^"]+)"/.exec(pmA1)?.[1] ?? "";
+    assert.ok(digest);
+    assert.equal(
+      (
+        await post(app, pm, "/items/A1/clarifications", {
+          digest,
+          base: "0",
+          body: "锁定 15 分钟。",
+        })
+      ).status,
+      303,
+    );
+    const firstClarId = (await entries.entriesFor("A1")).at(-1)!.id;
+    assert.equal(
+      (
+        await post(app, pm, "/items/A1/clarifications", {
+          digest,
+          base: String(firstClarId),
+          body: "锁定 30 分钟，支持管理员提前解锁。",
+        })
+      ).status,
+      303,
+    );
+    // Two follow-up questions trigger multi-question confirm prompt on ack button.
+    assert.equal(
+      (
+        await post(app, dev, "/items/A1/comments", {
+          digest,
+          body: "追问 1：是否发短信？",
+        })
+      ).status,
+      303,
+    );
+    assert.equal(
+      (
+        await post(app, dev, "/items/A1/comments", {
+          digest,
+          body: "追问 2：是否记录审计日志？",
+        })
+      ).status,
+      303,
+    );
+
+    const pmA1After = await (
+      await app.request("/items/A1?status=all", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(pmA1After, /class="clarify-diff"/);
+    assert.match(pmA1After, /与上一版澄清对比/);
+    assert.match(pmA1After, /tag--version/);
+    assert.match(pmA1After, /全部标为已答复（2 条 · 结论不变）/);
+    assert.match(pmA1After, /data-confirm="将同时消除当前澄清后的全部 2 条待回复追问/);
+
+    // M1.3: /items/:id/summary returns structured JSON; missing returns 404.
+    const summaryRes = await app.request("/items/A1/summary", { headers: { Cookie: pm } });
+    assert.equal(summaryRes.status, 200);
+    const summary = (await summaryRes.json()) as {
+      id: string;
+      status: string;
+      hasClarification: boolean;
+      excerpt: string;
+    };
+    assert.equal(summary.id, "A1");
+    assert.equal(summary.status, "clarified");
+    assert.equal(summary.hasClarification, true);
+    assert.match(summary.excerpt, /锁定 30 分钟/);
+    assert.equal(
+      (await app.request("/items/NO_SUCH/summary", { headers: { Cookie: pm } })).status,
+      404,
+    );
+
+    // M1.4: /api/command-index returns items, groups, and documents.
+    const cmdRes = await app.request("/api/command-index", { headers: { Cookie: pm } });
+    assert.equal(cmdRes.status, 200);
+    const cmdData = (await cmdRes.json()) as {
+      items: Array<{ id: string }>;
+      groups: Array<{ key: string }>;
+      documents: Array<{ path: string }>;
+    };
+    assert.ok(cmdData.items.some((i) => i.id === "A1"));
+    assert.ok(cmdData.groups.length >= 1);
+    assert.ok(cmdData.documents.some((d) => d.path === "specs/login.md"));
+
+    // M1.5: /docs?q=输错 finds full-text hit in specs/login.md line 3 with <mark> highlight.
+    const docsSearchHtml = await (
+      await app.request("/docs?q=%E8%BE%93%E9%94%99", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(docsSearchHtml, /正文全文命中/);
+    assert.match(docsSearchHtml, /<mark>输错<\/mark>/);
+    assert.match(docsSearchHtml, /path=specs%2Flogin\.md&amp;line=3&amp;end=3#hl/);
+  });
+});
+
+test("P2 web suite: batch-assign, @username mentions, involvement filter, and multi-format export", async () => {
+  await withSite(async ({ app, entries, users }) => {
+    const pm = await signIn(app, "pm");
+    const dev = await signIn(app, "dev");
+    const viewerUser = await users.create({
+      username: "guest",
+      displayName: "访客",
+      role: "viewer",
+      passwordHash: await hashPassword("password-1"),
+    });
+    assert.ok(viewerUser.id > 0);
+    const viewer = await signIn(app, "guest");
+    const devUser = (await users.byUsername("dev"))!;
+
+    // 1. Batch assign: viewer is 403; PM batch-assigns A1 & A2 to dev, then releases A2.
+    assert.equal(
+      (
+        await post(app, viewer, "/items/batch-assign", {
+          item: "A1",
+          assigneeId: String(devUser.id),
+        })
+      ).status,
+      403,
+    );
+    const assignBody = new URLSearchParams();
+    assignBody.append("item", "A1");
+    assignBody.append("item", "A2");
+    assignBody.set("assigneeId", String(devUser.id));
+    const assignRes = await app.request("/items/batch-assign?status=all", {
+      method: "POST",
+      headers: {
+        Cookie: pm,
+        Origin: ORIGIN,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: assignBody,
+    });
+    assert.equal(assignRes.status, 303);
+    const receiptLoc = assignRes.headers.get("Location") ?? "/";
+    const afterAssignHtml = await (
+      await app.request(receiptLoc, { headers: { Cookie: pm } })
+    ).text();
+    assert.match(afterAssignHtml, /已批量指派给 开发 2 条/);
+    assert.equal((await entries.assignmentsFor("A1")).at(-1)?.assignee?.username, "dev");
+    assert.equal((await entries.assignmentsFor("A2")).at(-1)?.assignee?.username, "dev");
+
+    // 2. @username mentions: highlighted in entry bodies, never in code spans / emails / unknown handles
+    const a1PageBefore = await (
+      await app.request("/items/A1?status=all", { headers: { Cookie: dev } })
+    ).text();
+    const digest = /name="digest" value="([^"]+)"/.exec(a1PageBefore)?.[1] ?? "";
+    assert.ok(digest);
+    assert.equal(
+      (
+        await post(app, dev, "/items/A1/comments", {
+          digest,
+          body: "请 @pm 确认，忽略 `@pm`、foo@pm.com 与 @unknown。",
+        })
+      ).status,
+      303,
+    );
+    const a1Html = await (
+      await app.request("/items/A1?status=all", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(a1Html, /<span class="mention" title="产品">@pm<\/span>/);
+    assert.match(a1Html, /<code>@pm<\/code>/);
+    assert.doesNotMatch(a1Html, /<span class="mention"[^>]*>@unknown/);
+
+    // 3. Involvement filter: mentioned & participated
+    const mentionedHtml = await (
+      await app.request("/?status=all&involvement=mentioned", { headers: { Cookie: pm } })
+    ).text();
+    assert.match(mentionedHtml, /data-item-id="A1"/);
+    assert.doesNotMatch(mentionedHtml, /data-item-id="A3"/);
+    assert.match(mentionedHtml, /提到我/);
+
+    // 4. Multi-format export endpoints: /export.json, /export.csv, /export.md?mode=full
+    const jsonRes = await app.request("/export.json?status=all&involvement=mentioned", {
+      headers: { Cookie: pm },
+    });
+    assert.equal(jsonRes.status, 200);
+    assert.match(jsonRes.headers.get("Content-Type") ?? "", /application\/json/);
+    const jsonPayload = (await jsonRes.json()) as {
+      schemaVersion: number;
+      items: Array<{ id: string }>;
+    };
+    assert.equal(jsonPayload.schemaVersion, 1);
+    assert.deepEqual(
+      jsonPayload.items.map((i) => i.id),
+      ["A1"],
+    );
+
+    const csvRes = await app.request("/export.csv?status=all", { headers: { Cookie: pm } });
+    assert.equal(csvRes.status, 200);
+    assert.match(csvRes.headers.get("Content-Type") ?? "", /text\/csv/);
+    const csvBuf = Buffer.from(await csvRes.arrayBuffer());
+    assert.deepEqual([...csvBuf.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+    assert.match(csvBuf.toString("utf8"), /编号,分组,标题,严重度/);
+
+    const fullMdRes = await app.request("/export.md?mode=full", { headers: { Cookie: pm } });
+    assert.equal(fullMdRes.status, 200);
+    const fullMd = await fullMdRes.text();
+    assert.match(fullMd, /自包含模式/);
+    assert.match(fullMd, /#### 审核意见/);
+
+    const htmlRes = await app.request("/export.html?status=clarified", { headers: { Cookie: pm } });
+    assert.equal(htmlRes.status, 200);
+    assert.match(htmlRes.headers.get("Content-Type") ?? "", /text\/html/);
+    assert.match(htmlRes.headers.get("Content-Disposition") ?? "", /clarifications-filtered\.html/);
+    assert.match(htmlRes.headers.get("Content-Security-Policy") ?? "", /default-src 'none'/);
+    const htmlExport = await htmlRes.text();
+    assert.match(htmlExport, /SPEC-CLARIFY \/ OFFLINE DOSSIER/);
+    assert.doesNotMatch(htmlExport, /<script/i);
   });
 });

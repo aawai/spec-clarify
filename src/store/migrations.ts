@@ -212,6 +212,11 @@ export const MIGRATIONS: readonly Migration[] = [
       "ALTER TABLE entries ADD COLUMN needs_reply INTEGER CHECK (needs_reply IN (0, 1))",
     ],
   },
+  {
+    version: 8,
+    description: "optional user_id on resolutions for role/actor activity filtering",
+    statements: ["ALTER TABLE resolutions ADD COLUMN user_id INTEGER REFERENCES users (id)"],
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;

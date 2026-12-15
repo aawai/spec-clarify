@@ -49,7 +49,7 @@ test("every ### heading under a ## group becomes an item with its metadata and b
   const [l1, l2] = items;
   assert.equal(l1?.severity, "高");
   assert.equal(l1?.defaultDocument, "specs/login.md");
-  assert.deepEqual(l1?.fields, [{ label: "建议", value: "补充时长" }]);
+  assert.deepEqual(l1?.fields, [{ label: "建议", value: "补充时长", line: 11 }]);
   assert.equal(l1?.body, ":7 只写了次数。\n\n- 正文里的列表：不是元数据");
   assert.equal(l1?.line, 7);
   assert.equal(l1?.endLine, 15);

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -982,6 +983,245 @@ test("M4 CLI: user add --role viewer and token create / list / revoke lifecycle"
       ).stdout,
     ) as { id: number; revoked: boolean };
     assert.equal(revoked.revoked, true);
+
+    // P0: CLI protects the last active admin from demotion or disabling.
+    await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "user", "add", "boss", "--name", "超管", "--role", "admin"],
+      { cwd: dir },
+    );
+    await assert.rejects(
+      execFileAsync(process.execPath, [...TSX_ARGS, "user", "role", "boss", "viewer"], {
+        cwd: dir,
+      }),
+      (err: unknown) => {
+        const e = err as { code?: number; stderr?: string };
+        assert.equal(e.code, 2);
+        assert.match(e.stderr ?? "", /至少保留一名启用中的管理员/);
+        return true;
+      },
+    );
+    await assert.rejects(
+      execFileAsync(process.execPath, [...TSX_ARGS, "user", "disable", "boss"], { cwd: dir }),
+      (err: unknown) => {
+        const e = err as { code?: number; stderr?: string };
+        assert.equal(e.code, 2);
+        assert.match(e.stderr ?? "", /至少保留一名启用中的管理员/);
+        return true;
+      },
+    );
+
+    // P0: CLI export supports --assignee and reports filtered itemCount accurately on -o.
+    const dbClient = await openDatabase(join(dir, "data/spec-clarify.db"));
+    try {
+      const users = new UserStore(dbClient);
+      const entries = new EntryStore(dbClient);
+      const devUser = (await users.byUsername("dev"))!;
+      await entries.assignItem({
+        itemId: "EX1",
+        assigneeUserId: devUser.id,
+        assignedByUserId: devUser.id,
+      });
+    } finally {
+      dbClient.close();
+    }
+    const exportAssigneeRes = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "export", "--assignee", "unassigned", "-o", "out/unassigned.md"],
+      { cwd: dir },
+    );
+    assert.match(exportAssigneeRes.stderr, /共 0 个条目/);
+    const exportDevRes = await execFileAsync(
+      process.execPath,
+      [...TSX_ARGS, "export", "--assignee", "dev", "-o", "out/dev.md"],
+      { cwd: dir },
+    );
+    assert.match(exportDevRes.stderr, /共 1 个条目/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("P2 CLI suite: status/list/show/diff (zero DB creation), export --format json/csv/--self-contained, ack --atomic, check --with-db", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-cli-p2-"));
+  try {
+    await mkdir(join(dir, "specs"), { recursive: true });
+    await mkdir(join(dir, "revs/v1/specs"), { recursive: true });
+    await writeFile(join(dir, "specs/login.md"), "# 登录\n\n输错 5 次锁定。\n");
+    await writeFile(join(dir, "revs/v1/specs/login.md"), "# 登录\n\n输错 5 次锁定 15 分钟。\n");
+    await writeFile(
+      join(dir, "review.md"),
+      `# 审核
+
+## 登录
+
+### L1 锁定时长
+- 严重度：高
+- 文档：specs/login.md
+
+:3 缺少时长。
+
+### L2 提示文案
+- 严重度：低
+- 文档：specs/login.md
+
+:3 缺少文案。
+`,
+    );
+    await writeFile(
+      join(dir, "spec-clarify.config.json"),
+      JSON.stringify({
+        title: "P2 测试项目",
+        documents: ["specs/*.md"],
+        reviews: [{ path: "review.md" }],
+        severities: ["高", "中", "低"],
+        revisions: [{ id: "v1", label: "修订一", dir: "revs/v1" }],
+      }),
+    );
+
+    const dbPath = join(dir, "data/spec-clarify.db");
+    // 1. Read-only inspect commands must not create an empty database file
+    const statusJson = JSON.parse(
+      (await execFileAsync(process.execPath, [...TSX_ARGS, "status", "--json"], { cwd: dir }))
+        .stdout,
+    ) as { summary: { total: number; open: number } };
+    assert.equal(statusJson.summary.total, 2);
+    assert.equal(statusJson.summary.open, 2);
+
+    const listJson = JSON.parse(
+      (
+        await execFileAsync(
+          process.execPath,
+          [...TSX_ARGS, "list", "--status", "open", "--sort", "severity", "--limit", "1", "--json"],
+          { cwd: dir },
+        )
+      ).stdout,
+    ) as { total: number; items: Array<{ id: string }> };
+    assert.equal(listJson.total, 2);
+    assert.deepEqual(
+      listJson.items.map((i) => i.id),
+      ["L1"],
+    );
+
+    const showJson = JSON.parse(
+      (await execFileAsync(process.execPath, [...TSX_ARGS, "show", "L1", "--json"], { cwd: dir }))
+        .stdout,
+    ) as { items: Array<{ id: string }>; notFound: string[] };
+    assert.equal(showJson.items[0]?.id, "L1");
+    assert.deepEqual(showJson.notFound, []);
+
+    const diffJson = JSON.parse(
+      (
+        await execFileAsync(
+          process.execPath,
+          [...TSX_ARGS, "diff", "specs/login.md", "--rev", "v1", "--json"],
+          { cwd: dir },
+        )
+      ).stdout,
+    ) as { changed: boolean; unifiedDiff: string };
+    assert.equal(diffJson.changed, true);
+    assert.match(diffJson.unifiedDiff, /\+输错 5 次锁定 15 分钟/);
+
+    assert.equal(existsSync(dbPath), false, "read-only inspect commands must not create DB file");
+
+    // 2. Multi-format export (json / csv / self-contained md)
+    const expJson = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [...TSX_ARGS, "export", "--format", "json"], {
+          cwd: dir,
+        })
+      ).stdout,
+    ) as { schemaVersion: number; items: Array<{ id: string }> };
+    assert.equal(expJson.schemaVersion, 1);
+    assert.equal(expJson.items.length, 2);
+
+    const expCsv = (
+      await execFileAsync(process.execPath, [...TSX_ARGS, "export", "--format", "csv"], {
+        cwd: dir,
+      })
+    ).stdout;
+    assert.ok(expCsv.startsWith("\uFEFF"));
+    assert.match(expCsv, /L1,登录,锁定时长,高/);
+
+    const expFullMd = (
+      await execFileAsync(process.execPath, [...TSX_ARGS, "export", "--self-contained"], {
+        cwd: dir,
+      })
+    ).stdout;
+    assert.match(expFullMd, /#### 审核意见/);
+
+    const expHtml = (
+      await execFileAsync(process.execPath, [...TSX_ARGS, "export", "--format", "html"], {
+        cwd: dir,
+      })
+    ).stdout;
+    assert.match(expHtml, /<!doctype html>/i);
+    assert.match(expHtml, /SPEC-CLARIFY \/ OFFLINE DOSSIER/);
+
+    // 3. Seed clarification on L1 (leaving L2 open) -> ack --atomic rolls back whole batch!
+    const db = await openDatabase(dbPath);
+    try {
+      const users = new UserStore(db);
+      const entries = new EntryStore(db);
+      const pm = await users.create({
+        username: "pm",
+        displayName: "产品",
+        role: "product",
+        passwordHash: await hashPassword("password123"),
+      });
+      const cfg = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
+      const ws = await loadWorkspace(cfg);
+      const l1 = ws.review.items.find((i) => i.id === "L1")!;
+      await entries.add({
+        itemId: "L1",
+        kind: "clarification",
+        userId: pm.id,
+        body: "15 分钟",
+        itemDigest: l1.digest,
+        itemSnapshot: `标题：${l1.title}\n\n${l1.body ?? ""}`,
+      });
+    } finally {
+      db.close();
+    }
+
+    await assert.rejects(
+      execFileAsync(process.execPath, [...TSX_ARGS, "ack", "L1", "L2", "--atomic", "--json"], {
+        cwd: dir,
+      }),
+      (err: unknown) => {
+        const e = err as { code?: number; stdout?: string };
+        assert.equal(e.code, 1);
+        const parsed = JSON.parse(e.stdout ?? "{}") as { committed: boolean; succeeded: unknown[] };
+        assert.equal(parsed.committed, false);
+        assert.equal(parsed.succeeded.length, 0);
+        return true;
+      },
+    );
+
+    // 4. Modify L1 to make it stale -> check --with-db reports DB_STALE_CLARIFIED warning
+    await writeFile(
+      join(dir, "review.md"),
+      (await readFile(join(dir, "review.md"), "utf8")).replace(
+        ":3 缺少时长。",
+        ":3 缺少锁定时长说明。",
+      ),
+    );
+    const checkDbOut = JSON.parse(
+      (
+        await execFileAsync(process.execPath, [...TSX_ARGS, "check", "--with-db", "--json"], {
+          cwd: dir,
+        })
+      ).stdout,
+    ) as {
+      ok: boolean;
+      strictOk: boolean;
+      dbExists: boolean;
+      diagnostics: Array<{ code: string }>;
+    };
+    assert.equal(checkDbOut.dbExists, true);
+    assert.equal(checkDbOut.ok, true);
+    assert.equal(checkDbOut.strictOk, false);
+    assert.ok(checkDbOut.diagnostics.some((d) => d.code === "DB_STALE_CLARIFIED"));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

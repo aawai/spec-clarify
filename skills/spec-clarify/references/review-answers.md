@@ -52,6 +52,7 @@ spec-clarify review-answers [编号...] [--unapplied] [--group <分组>] [--sinc
 
 - 基于全量条目统计汇总：`已澄清（待落地 / 已落地）`、`未澄清 (open)`、`需复核 (stale)`、`待回复 (awaitingReply)`、`待处理总计 (pending)`。
 - 若存在尚未解决的 `open`、`stale` 或 `awaitingReply` 条目（尤其是「阻塞 / 高」严重度），在报告中单独列出阻塞清单，防止把“局部答完”误判为“全项目已具备开发条件”。
+- 对 `stale` 条目优先检查 `get_item` / `get_items` 返回的 `staleDiff`（上次澄清快照 vs 当前条目文本），帮助团队区分**「措辞微调（可在站点点选维持原结论）」**与**「实质改题（须产品重新澄清）」**。
 - 若用户显式传入 `<编号...>` 中包含 `open`、`stale` 或 `removedFromReview: true` 的条目，明确标明其当前状态并归入不可验收清单。
 
 ### 第 2 层：逐条答复完整性与可落地性（单条纵深）
@@ -103,7 +104,7 @@ spec-clarify review-answers [编号...] [--unapplied] [--group <分组>] [--sinc
    - 先核查 `get_project_info()` 的 `capabilities.comment` 与 `auth.user.role`：
      - **触发待回复标记**：调用 `add_comment` 发起追问时**显式传入 `needsReply: true`**，确保无论当前绑定账号是 `engineer`、`admin` 还是 `product`，追问均会触发 `awaitingReply` 并进入「待处理 / 待回复」队列（不再受角色默认值限制）。
      - **防重复追问**：若目标条目已处于 `awaitingReply === true` 且评论区已有相同主题的未决追问，**禁止重复发表同类评论刷屏**，仅在报告中注明沿用既有追问。
-   - 具备 `comment` 能力且确认无误后：逐条调用 `add_comment(itemId, body, replyToId?, anchor?, needsReply: true)`（追问针对最新澄清时优先传 `replyToId: latestClarification.id`；定位到具体源文档行时可附 `anchor: { path, line }`；正文面向产品写大白话，并给出 2–3 个清晰选项与推荐项），汇总每条发布结果。
+   - 具备 `comment` 能力且确认无误后：逐条调用 `add_comment(itemId, body, replyToId?, anchor?, needsReply: true)`（追问针对最新澄清时优先传 `replyToId: latestClarification.id`；定位到具体源文档行时可附 `anchor: { path, line }`；正文面向产品写大白话，并给出 2–3 个清晰选项与推荐项），汇总每条发布结果。若误发需撤回可调用 `retract_comment`；若具备产品/管理员角色且确认追问无需改原结论可调用 `ack_discussion`（绝不开放覆盖正式澄清）。
    - 若不具备 `comment` 能力（只读 MCP 或无 MCP）：明确提示原因与开启方式（远程 `/mcp` 需授予 `comment` scope 的账号 PAT；本地 stdio 需 `--write` 且绑定可评论账号），保留完整草稿供用户复制到站点评论区。
 2. **追加衍生新条目到审核文档**：
    - 多份 `reviews` 项目按主题匹配目标审核文档（无法唯一判定时请用户选择）；若目标文档为 `"adapter": "prd-review"`，**禁止**按默认 `markdown` 语法直接追加，应建议新建默认格式审核文档并加入配置 `reviews`。

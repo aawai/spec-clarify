@@ -1,17 +1,25 @@
 #!/usr/bin/env node
 import { fileURLToPath } from "node:url";
-import { checkWorkspace } from "./check.js";
 import {
   parseCliArgs,
   parseExportFilterOptions,
+  parseExportFormat,
+  parseListSortAndLimit,
   UsageError,
   validateCommandOptions,
 } from "./cli/args.js";
+import { exportProject } from "./cli/export.js";
+import {
+  runCheckWorkspace,
+  runDiffQuery,
+  runListQuery,
+  runShowQuery,
+  runStatusQuery,
+} from "./cli/inspect.js";
 import { resolveSkillSourceDir } from "./cli/skill.js";
-import { renderExport } from "./export.js";
 import { buildMcpConfigJson, type McpConfigFormat } from "./init.js";
 import { runStdioMcpServer } from "./mcp/server.js";
-import { DEFAULT_CONFIG_FILE, loadProjectConfig, loadWorkspace } from "./project.js";
+import { DEFAULT_CONFIG_FILE, loadProjectConfig } from "./project.js";
 import {
   backupDatabase,
   openDatabase,
@@ -43,15 +51,68 @@ async function main(argv: string[]) {
       return;
     }
 
-    if (command === "check" && values.json) {
+    if (command === "check" && values.json && !values.watch) {
       const configPath = values.config ?? DEFAULT_CONFIG_FILE;
-      const config = await loadProjectConfig(configPath);
-      const workspace = await loadWorkspace(config);
       const prd = Boolean(values.prd);
-      const report = checkWorkspace(config, workspace, { prd });
+      const withDb = Boolean(values["with-db"]);
+      const { result: report, dbExists } = await runCheckWorkspace(configPath, { prd, withDb });
       const strict = Boolean(values.strict);
-      process.stdout.write(`${JSON.stringify({ configPath, strict, prd, ...report }, null, 2)}\n`);
+      process.stdout.write(
+        `${JSON.stringify({ configPath, strict, prd, withDb, ...(withDb ? { dbExists } : {}), ...report }, null, 2)}\n`,
+      );
       if (strict ? !report.strictOk : !report.ok) process.exitCode = 1;
+      return;
+    }
+
+    if (command === "status" && values.json) {
+      const configPath = values.config ?? DEFAULT_CONFIG_FILE;
+      const result = await runStatusQuery(configPath);
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            projectTitle: result.projectTitle,
+            summary: result.summary,
+            groups: result.groups,
+            removedItemIds: result.removedItemIds,
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      return;
+    }
+
+    if (command === "list" && values.json) {
+      const configPath = values.config ?? DEFAULT_CONFIG_FILE;
+      const filter = parseExportFilterOptions(values, "list");
+      const { sort, limit } = parseListSortAndLimit(values);
+      const result = await runListQuery(configPath, { ...filter, sort, limit });
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      return;
+    }
+
+    if (command === "show" && values.json) {
+      const ids = args.map((id) => id.trim()).filter(Boolean);
+      if (ids.length === 0) {
+        throw new UsageError("请指定至少一个条目编号：spec-clarify show <编号...>", {
+          command: "show",
+        });
+      }
+      const configPath = values.config ?? DEFAULT_CONFIG_FILE;
+      const result = await runShowQuery(configPath, ids);
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      if (result.items.length === 0 && result.notFound.length > 0) process.exitCode = 1;
+      return;
+    }
+
+    if (command === "diff" && values.json) {
+      const configPath = values.config ?? DEFAULT_CONFIG_FILE;
+      const result = await runDiffQuery(configPath, {
+        path: args[0]?.trim() || undefined,
+        rev: values.rev?.trim() || undefined,
+        base: values.base?.trim() || undefined,
+      });
+      process.stdout.write(`${JSON.stringify(result.diff ?? result.documents, null, 2)}\n`);
       return;
     }
 
@@ -124,13 +185,17 @@ async function main(argv: string[]) {
             boundUser = commentable[0];
           }
         }
-        await runStdioMcpServer({ config, entries: new EntryStore(client) }, undefined, {
-          transport: "stdio",
-          allowWrite,
-          allowResolve: allowWrite && (boundUser ? canResolve(boundUser.role) : true),
-          allowComment: Boolean(allowWrite && boundUser && canComment(boundUser.role)),
-          auth: boundUser ? { mode: "stdio", user: boundUser } : { mode: "stdio" },
-        });
+        await runStdioMcpServer(
+          { config, entries: new EntryStore(client), users: userStore },
+          undefined,
+          {
+            transport: "stdio",
+            allowWrite,
+            allowResolve: allowWrite && (boundUser ? canResolve(boundUser.role) : true),
+            allowComment: Boolean(allowWrite && boundUser && canComment(boundUser.role)),
+            auth: boundUser ? { mode: "stdio", user: boundUser } : { mode: "stdio" },
+          },
+        );
       } finally {
         client.close();
       }
@@ -139,26 +204,13 @@ async function main(argv: string[]) {
 
     if (command === "export" && !values.output) {
       const filter = parseExportFilterOptions(values);
-      const config = await loadProjectConfig(values.config ?? DEFAULT_CONFIG_FILE);
-      const { review, reviews } = await loadWorkspace(config);
-      const client = await openDatabaseIfExists(config.databasePath);
-      try {
-        const entries = client ? new EntryStore(client) : undefined;
-        const markdown = renderExport({
-          title: config.title,
-          sources: reviews.map((doc) => doc.path),
-          review,
-          entries: entries ? await entries.all() : [],
-          activity: entries ? await entries.activity() : new Map(),
-          resolutions: entries ? await entries.allResolutions() : [],
-          discussionAcks: entries ? await entries.allDiscussionAcks() : [],
-          generatedAt: new Date(),
-          filter,
-        });
-        process.stdout.write(markdown);
-      } finally {
-        client?.close();
-      }
+      const format = parseExportFormat(values.format);
+      const { content } = await exportProject(values.config ?? DEFAULT_CONFIG_FILE, {
+        filter,
+        format,
+        selfContained: Boolean(values["self-contained"]),
+      });
+      process.stdout.write(content);
       return;
     }
   }

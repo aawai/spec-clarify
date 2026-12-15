@@ -1,8 +1,16 @@
 import type { Context, Hono } from "hono";
 import { html, raw } from "hono/html";
 import { newSessionToken } from "../../auth.js";
-import { itemState } from "../../clarification.js";
-import { formatTime, renderExport, type ExportFilter } from "../../export.js";
+import { itemState, STATUS_LABELS } from "../../clarification.js";
+import {
+  formatTime,
+  renderExport,
+  renderExportCsv,
+  renderExportHtml,
+  renderExportJson,
+  type ExportFilter,
+  type ExportFormat,
+} from "../../export.js";
 import type { Workspace } from "../../project.js";
 import {
   buildSearchContextMap,
@@ -68,9 +76,11 @@ import {
   appliedChip,
   awaitingChip,
   emptyState,
-  progressBar,
+  queueAppliedFlag,
+  queueAwaitingFlag,
   staleChip,
   statusChip,
+  timeTag,
   type Html,
 } from "../view.js";
 import {
@@ -78,6 +88,7 @@ import {
   type InlineCommentItem,
   type InlineReplyContext,
 } from "../views/excerpts.js";
+import { resolvePublicOrigin } from "../security.js";
 
 export function registerTriageRoutes(app: Hono<Env>, services: AppServices): void {
   const {
@@ -89,6 +100,8 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
     entryMd,
     receipts,
     batchReceipts,
+    trustProxy,
+    webhooks,
     getExcerptCache,
     documentLabel,
     groupLabel,
@@ -100,6 +113,9 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
     refEnv,
     severity,
   } = services;
+
+  const itemUrl = (c: Context<Env>, id: string) =>
+    `${resolvePublicOrigin(c, trustProxy)}/items/${encodeURIComponent(id)}`;
 
   interface TriageOptions {
     pageKind: "list" | "item";
@@ -114,15 +130,12 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
     const { review } = workspace;
     const { user } = session(c);
     const filter = parseFilter(c);
-    const needSearchContext = Boolean(filter.q) || filter.sort === "comments";
     const [activity, allEntries, enabledUsers] = await Promise.all([
       entries.activity(),
-      needSearchContext ? entries.all() : Promise.resolve(undefined),
-      canComment(user.role)
-        ? users.list().then((list) => list.filter((u) => !u.disabled))
-        : Promise.resolve([] as User[]),
+      entries.all(),
+      users.list().then((list) => list.filter((u) => !u.disabled)),
     ]);
-    const searchContexts = allEntries ? buildSearchContextMap(allEntries) : undefined;
+    const searchContexts = buildSearchContextMap(allEntries);
     const activeFilter = hasActiveFilter(filter, user);
     const states = new Map(
       review.items.map((item) => [item.id, itemState(item, activity.get(item.id))]),
@@ -159,10 +172,12 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
     const assigneeScope = review.items.filter((item) =>
       matchesWith(item, { ...filter, assignee: undefined }),
     );
+    // Involvement chip counts honour every filter except involvement itself.
+    const involvementScope = review.items.filter((item) =>
+      matchesWith(item, { ...filter, involvement: undefined }),
+    );
     const clarified = (list: ReviewItem[]) =>
       list.filter((item) => state(item).status === "clarified").length;
-    const clarifiedAwaiting = (list: ReviewItem[]) =>
-      list.filter((item) => state(item).status === "clarified" && state(item).awaitingReply).length;
 
     const totalItems = items.length;
     const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
@@ -202,7 +217,7 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
     if (batchReceipt && batchReceiptToken) batchReceipts.delete(batchReceiptToken);
 
     const hasSecondaryFilter = Boolean(
-      filter.applied || filter.severity || filter.assignee || filter.q,
+      filter.applied || filter.severity || filter.assignee || filter.involvement || filter.q,
     );
     const groupLink = (group: ReviewGroup | undefined) => {
       const groupItems = group ? review.items.filter((item) => item.group === group) : review.items;
@@ -303,7 +318,7 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
       </ui-select>
     </ui-field>`;
 
-    const assigneeCount = (value: "mine" | "unassigned") =>
+    const assigneeCount = (value: string) =>
       assigneeScope.filter((item) =>
         matchesFilter(
           item,
@@ -317,9 +332,16 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
     const assigneeAllCount = assigneeScope.length;
     const mineCount = assigneeCount("mine");
     const unassignedCount = assigneeCount("unassigned");
+    const memberAssigneeOptions = enabledUsers.filter(
+      (member) => member.username !== user.username,
+    );
+    const memberByUsername = new Map(enabledUsers.map((member) => [member.username, member]));
     const assigneeValue = filter.assignee ?? ALL_SEVERITY;
     const hasCustomAssignee = Boolean(
-      filter.assignee && filter.assignee !== "mine" && filter.assignee !== "unassigned",
+      filter.assignee &&
+      filter.assignee !== "mine" &&
+      filter.assignee !== "unassigned" &&
+      !memberAssigneeOptions.some((member) => member.username === filter.assignee),
     );
     const assigneeSelect = html`<ui-field
       class="filter-bar__control filter-popover__field"
@@ -345,6 +367,13 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
             未认领（${unassignedCount}）
             <ui-select-item-indicator></ui-select-item-indicator>
           </ui-select-item>
+          ${memberAssigneeOptions.map(
+            (member) =>
+              html`<ui-select-item value="${member.username}" label="${member.displayName}">
+                ${member.displayName}（${assigneeCount(member.username)}）
+                <ui-select-item-indicator></ui-select-item-indicator>
+              </ui-select-item>`,
+          )}
           ${
             hasCustomAssignee
               ? html`<ui-select-item value="${filter.assignee!}" label="${filter.assignee!}">
@@ -446,13 +475,59 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
         </ui-field>`
       : "";
 
-    const activePopoverFilterCount = [filter.severity, filter.applied, filter.assignee].filter(
-      Boolean,
-    ).length;
+    const involvementCount = (value: "mentioned" | "participated") =>
+      involvementScope.filter((item) =>
+        matchesFilter(
+          item,
+          state(item),
+          { involvement: value },
+          activity.get(item.id),
+          searchContexts.get(item.id),
+          user.username,
+        ),
+      ).length;
+    const mentionedCount = involvementCount("mentioned");
+    const participatedCount = involvementCount("participated");
+    const involvementValue = filter.involvement ?? ALL_SEVERITY;
+    const involvementSelect = html`<ui-field
+      class="filter-bar__control filter-popover__field"
+      ${filter.involvement ? html`data-filter-active="true"` : ""}
+    >
+      <ui-field-label class="filter-popover__label">与我相关</ui-field-label>
+      <ui-select name="involvement" default-value="${involvementValue}" data-autosubmit-select>
+        <ui-select-trigger>
+          <button type="button" title="按参与度或 @提及 筛选">
+            <ui-select-value></ui-select-value>
+          </button>
+        </ui-select-trigger>
+        <ui-select-content>
+          <ui-select-item value="${ALL_SEVERITY}" label="全部">
+            全部（${involvementScope.length}）
+            <ui-select-item-indicator></ui-select-item-indicator>
+          </ui-select-item>
+          <ui-select-item value="mentioned" label="提到我">
+            提到我（${mentionedCount}）
+            <ui-select-item-indicator></ui-select-item-indicator>
+          </ui-select-item>
+          <ui-select-item value="participated" label="我参与">
+            我参与（${participatedCount}）
+            <ui-select-item-indicator></ui-select-item-indicator>
+          </ui-select-item>
+        </ui-select-content>
+      </ui-select>
+    </ui-field>`;
+
+    const activePopoverFilterCount = [
+      filter.severity,
+      filter.applied,
+      filter.assignee,
+      filter.involvement,
+    ].filter(Boolean).length;
     const filterResetHref = `/${filterSearch(filter, {
       severity: undefined,
       applied: undefined,
       assignee: undefined,
+      involvement: undefined,
       page: undefined,
     })}`;
     const filterTriggerLabel =
@@ -498,7 +573,7 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
           >
         </div>
         <div class="filter-popover__fields">
-          ${severitySelect} ${appliedSelect} ${assigneeSelect}
+          ${severitySelect} ${appliedSelect} ${assigneeSelect} ${involvementSelect}
         </div>
       </ui-popover-content>
     </ui-popover>`;
@@ -521,16 +596,25 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
       });
     }
     if (filter.assignee) {
+      const matchedMember = memberByUsername.get(filter.assignee);
       const label =
         filter.assignee === "mine"
           ? "我负责"
           : filter.assignee === "unassigned"
             ? "未认领"
-            : `负责：${filter.assignee}`;
+            : `负责：${matchedMember ? matchedMember.displayName : filter.assignee}`;
       activeFilterChips.push({
         label,
         href: `/${filterSearch(filter, { assignee: undefined, page: undefined })}`,
         removeLabel: `移除负责人筛选：${label}`,
+      });
+    }
+    if (filter.involvement) {
+      const label = filter.involvement === "mentioned" ? "提到我" : "我参与";
+      activeFilterChips.push({
+        label,
+        href: `/${filterSearch(filter, { involvement: undefined, page: undefined })}`,
+        removeLabel: `移除参与度筛选：${label}`,
       });
     }
     if (filter.sort) {
@@ -542,6 +626,7 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
       });
     }
 
+    const allowBatch = canComment(user.role) && pagedItems.length > 0;
     const allowResolve = canResolve(user.role);
     const batchEligibleItems = allowResolve
       ? pagedItems.filter((item) => {
@@ -572,15 +657,16 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
               <div class="queue-item__top">
                 <span class="queue-item__lead">
                   ${
-                    batchEligible
+                    allowBatch
                       ? html`<input
                           type="checkbox"
                           class="batch-check"
                           form="batch-resolve-form"
                           name="item"
-                          value="${item.id}:${latestClarId}"
-                          aria-label="选择 ${item.id} 批量落地"
+                          value="${batchEligible ? `${item.id}:${latestClarId}` : item.id}"
+                          aria-label="选择 ${item.id} 批量操作"
                           data-batch-checkbox
+                          data-resolve-eligible="${batchEligible ? "1" : "0"}"
                           hidden
                         />`
                       : ""
@@ -590,8 +676,8 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
                   <span class="tag tag--draft" data-draft-badge hidden>草稿</span>
                 </span>
                 <span class="status-cell">
-                  ${statusChip(status)} ${awaitingReply ? awaitingChip() : ""}
-                  ${applied ? appliedChip() : ""}
+                  ${statusChip(status)} ${awaitingReply ? queueAwaitingFlag() : ""}
+                  ${applied ? queueAppliedFlag() : ""}
                 </span>
               </div>
               <a
@@ -623,7 +709,7 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
                         itemActivity && itemActivity.entryCount > 0
                           ? html`<span class="queue-item__meta mono"
                               >${itemActivity.entryCount} 条 ·
-                              ${formatTime(itemActivity.lastActivity)}</span
+                              ${timeTag(itemActivity.lastActivity)}</span
                             >`
                           : ""
                       }
@@ -634,10 +720,40 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
           })}
         </ul>`
       : activeFilter
-        ? emptyState("无匹配条目", { href: "/", label: "清除筛选" })
+        ? emptyState(
+            "当前筛选条件下无匹配条目",
+            { href: "/", label: "清除筛选" },
+            "可以放宽状态、分组或关键词后再试。",
+          )
         : review.items.length
-          ? emptyState("暂无待处理条目", { href: "/?status=all", label: "查看全部" })
-          : emptyState("审核文档中暂无条目");
+          ? html`<div class="zero-inbox" data-zero-inbox>
+              <p class="zero-inbox__kicker mono">ALL CLEAR · 清零完成</p>
+              <h2 class="zero-inbox__title">当前所有审核条目均已澄清</h2>
+              <p class="zero-inbox__desc">暂无待处理项，可导出归档纪要或回看全部历史记录。</p>
+              <dl class="zero-inbox__stats">
+                <div>
+                  <dt>总条目</dt>
+                  <dd class="mono">${review.items.length}</dd>
+                </div>
+                <div>
+                  <dt>已澄清</dt>
+                  <dd class="mono">${clarified(review.items)}</dd>
+                </div>
+                <div>
+                  <dt>已落地</dt>
+                  <dd class="mono">${review.items.filter((it) => state(it).applied).length}</dd>
+                </div>
+              </dl>
+              <div class="zero-inbox__actions">
+                <ui-button>
+                  <a data-variant="solid" data-size="sm" href="/?status=all">查看全部条目</a>
+                </ui-button>
+                <ui-button>
+                  <a data-size="sm" href="/export.html" data-zero-inbox-export>导出离线报告</a>
+                </ui-button>
+              </div>
+            </div>`
+          : emptyState("审核文档中暂无条目", undefined, "请在配置的审核文档中添加条目后刷新。");
 
     const sections = groupSections(review.groups);
     const groupFilterInput =
@@ -669,14 +785,14 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
             >第 ${displayStart}–${displayEnd} 条，共 ${totalItems} 条</span
           >
           ${
-            batchEligibleItems.length > 0
+            allowBatch
               ? html`<button
                   type="button"
                   class="field-action batch-toggle-btn"
                   data-batch-toggle
                   aria-expanded="false"
                 >
-                  批量落地（${batchEligibleItems.length}）
+                  批量操作
                 </button>`
               : ""
           }
@@ -719,49 +835,100 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
         </div>`
       : "";
 
-    const batchBarHtml =
-      batchEligibleItems.length > 0
-        ? html`<div id="batch-resolve-bar" class="batch-bar" data-batch-bar hidden>
-            <form
-              id="batch-resolve-form"
-              method="post"
-              action="/items/batch-resolve${itemSearch}"
-              class="batch-bar__form"
-            >
-              <div class="batch-bar__head">
-                <span class="batch-bar__count" data-batch-count>已选 0 项</span>
-                <div class="batch-bar__links">
-                  <button type="button" class="field-action" data-batch-select-all>全选本页</button>
-                  <button type="button" class="field-action" data-batch-clear>清空</button>
-                  <button type="button" class="field-action" data-batch-toggle>退出</button>
-                </div>
+    const batchBarHtml = allowBatch
+      ? html`<div id="batch-resolve-bar" class="batch-bar" data-batch-bar hidden>
+          <form
+            id="batch-resolve-form"
+            method="post"
+            action="/items/batch-resolve${itemSearch}"
+            class="batch-bar__form"
+          >
+            <div class="batch-bar__head">
+              <span class="batch-bar__count" data-batch-count>已选 0 项</span>
+              <div class="batch-bar__links">
+                <button type="button" class="field-action" data-batch-select-all>全选本页</button>
+                <button type="button" class="field-action" data-batch-clear>清空</button>
+                <button type="button" class="field-action" data-batch-toggle>退出</button>
               </div>
-              <div class="batch-bar__controls">
-                <ui-input class="batch-bar__note">
-                  <input
-                    type="text"
-                    name="note"
-                    maxlength="1000"
-                    placeholder="统一落地说明（选填，如提交号或文档路径）"
-                  />
-                </ui-input>
-                <ui-button disabled>
-                  <button
-                    type="submit"
-                    data-variant="solid"
-                    data-size="sm"
-                    data-batch-submit
-                    data-agent-confirm="批量将选中条目当前澄清标记为已落地"
-                    disabled
-                  >
-                    批量标记已落地
-                  </button>
-                </ui-button>
-              </div>
-            </form>
-          </div>`
-        : "";
+            </div>
+            <div class="batch-bar__controls">
+              <ui-field class="batch-bar__assign">
+                <ui-field-label class="sr-only">批量指派负责人</ui-field-label>
+                <ui-select name="assigneeId" default-value="${user.id}">
+                  <ui-select-trigger>
+                    <button type="button" title="选择批量指派目标">
+                      <ui-select-value></ui-select-value>
+                    </button>
+                  </ui-select-trigger>
+                  <ui-select-content>
+                    <ui-select-item value="${user.id}" label="认领给我（${user.displayName}）">
+                      认领给我（${user.displayName}）
+                      <ui-select-item-indicator></ui-select-item-indicator>
+                    </ui-select-item>
+                    <ui-select-item value="none" label="释放认领">
+                      释放认领（未认领）
+                      <ui-select-item-indicator></ui-select-item-indicator>
+                    </ui-select-item>
+                    ${memberAssigneeOptions.map(
+                      (member) =>
+                        html`<ui-select-item value="${member.id}" label="${member.displayName}">
+                          ${member.displayName}
+                          <ui-select-item-indicator></ui-select-item-indicator>
+                        </ui-select-item>`,
+                    )}
+                  </ui-select-content>
+                </ui-select>
+              </ui-field>
+              <ui-button disabled>
+                <button
+                  type="submit"
+                  formaction="/items/batch-assign${itemSearch}"
+                  data-size="sm"
+                  data-batch-assign-submit
+                  disabled
+                >
+                  批量指派
+                </button>
+              </ui-button>
+            </div>
+            ${
+              allowResolve && batchEligibleItems.length > 0
+                ? html`<div class="batch-bar__controls">
+                    <ui-input class="batch-bar__note">
+                      <input
+                        type="text"
+                        name="note"
+                        maxlength="1000"
+                        aria-label="统一落地说明"
+                        placeholder="统一落地说明（选填，如提交号或文档路径）"
+                      />
+                    </ui-input>
+                    <ui-button disabled>
+                      <button
+                        type="submit"
+                        data-variant="solid"
+                        data-size="sm"
+                        data-batch-submit
+                        data-agent-confirm="批量将选中条目当前澄清标记为已落地"
+                        disabled
+                      >
+                        批量标记已落地
+                      </button>
+                    </ui-button>
+                  </div>`
+                : ""
+            }
+          </form>
+        </div>`
+      : "";
 
+    const batchReceiptSummary = batchReceipt
+      ? batchReceipt.action === "assigned"
+        ? `已批量指派给 ${batchReceipt.assigneeLabel ?? "指定成员"} ${batchReceipt.succeeded.length} 条`
+        : batchReceipt.action === "unassigned"
+          ? `已批量释放认领 ${batchReceipt.succeeded.length} 条`
+          : `已批量${batchReceipt.action === "applied" ? "标记已落地" : "取消已落地"} ${batchReceipt.succeeded.length} 条`
+      : "";
     const batchAlertHtml =
       opts.form?.kind === "batch"
         ? alert("danger", "批量操作失败", opts.form.error)
@@ -771,9 +938,7 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
               role="status"
             >
               <div class="alert__content">
-                已批量${batchReceipt.action === "applied" ? "标记已落地" : "取消已落地"}
-                ${batchReceipt.succeeded.length}
-                条${
+                ${batchReceiptSummary}${
                   batchReceipt.failed.length > 0
                     ? `；${batchReceipt.failed.length} 条跳过：${batchReceipt.failed.map((f) => `${f.id}（${f.reason}）`).join("、")}`
                     : ""
@@ -784,10 +949,6 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
               </button>
             </div>`
           : "";
-
-    const headerProgress = html`<div id="top-progress" class="rail-progress">
-      ${progressBar(clarified(review.items), review.items.length, "已澄清", clarifiedAwaiting(review.items))}
-    </div>`;
 
     const detail = selectedItem
       ? await renderDetailPane({
@@ -939,8 +1100,26 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
                           <a
                             class="field-action"
                             href="/export.md${filterSearch({ ...filter, page: undefined, sort: undefined })}"
-                            title="导出当前筛选命中的条目子集"
+                            title="以 Markdown 导出当前筛选命中的条目子集"
                             >导出筛选</a
+                          >
+                          <a
+                            class="field-action"
+                            href="/export.json${filterSearch({ ...filter, page: undefined, sort: undefined })}"
+                            title="以 JSON 导出当前筛选命中的条目子集"
+                            >JSON</a
+                          >
+                          <a
+                            class="field-action"
+                            href="/export.csv${filterSearch({ ...filter, page: undefined, sort: undefined })}"
+                            title="以 CSV 导出当前筛选命中的条目子集"
+                            >CSV</a
+                          >
+                          <a
+                            class="field-action"
+                            href="/export.html${filterSearch({ ...filter, page: undefined, sort: undefined })}"
+                            title="以离线 HTML 报告导出当前筛选命中的条目子集"
+                            >HTML</a
                           >
                           <a class="field-action" href="/">清除筛选</a>
                         </span>
@@ -953,6 +1132,18 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
             <div class="master-list">${queueList}</div>
             ${listFooter}
           </aside>
+          <div
+            class="split-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整列表栏宽度"
+            aria-valuemin="280"
+            aria-valuemax="520"
+            aria-valuenow="360"
+            tabindex="0"
+            data-split-resizer
+            title="拖拽调整队列宽度（双击重置）"
+          ></div>
           <section id="detail-stage" class="triage-detail">${detail.stageHtml}</section>
         </div>
       </div>`;
@@ -963,7 +1154,7 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
         opts.pageKind === "item" && selectedItem ? selectedItem.id : "待澄清项",
         "items",
         triageHtml,
-        { pageKind: opts.pageKind, headerProgress },
+        { pageKind: opts.pageKind },
       ),
       opts.httpStatus ?? 200,
     );
@@ -1015,7 +1206,12 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
       entries.entriesFor(item.id),
       entries.discussionAcksFor(item.id),
     ]);
-    const clarification = history.filter((entry) => entry.kind === "clarification").at(-1);
+    const clarifications = history.filter((entry) => entry.kind === "clarification");
+    const clarification = clarifications.at(-1);
+    const prevClarification = clarifications.length >= 2 ? clarifications.at(-2) : undefined;
+    const clarificationVersionById = new Map(
+      clarifications.map((entry, idx) => [entry.id, idx + 1]),
+    );
     const itemActivity = activity.get(item.id);
     const { status, awaitingReply, applied } = itemState(item, itemActivity);
     const latestResolution = itemActivity?.latestResolution;
@@ -1032,24 +1228,54 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
     const compactDocPath = compactDocumentFor(workspace, item);
     const compactDoc = compactDocPath ? workspace.resolve(compactDocPath) : undefined;
     const refs: DocRef[] = [];
-    const env: RefEnv = { ...refEnv(workspace, item), refs };
-    const renderFieldValue = (value: string): Html => {
+    const mentions = new Map(
+      enabledUsers.map((member) => [member.username.toLowerCase(), member.displayName]),
+    );
+    const env: RefEnv = { ...refEnv(workspace, item), refs, mentions };
+    const SUGGESTION_FIELD_RE = /^(建议|推荐|suggestion|recommendation)$/i;
+    const renderFieldValue = (label: string, value: string): Html => {
+      const adoptable = canClarify(user.role) && SUGGESTION_FIELD_RE.test(label.trim());
       const split = splitNumberedField(value);
-      if (!split) return inline(value, env);
+      if (!split) {
+        if (!adoptable) return inline(value, env);
+        return html`<span class="field-value--adoptable">
+          <span class="field-value__body">${inline(value, env)}</span>
+          <button
+            type="button"
+            class="field-adopt-btn"
+            data-adopt-suggestion="${value}"
+            title="采纳此建议填入澄清框"
+          >
+            采纳
+          </button>
+        </span>`;
+      }
       return html`${split.lead ? html`<p class="field-list__lead">${inline(split.lead, env)}</p>` : ""}
         <ol class="field-list">
           ${split.items.map(
             (entry) =>
-              html`<li class="field-list__item">
+              html`<li class="field-list__item${adoptable ? " field-list__item--adoptable" : ""}">
                 <span class="field-list__index mono">${entry.marker}</span>
                 <span class="field-list__text">${inline(entry.text, env)}</span>
+                ${
+                  adoptable
+                    ? html`<button
+                        type="button"
+                        class="field-adopt-btn"
+                        data-adopt-suggestion="${entry.text}"
+                        title="采纳此建议填入澄清框"
+                      >
+                        采纳
+                      </button>`
+                    : ""
+                }
               </li>`,
           )}
         </ol>`;
     };
     const fields = item.fields.map((field) => ({
       label: field.label,
-      value: renderFieldValue(field.value),
+      value: renderFieldValue(field.label, field.value),
     }));
     const reviewBody = item.body ? raw(reviewMd.render(item.body, env)) : undefined;
     const excerpts = buildExcerpts(
@@ -1113,10 +1339,22 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
         : html`<ui-button disabled>
             <button type="button" data-size="sm">${label}</button>
           </ui-button>`;
+    const itemById = new Map(workspace.review.items.map((candidate) => [candidate.id, candidate]));
     const idLinks = (ids: string[]) =>
-      ids.map(
-        (relatedId) => html`<a class="tag tag--id" href="${itemHref(relatedId)}">${relatedId}</a>`,
-      );
+      ids.map((relatedId) => {
+        const relatedItem = itemById.get(relatedId);
+        const relatedState = relatedItem
+          ? itemState(relatedItem, activity.get(relatedId))
+          : undefined;
+        const titleAttr = relatedItem ? `${relatedId} · ${relatedItem.title}` : relatedId;
+        return html`<a
+          class="tag tag--id tag--id-linked"
+          href="${itemHref(relatedId)}"
+          title="${titleAttr}"
+          data-item-preview="${relatedId}"
+          >${relatedState ? html`<span class="tag__dot tag__dot--${relatedState.status}" aria-hidden="true"></span>` : ""}${relatedId}</a
+        >`;
+      });
 
     const historyById = new Map(history.map((entry) => [entry.id, entry]));
     const latestActiveEntryId = history.reduce(
@@ -1315,8 +1553,7 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
           <span class="tag tag--role">${ROLE_LABELS[ack.by.role]}</span>
           标记已答复（结论不变 · 针对追问
           <a href="#${entryAnchorId(ack.afterEntryId)}" data-entry-jump>#${ack.afterEntryId}</a>）
-          ${ack.note ? html`· ${ack.note}` : ""} ·
-          <span class="mono">${formatTime(ack.createdAt)}</span>
+          ${ack.note ? html`· ${ack.note}` : ""} · ${timeTag(ack.createdAt, { className: "mono" })}
         </div>
       </li>`;
 
@@ -1332,7 +1569,7 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
                 ? `${entry.author.displayName} 撤回了一条评论`
                 : `${entry.author.displayName} 的评论已由 ${entry.retracted.by.displayName} 撤回`
             }
-            · <span class="mono">${formatTime(entry.retracted.createdAt)}</span>
+            · ${timeTag(entry.retracted.createdAt, { className: "mono" })}
           </div>
         </li>`;
       }
@@ -1350,11 +1587,17 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
         <div>
           <div class="entry__meta">
             <span class="entry__id mono">#${entry.id}</span>
+            ${
+              entry.kind === "clarification" && clarifications.length >= 2
+                ? html`<span class="tag tag--version mono"
+                    >v${clarificationVersionById.get(entry.id) ?? 1}</span
+                  >`
+                : ""
+            }
             <span class="entry__author">${entry.author.displayName}</span>
             <span class="tag tag--role">${ROLE_LABELS[entry.author.role]}</span>
             <span class="muted">${ENTRY_LABELS[entry.kind]}</span>
-            ${awaiting ? awaitingChip() : ""}
-            <span class="muted">${formatTime(entry.createdAt)}</span>
+            ${awaiting ? awaitingChip() : ""} ${timeTag(entry.createdAt, { className: "muted" })}
             ${
               drifted
                 ? html`<span class="tag tag--drifted mono"
@@ -1487,27 +1730,36 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
     const commentReplyTarget = !anchorMatchesExcerpt ? replyTargetFor("comment") : undefined;
     const inlineReplyTarget = anchorMatchesExcerpt ? replyTargetFor("comment") : undefined;
     const inlineReplySnippet = inlineReplyTarget ? entrySnippet(inlineReplyTarget.body) : undefined;
-    const renderAckDiscussionForm = () =>
-      canClarify(user.role) && latestAwaitingComment
-        ? html`<form
-            method="post"
-            action="${action("discussion-acks")}"
-            class="ack-discussion-form"
-            data-ajax-detail
+    const renderAckDiscussionForm = () => {
+      if (!canClarify(user.role) || !latestAwaitingComment) return "";
+      const multiConfirm =
+        awaitingComments.length > 1
+          ? `将同时消除当前澄清后的全部 ${awaitingComments.length} 条待回复追问，确认结论不变？`
+          : "";
+      return html`<form
+        method="post"
+        action="${action("discussion-acks")}"
+        class="ack-discussion-form"
+        data-ajax-detail
+        data-confirm="${multiConfirm}"
+      >
+        <input type="hidden" name="afterEntryId" value="${latestAwaitingComment.id}" />
+        <ui-button>
+          <button
+            type="submit"
+            data-size="sm"
+            data-variant="ghost"
+            data-agent-confirm="标记当前追问已答复（结论不变）"
           >
-            <input type="hidden" name="afterEntryId" value="${latestAwaitingComment.id}" />
-            <ui-button>
-              <button
-                type="submit"
-                data-size="sm"
-                data-variant="ghost"
-                data-agent-confirm="标记当前追问已答复（结论不变）"
-              >
-                标记已答复（结论不变）
-              </button>
-            </ui-button>
-          </form>`
-        : "";
+            ${
+              awaitingComments.length > 1
+                ? `全部标为已答复（${awaitingComments.length} 条 · 结论不变）`
+                : "标记已答复（结论不变）"
+            }
+          </button>
+        </ui-button>
+      </form>`;
+    };
 
     const defaultDocName = item.defaultDocument ?? item.group.defaultDocument;
     const defaultDoc = defaultDocName ? workspace.resolve(defaultDocName) : undefined;
@@ -1672,7 +1924,7 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
                       </span>`
                 }
               </div>`
-            : ""
+            : html`<span class="prefill-status field-hint" data-prefill-status hidden></span>`
         }
         ${renderEditorToolbar("clarify-body")}
         <span class="draft-status field-hint" data-draft-status-for="clarify-body" hidden></span>
@@ -1968,6 +2220,30 @@ ${valueFor("comment")}</textarea>
 
     const stageHtml = html`<div class="detail-strip">
         <div class="detail-strip__left">
+          <button
+            type="button"
+            class="icon-btn master-collapse-btn"
+            data-variant="ghost"
+            data-toggle-master
+            aria-pressed="false"
+            aria-label="收起左侧队列"
+            title="收起/展开左侧队列（[）"
+          >
+            <svg
+              viewBox="0 0 16 16"
+              width="14"
+              height="14"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+              <path d="M6 2.5v11" />
+            </svg>
+          </button>
           <a class="detail-back-link" href="/${search}">← 返回列表</a>
           <nav class="breadcrumbs" aria-label="面包屑导航">
             <span class="breadcrumbs__item"
@@ -1984,6 +2260,11 @@ ${valueFor("comment")}</textarea>
             <span class="breadcrumbs__separator" aria-hidden="true">/</span>
             <span class="breadcrumbs__item mono">${item.id}</span>
           </nav>
+          <div class="detail-strip__sticky" data-detail-sticky aria-hidden="true">
+            <span class="tag tag--id">${item.id}</span>
+            ${statusChip(status)}
+            <span class="detail-strip__sticky-title">${plain(item.title)}</span>
+          </div>
         </div>
         <nav class="pager" aria-label="翻页">
           ${pagerButton(previous, "‹ 上一条", "p", "prev")}
@@ -2253,7 +2534,7 @@ ${valueFor("comment")}</textarea>
                           <span class="tag tag--role"
                             >${ROLE_LABELS[clarification.author.role]}</span
                           >
-                          <span class="mono">${formatTime(clarification.createdAt)}</span>
+                          ${timeTag(clarification.createdAt, { className: "mono" })}
                           ${
                             allowComment
                               ? html`<button
@@ -2277,6 +2558,27 @@ ${valueFor("comment")}</textarea>
                         ${raw(entryMd.render(clarification.body, env))}
                       </div>
                       ${
+                        prevClarification
+                          ? html`<ui-collapsible class="clarify-diff">
+                              <ui-collapsible-trigger>
+                                <button
+                                  type="button"
+                                  class="section-collapsible__trigger clarify-diff__trigger"
+                                  aria-expanded="false"
+                                >
+                                  与上一版澄清对比（#${prevClarification.id} →
+                                  #${clarification.id}）
+                                </button>
+                              </ui-collapsible-trigger>
+                              <ui-collapsible-panel keep-mounted hidden>
+                                <div class="clarify-diff__body">
+                                  ${raw(renderDiffHtml(prevClarification.body, clarification.body))}
+                                </div>
+                              </ui-collapsible-panel>
+                            </ui-collapsible>`
+                          : ""
+                      }
+                      ${
                         awaitingComments.length > 0
                           ? html`<div class="conclusion__awaiting">
                               <span>当前澄清后有 ${awaitingComments.length} 条新追问</span>
@@ -2298,7 +2600,7 @@ ${valueFor("comment")}</textarea>
                           ? html`<p class="conclusion__resolution muted">
                               ${latestResolution.action === "applied" ? "已落地" : "已取消落地"}：${latestResolution.actor}
                               ·
-                              ${formatTime(latestResolution.createdAt)}${latestResolution.note ? `（${latestResolution.note}）` : ""}
+                              ${timeTag(latestResolution.createdAt)}${latestResolution.note ? `（${latestResolution.note}）` : ""}
                             </p>`
                           : ""
                       }
@@ -2408,6 +2710,87 @@ ${valueFor("comment")}</textarea>
     workspace?: Workspace,
   ) => renderTriage(c, { pageKind: "item", selectedId: id, form, httpStatus, workspace });
 
+  app.get("/items/:id/summary", async (c) => {
+    const id = c.req.param("id") ?? "";
+    const [workspace, activity] = await Promise.all([getWorkspace(), entries.activity()]);
+    const target = workspace.review.items.find((candidate) => candidate.id === id);
+    if (!target) {
+      return c.json({ error: "条目不存在" }, 404);
+    }
+    const itemActivity = activity.get(target.id);
+    const s = itemState(target, itemActivity);
+    const latestClar = itemActivity?.latestClarification;
+    const rawExcerpt = latestClar?.body ?? target.body ?? "";
+    const compact = rawExcerpt
+      .replace(/```[\s\S]*?```/g, " [代码] ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const excerpt = compact.length > 160 ? `${compact.slice(0, 160)}…` : compact;
+    c.header("Cache-Control", "private, no-cache");
+    return c.json({
+      id: target.id,
+      title: target.title,
+      groupLabel: groupLabel(workspace, target.group.title, target.group),
+      status: s.status,
+      statusLabel: STATUS_LABELS[s.status],
+      awaitingReply: s.awaitingReply,
+      applied: s.applied,
+      severity: target.severity ?? null,
+      assigneeName: itemActivity?.latestAssignment?.assignee?.displayName ?? null,
+      hasClarification: Boolean(latestClar),
+      clarificationAuthor: latestClar?.author.displayName ?? null,
+      excerpt,
+      href: `/items/${encodeURIComponent(target.id)}`,
+    });
+  });
+
+  app.get("/api/command-index", async (c) => {
+    const [workspace, activity, allUsers] = await Promise.all([
+      getWorkspace(),
+      entries.activity(),
+      users.list(),
+    ]);
+    const reviewPaths = new Set(config.reviews.map((r) => r.path));
+    const items = workspace.review.items.map((candidate) => {
+      const s = itemState(candidate, activity.get(candidate.id));
+      return {
+        id: candidate.id,
+        title: candidate.title,
+        groupLabel: groupLabel(workspace, candidate.group.title, candidate.group),
+        status: s.status,
+        statusLabel: STATUS_LABELS[s.status],
+        awaitingReply: s.awaitingReply,
+        applied: s.applied,
+        severity: candidate.severity ?? null,
+        href: `/items/${encodeURIComponent(candidate.id)}`,
+      };
+    });
+    const groups = workspace.review.groups.map((g) => ({
+      key: g.key,
+      label: groupLabel(workspace, g.title, g),
+      count: workspace.review.items.filter((candidate) => candidate.group === g).length,
+      href: `/?group=${encodeURIComponent(g.key)}`,
+    }));
+    const documents = workspace.documents.map((doc) => ({
+      path: doc.path,
+      title: documentLabel(workspace, doc.path),
+      isReview: reviewPaths.has(doc.path),
+      href: doc.addedInRevision
+        ? docHref(doc.path, undefined, undefined, doc.addedInRevision)
+        : docHref(doc.path),
+    }));
+    const activeUsers = allUsers
+      .filter((u) => !u.disabled)
+      .map((u) => ({ username: u.username, displayName: u.displayName }))
+      .sort(
+        (a, b) =>
+          a.displayName.localeCompare(b.displayName, "zh-CN") ||
+          a.username.localeCompare(b.username),
+      );
+    c.header("Cache-Control", "private, no-cache");
+    return c.json({ items, groups, documents, users: activeUsers });
+  });
+
   app.get("/items/:id", (c) => renderItem(c, c.req.param("id")));
 
   const submit = (kind: EntryKind) => async (c: Context<Env>) => {
@@ -2505,7 +2888,7 @@ ${valueFor("comment")}</textarea>
     }
 
     const filter = parseFilter(c);
-    const needSearchContext = Boolean(filter.q) || filter.sort === "comments";
+    const needSearchContext = Boolean(filter.q || filter.sort === "comments" || filter.involvement);
     const [workspace, currentActivity, allEntriesForSort] = await Promise.all([
       getWorkspace(),
       entries.activity(),
@@ -2600,6 +2983,23 @@ ${valueFor("comment")}</textarea>
         409,
         latest,
       );
+    }
+    if (kind === "clarification") {
+      webhooks.dispatch({
+        event: "clarification",
+        item: { id: item.id, title: item.title, group: item.group.title },
+        actor: { username: user.username, displayName: user.displayName, role: user.role },
+        summary: entryBody.slice(0, 200),
+        url: itemUrl(c, item.id),
+      });
+    } else if (commentNeedsReply(result.entry)) {
+      webhooks.dispatch({
+        event: "question",
+        item: { id: item.id, title: item.title, group: item.group.title },
+        actor: { username: user.username, displayName: user.displayName, role: user.role },
+        summary: entryBody.slice(0, 200),
+        url: itemUrl(c, item.id),
+      });
     }
     if (kind === "clarification" && formAfter === "next") {
       const [updatedActivity, updatedAllEntries] = await Promise.all([
@@ -2705,6 +3105,7 @@ ${valueFor("comment")}</textarea>
     }
 
     const workspace = await getWorkspace();
+    const activity = await entries.activity();
     const itemById = new Map(workspace.review.items.map((candidate) => [candidate.id, candidate]));
     const succeeded: string[] = [];
     const failed: Array<{ id: string; reason: string }> = [];
@@ -2722,16 +3123,29 @@ ${valueFor("comment")}</textarea>
         failed.push({ id: itemId, reason: "条目不存在" });
         continue;
       }
+      const currentState = itemState(reviewItem, activity.get(reviewItem.id));
+      if (parsed.data.action === "applied" && currentState.applied) {
+        failed.push({ id: reviewItem.id, reason: "已标记落地" });
+        continue;
+      }
       const outcome = await entries.resolve({
         itemId: reviewItem.id,
         action: parsed.data.action,
         actor: user.displayName,
+        userId: user.id,
         note: parsed.data.note,
         clarificationId,
         itemDigest: reviewItem.digest,
       });
       if (outcome.ok) {
         succeeded.push(reviewItem.id);
+        webhooks.dispatch({
+          event: "resolution",
+          item: { id: reviewItem.id, title: reviewItem.title, group: reviewItem.group.title },
+          actor: { username: user.username, displayName: user.displayName, role: user.role },
+          summary: `${parsed.data.action === "applied" ? "已落地" : "取消已落地"}${parsed.data.note ? `：${parsed.data.note}` : ""}`,
+          url: itemUrl(c, reviewItem.id),
+        });
       } else if (outcome.reason === "no_clarification") {
         failed.push({ id: reviewItem.id, reason: "尚未澄清" });
       } else if (outcome.reason === "stale_item") {
@@ -2776,9 +3190,134 @@ ${valueFor("comment")}</textarea>
     return c.redirect(`/?${params}`, 303);
   });
 
+  app.post("/items/batch-assign", async (c) => {
+    const { user } = session(c);
+    if (!canComment(user.role)) {
+      return message(c, 403, "无操作权限", "只读账号不可批量指派或认领条目", {
+        href: "/",
+        label: "返回待澄清项",
+      });
+    }
+    const filter = parseFilter(c);
+    const rawBody = await c.req.parseBody({ all: true });
+    const rawAssigneeId = typeof rawBody.assigneeId === "string" ? rawBody.assigneeId.trim() : "";
+    let assigneeId: number | null;
+    if (rawAssigneeId === "me") {
+      assigneeId = user.id;
+    } else {
+      const parsedAssign = AssignForm.safeParse({ assigneeId: rawAssigneeId });
+      if (!parsedAssign.success) {
+        return renderTriage(c, {
+          pageKind: "list",
+          form: {
+            kind: "batch",
+            error: parsedAssign.error.issues[0]?.message ?? "指派参数无效",
+            body: "",
+          },
+          httpStatus: 422,
+        });
+      }
+      assigneeId = parsedAssign.data.assigneeId;
+    }
+
+    let targetUser: User | undefined;
+    if (assigneeId !== null) {
+      targetUser = await users.byId(assigneeId);
+      if (!targetUser || targetUser.disabled) {
+        return renderTriage(c, {
+          pageKind: "list",
+          form: { kind: "batch", error: "指派的成员不存在或已停用", body: "" },
+          httpStatus: 422,
+        });
+      }
+    }
+
+    const rawItems = rawBody.item;
+    const itemTokens = (Array.isArray(rawItems) ? rawItems : rawItems ? [rawItems] : [])
+      .filter((v): v is string => typeof v === "string")
+      .map((v) => v.trim())
+      .filter(Boolean);
+    if (itemTokens.length === 0) {
+      return renderTriage(c, {
+        pageKind: "list",
+        form: { kind: "batch", error: "请先勾选至少一条要指派的条目", body: "" },
+        httpStatus: 422,
+      });
+    }
+
+    const workspace = await getWorkspace();
+    const itemById = new Map(workspace.review.items.map((candidate) => [candidate.id, candidate]));
+    const seen = new Set<string>();
+    const succeeded: string[] = [];
+    const failed: Array<{ id: string; reason: string }> = [];
+
+    for (const token of itemTokens) {
+      const sep = token.lastIndexOf(":");
+      const itemId = sep > 0 ? token.slice(0, sep).trim() : token;
+      if (!itemId || seen.has(itemId)) continue;
+      seen.add(itemId);
+      const reviewItem = itemById.get(itemId);
+      if (!reviewItem) {
+        failed.push({ id: itemId, reason: "条目不存在" });
+        continue;
+      }
+      await entries.assignItem({
+        itemId: reviewItem.id,
+        assigneeUserId: assigneeId,
+        assignedByUserId: user.id,
+      });
+      succeeded.push(reviewItem.id);
+      webhooks.dispatch({
+        event: "assignment",
+        item: { id: reviewItem.id, title: reviewItem.title, group: reviewItem.group.title },
+        actor: { username: user.username, displayName: user.displayName, role: user.role },
+        summary: targetUser ? `指派给 ${targetUser.displayName}` : "释放认领",
+        url: itemUrl(c, reviewItem.id),
+      });
+    }
+
+    if (succeeded.length === 0 && failed.length > 0) {
+      return renderTriage(c, {
+        pageKind: "list",
+        workspace,
+        form: {
+          kind: "batch",
+          error: `选中的 ${failed.length} 条均未能指派：${failed.map((f) => `${f.id}（${f.reason}）`).join("、")}`,
+          body: "",
+        },
+        httpStatus: 409,
+      });
+    }
+
+    const token = newSessionToken();
+    const now = Date.now();
+    for (const [key, receipt] of batchReceipts)
+      if (receipt.expires <= now) batchReceipts.delete(key);
+    while (batchReceipts.size >= MAX_RECEIPTS) {
+      const oldest = batchReceipts.keys().next().value;
+      if (oldest !== undefined) batchReceipts.delete(oldest);
+      else break;
+    }
+    batchReceipts.set(token, {
+      token,
+      sessionHash: session(c).hash,
+      action: assigneeId === null ? "unassigned" : "assigned",
+      assigneeLabel: targetUser?.displayName,
+      succeeded,
+      failed,
+      expires: now + 10 * 60 * 1000,
+    });
+    const params = new URLSearchParams(filterSearch(filter).slice(1));
+    params.set("batchReceipt", token);
+    return c.redirect(`/?${params}`, 303);
+  });
+
   app.post("/items/:id/preview", async (c) => {
     const id = c.req.param("id") ?? "";
-    const workspace = await getWorkspace();
+    const [workspace, enabledUsers] = await Promise.all([
+      getWorkspace(),
+      users.list().then((list) => list.filter((u) => !u.disabled)),
+    ]);
     const item = workspace.review.items.find((candidate) => candidate.id === id);
     if (!item) return c.json({ error: "条目不存在" }, 404);
     const rawBody = await c.req.parseBody();
@@ -2787,7 +3326,10 @@ ${valueFor("comment")}</textarea>
       return c.json({ error: parsed.error.issues[0]?.message ?? "内容无效" }, 422);
     }
     const body = parsed.data.body;
-    const env = refEnv(workspace, item);
+    const mentions = new Map(
+      enabledUsers.map((member) => [member.username.toLowerCase(), member.displayName]),
+    );
+    const env: RefEnv = { ...refEnv(workspace, item), mentions };
     const renderedHtml = body.trim() ? entryMd.render(body, env) : "";
     const warnings: string[] = [];
     const seenWarnings = new Set<string>();
@@ -2867,6 +3409,15 @@ ${valueFor("comment")}</textarea>
       }
       return fail("有新的追问到达，请查看最新评论后再标记已答复", 409);
     }
+    webhooks.dispatch({
+      event: "discussion_ack",
+      item: { id: item.id, title: item.title, group: item.group.title },
+      actor: { username: user.username, displayName: user.displayName, role: user.role },
+      summary: parsed.data.note
+        ? `标记已答复（针对 #${parsed.data.afterEntryId}）：${parsed.data.note}`
+        : `标记已答复（针对 #${parsed.data.afterEntryId}）`,
+      url: itemUrl(c, item.id),
+    });
     return c.redirect(
       `/items/${encodeURIComponent(item.id)}${filterSearch(filter)}#ack-${outcome.ack.id}`,
       303,
@@ -2892,6 +3443,7 @@ ${valueFor("comment")}</textarea>
         label: "返回条目",
       });
     }
+    let assignedTarget: User | undefined;
     if (parsed.data.assigneeId !== null) {
       const target = await users.byId(parsed.data.assigneeId);
       if (!target || target.disabled) {
@@ -2900,11 +3452,19 @@ ${valueFor("comment")}</textarea>
           label: "返回条目",
         });
       }
+      assignedTarget = target;
     }
     await entries.assignItem({
       itemId: item.id,
       assigneeUserId: parsed.data.assigneeId,
       assignedByUserId: user.id,
+    });
+    webhooks.dispatch({
+      event: "assignment",
+      item: { id: item.id, title: item.title, group: item.group.title },
+      actor: { username: user.username, displayName: user.displayName, role: user.role },
+      summary: assignedTarget ? `指派给 ${assignedTarget.displayName}` : "释放认领",
+      url: itemUrl(c, item.id),
     });
     return c.redirect(`/items/${encodeURIComponent(item.id)}${filterSearch(filter)}`, 303);
   });
@@ -2976,6 +3536,7 @@ ${valueFor("comment")}</textarea>
       itemId: item.id,
       action: parsed.data.action,
       actor: user.displayName,
+      userId: user.id,
       note: parsed.data.note,
       clarificationId: parsed.data.clarificationId,
       itemDigest: item.digest,
@@ -2994,25 +3555,37 @@ ${valueFor("comment")}</textarea>
         latest,
       );
     }
+    webhooks.dispatch({
+      event: "resolution",
+      item: { id: item.id, title: item.title, group: item.group.title },
+      actor: { username: user.username, displayName: user.displayName, role: user.role },
+      summary: `${parsed.data.action === "applied" ? "已落地" : "取消已落地"}${parsed.data.note ? `：${parsed.data.note}` : ""}`,
+      url: itemUrl(c, item.id),
+    });
     return c.redirect(
       `/items/${encodeURIComponent(item.id)}${filterSearch(parseFilter(c))}#current-clarification`,
       303,
     );
   });
 
-  app.get("/export.md", async (c) => {
+  const handleExport = (format: ExportFormat) => async (c: Context<Env>) => {
+    const { user } = session(c);
     const { review, reviews } = await getWorkspace();
-    const [all, activity, resolutions, discussionAcks] = await Promise.all([
+    const [all, activity, resolutions, discussionAcks, assignments] = await Promise.all([
       entries.all(),
       entries.activity(),
       entries.allResolutions(),
       entries.allDiscussionAcks(),
+      entries.allAssignments(),
     ]);
     const rawGroup = c.req.query("group")?.trim() || undefined;
     const rawStatus = c.req.query("status")?.trim() || undefined;
     const rawApplied = c.req.query("applied")?.trim() || undefined;
     const rawSeverity = c.req.query("severity")?.trim() || undefined;
+    const rawAssignee = c.req.query("assignee")?.trim() || undefined;
+    const rawInvolvement = c.req.query("involvement")?.trim() || undefined;
     const rawQ = c.req.query("q")?.trim() || undefined;
+    const selfContained = c.req.query("mode") === "full";
     const validStatus =
       rawStatus &&
       (["open", "clarified", "stale", "awaiting", "pending", "all"] as const).includes(
@@ -3027,11 +3600,18 @@ ${valueFor("comment")}</textarea>
           ? false
           : undefined;
     const severityVal = rawSeverity && rawSeverity !== ALL_SEVERITY ? rawSeverity : undefined;
+    const assigneeVal = rawAssignee && rawAssignee !== ALL_SEVERITY ? rawAssignee : undefined;
+    const involvementVal =
+      rawInvolvement === "mentioned" || rawInvolvement === "participated"
+        ? rawInvolvement
+        : undefined;
     const hasFilter = Boolean(
       rawGroup ||
       (validStatus && validStatus !== "all") ||
       appliedBool !== undefined ||
       severityVal ||
+      assigneeVal ||
+      involvementVal ||
       rawQ,
     );
     const exportFilter: ExportFilter | undefined = hasFilter
@@ -3040,11 +3620,14 @@ ${valueFor("comment")}</textarea>
           status: validStatus,
           applied: normalizeAppliedFilter(appliedBool),
           severity: severityVal,
+          assignee: assigneeVal,
+          involvement: involvementVal,
+          currentUsername: user.username,
           q: rawQ,
         }
       : undefined;
 
-    const markdown = renderExport({
+    const exportInput = {
       title: config.title,
       sources: reviews.map((doc) => doc.path),
       review,
@@ -3052,13 +3635,42 @@ ${valueFor("comment")}</textarea>
       activity,
       resolutions,
       discussionAcks,
+      assignments,
       generatedAt: new Date(),
       filter: exportFilter,
-    });
-    const filename = hasFilter ? "clarifications-filtered.md" : "clarifications.md";
-    return c.body(markdown, 200, {
+      selfContained,
+      severities: config.severities,
+    };
+
+    const baseName = hasFilter ? "clarifications-filtered" : "clarifications";
+    if (format === "json") {
+      return c.body(renderExportJson(exportInput), 200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${baseName}.json"`,
+      });
+    }
+    if (format === "csv") {
+      return c.body(renderExportCsv(exportInput), 200, {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${baseName}.csv"`,
+      });
+    }
+    if (format === "html") {
+      return c.body(renderExportHtml(exportInput), 200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${baseName}.html"`,
+        "Content-Security-Policy":
+          "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'",
+      });
+    }
+    return c.body(renderExport(exportInput), 200, {
       "Content-Type": "text/markdown; charset=utf-8",
-      "Content-Disposition": `attachment; filename="${filename}"`,
+      "Content-Disposition": `attachment; filename="${baseName}.md"`,
     });
-  });
+  };
+
+  app.get("/export.md", handleExport("md"));
+  app.get("/export.json", handleExport("json"));
+  app.get("/export.csv", handleExport("csv"));
+  app.get("/export.html", handleExport("html"));
 }

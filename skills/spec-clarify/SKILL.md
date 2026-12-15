@@ -25,14 +25,15 @@ description: 执行 spec-clarify 澄清工作流：配置 MCP 接入（mcp）、
 
 ### 查询、回执与环境
 
-| 子命令               | 常用写法                                                   | 说明                                      |
-| :------------------- | :--------------------------------------------------------- | :---------------------------------------- |
-| **`status`**         | `spec-clarify status`                                      | 查看全局澄清进度、分组分布与下一步建议    |
-| **`list`**           | `spec-clarify list [pending\|clarified\|高]`               | 按状态、落地标记、严重度或分组筛选条目    |
-| **`show`**           | `spec-clarify show <编号...>`                              | 查看审核意见、原文对照与完整澄清/讨论记录 |
-| **`ack` / `reopen`** | `spec-clarify ack <编号>` · `reopen <编号>`                | 单独标记已落地或取消已落地状态            |
-| **`mcp`**            | `spec-clarify mcp`                                         | 为当前 AI 工具自动配置本地或远程 MCP      |
-| **终端 CLI**         | `npx spec-clarify init \| serve \| check \| user \| token` | 终端建站、校验与账号/令牌管理             |
+| 子命令               | 常用写法                                                   | 说明                                           |
+| :------------------- | :--------------------------------------------------------- | :--------------------------------------------- |
+| **`status`**         | `spec-clarify status`                                      | 查看全局澄清进度、分组分布与下一步建议         |
+| **`list`**           | `spec-clarify list [pending\|clarified\|高\|--assignee]`   | 按状态、落地标记、严重度、负责人或分组筛选条目 |
+| **`show`**           | `spec-clarify show <编号...>`                              | 查看审核意见、原文对照与完整澄清/讨论记录      |
+| **`activity`**       | `spec-clarify activity [--limit N]`                        | 查看全项目最近澄清、评论、回执与认领动态       |
+| **`ack` / `reopen`** | `spec-clarify ack <编号>` · `reopen <编号>`                | 单独标记已落地或取消已落地状态                 |
+| **`mcp`**            | `spec-clarify mcp`                                         | 为当前 AI 工具自动配置本地或远程 MCP           |
+| **终端 CLI**         | `npx spec-clarify init \| serve \| check \| user \| token` | 终端建站、校验与账号/令牌管理                  |
 
 > 单命令详情：`spec-clarify help <子命令>`（兼容旧名 `audit` / `revise` / `verify`）
 
@@ -64,16 +65,21 @@ description: 执行 spec-clarify 澄清工作流：配置 MCP 接入（mcp）、
   - 语法：`spec-clarify status`（无必选参数）
   - 示例：`spec-clarify status`
   - 注意：优先通过 MCP 实时统计，无本地库时仅做静态条目盘点，绝不编造 `0%` 在线进度。
-- **`list`**：按状态、落地标记、严重度、分组或关键词筛选条目列表。
-  - 语法：`spec-clarify list [状态|落地|严重度] [--group <分组>] [--offset N]`
-  - 参数：状态支持 `pending`（默认）/ `open` / `clarified` / `stale` / `awaiting` / `all`；落地支持 `unapplied` / `applied`（仅传落地状态时自动设 `status=clarified`）；支持严重度（如 `高`、`none`）、`--group` 与翻页。
-  - 示例：`spec-clarify list pending`；`spec-clarify list clarified unapplied`；`spec-clarify list 高 --group 登录`
-  - 注意：未连 MCP 且无本地库时无法按在线状态筛选。
+- **`list`**：按状态、落地标记、严重度、负责人、分组或关键词筛选条目列表。
+  - 语法：`spec-clarify list [状态|落地|严重度] [--group <分组>] [--assignee <mine|unassigned|用户名>] [--offset N]`
+  - 参数：状态支持 `pending`（默认）/ `open` / `clarified` / `stale` / `awaiting` / `all`；落地支持 `unapplied` / `applied`（仅传落地状态时自动设 `status=clarified`）；支持严重度（如 `高`、`none`）、`--group`、`--assignee` 与翻页。
+  - 示例：`spec-clarify list pending`；`spec-clarify list clarified unapplied`；`spec-clarify list 高 --assignee unassigned --group 登录`
+  - 注意：未连 MCP 且无本地库时无法按在线状态或负责人筛选。
 - **`show`**：查看指定条目的完整审核意见、原文对照与澄清/评论/回执时间线。
   - 语法：`spec-clarify show <编号...>`
   - 参数：`<编号...>` 必选（支持同时传入多个编号，如 `L1 A2`）。
   - 示例：`spec-clarify show L1`；`spec-clarify show L1 A2`
-  - 注意：包含已撤回标记处理、行内评论定位与关联条目/反向引用；`stale` 条目会显式提醒需重新确认澄清。
+  - 注意：包含当前负责人、已撤回标记处理、行内评论定位与关联条目/反向引用；`stale` 条目会显式提醒需重新确认澄清。
+- **`activity`**：查看全项目最近澄清、评论、撤回、已答复、落地回执与认领动态。
+  - 语法：`spec-clarify activity [--limit N] [--cursor <游标>]`
+  - 参数：`--limit` 限制条数（默认 50，上限 200）；`--cursor` 传入上次返回的 `nextCursor` 精确增量拉取。
+  - 示例：`spec-clarify activity`；`spec-clarify activity --limit 20`
+  - 注意：优先调用 MCP `list_activity`，未连 MCP 且无本地库时无法获取在线动态。
 - **`apply`**：拉取已澄清且未落地的条目，核实无歧义后回填源文档（或指定代码）并写入「已落地」回执。
   - 语法：`spec-clarify apply [编号...] [--rev [修订ID]] [--label <展示名>]`
   - 参数：`[编号...]` 省略时默认处理全部「已澄清且未落地」条目；`--rev [修订ID]` 保留基线原文档，按稀疏修订目录复制最新有效版本修正并接入 `revisions`（省略 ID 时顺延既有风格或默认 `r1`）；`--label` 自定义站点展示名。
@@ -94,17 +100,17 @@ description: 执行 spec-clarify 澄清工作流：配置 MCP 接入（mcp）、
 
 ## 子命令路由（AI 内部参考，勿整表甩给用户）
 
-| 子命令 / 意图                                               | 必读文件                                                                                                        | 说明                                                                                                    |
-| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `mcp`（配置当前 AI 工具的 MCP 接入）                        | [references/mcp.md](./references/mcp.md)                                                                        | 按当前代理/IDE 原生路径与格式合并 stdio 或远程 `/mcp` 配置                                              |
-| `review`（审阅需求/规格文档生成澄清文档；兼容旧名 `audit`） | [references/review.md](./references/review.md) + [references/format.md](./references/format.md)                 | 按文档类型与成熟度独立审阅、代码溯源、生成/追加条目并校验                                               |
-| `review --diff`（需求升版增量复审；兼容旧名 `revise`）      | [references/review.md](./references/review.md) + [references/format.md](./references/format.md)                 | 按 `review.md` 的 `review --diff` 节基于真实 Diff 增量复审，严守不改号                                  |
-| `lint`（对审核文档执行三层质检；兼容旧名 `verify`）         | [references/lint.md](./references/lint.md) + [references/format.md](./references/format.md)                     | 硬校验、引用真实性、内容质量；默认只读诊断（`--fix` 按安全底线修复）                                    |
-| `review-answers`（复核产品澄清完整性、一致性与衍生新问题）  | [references/review-answers.md](./references/review-answers.md) + [references/format.md](./references/format.md) | 四层复核，默认全量只读；二次确认后可 `add_comment` 追问或追加衍生新条目（写新条目时同步读 `review.md`） |
-| `status` / `list` / `show`（查询进度、详情或只读文档/Diff） | [references/query.md](./references/query.md)                                                                    | MCP 优先、本地库存在时 CLI 降级的只读查询，禁止编造计数                                                 |
-| `apply` / `ack` / `reopen`（回填已澄清结论与变更落地回执）  | [references/apply.md](./references/apply.md)                                                                    | 状态/歧义门禁、支持 `--rev` 保留原文档按修订目录复制修正并安全写入回执（改配置时同步读 `format.md`）    |
-| `help` / `-h` / `--help` / 无参数调用                       | 全程仅用本文件（零工具直出）                                                                                    | 输出精简速查卡片或单命令帮助卡片；拦截未知子命令与缺参调用                                              |
-| 仅编写/迁移 `review.md` 与配置文件，或查 MCP 规范           | [references/format.md](./references/format.md)                                                                  | 遵循格式、编号、行号引用、配置 schema 与 MCP 契约                                                       |
+| 子命令 / 意图                                                                  | 必读文件                                                                                                        | 说明                                                                                                    |
+| ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `mcp`（配置当前 AI 工具的 MCP 接入）                                           | [references/mcp.md](./references/mcp.md)                                                                        | 按当前代理/IDE 原生路径与格式合并 stdio 或远程 `/mcp` 配置                                              |
+| `review`（审阅需求/规格文档生成澄清文档；兼容旧名 `audit`）                    | [references/review.md](./references/review.md) + [references/format.md](./references/format.md)                 | 按文档类型与成熟度独立审阅、代码溯源、生成/追加条目并校验                                               |
+| `review --diff`（需求升版增量复审；兼容旧名 `revise`）                         | [references/review.md](./references/review.md) + [references/format.md](./references/format.md)                 | 按 `review.md` 的 `review --diff` 节基于真实 Diff 增量复审，严守不改号                                  |
+| `lint`（对审核文档执行三层质检；兼容旧名 `verify`）                            | [references/lint.md](./references/lint.md) + [references/format.md](./references/format.md)                     | 硬校验、引用真实性、内容质量；默认只读诊断（`--fix` 按安全底线修复）                                    |
+| `review-answers`（复核产品澄清完整性、一致性与衍生新问题）                     | [references/review-answers.md](./references/review-answers.md) + [references/format.md](./references/format.md) | 四层复核，默认全量只读；二次确认后可 `add_comment` 追问或追加衍生新条目（写新条目时同步读 `review.md`） |
+| `status` / `list` / `show` / `activity`（查询进度、详情、动态或只读文档/Diff） | [references/query.md](./references/query.md)                                                                    | MCP 优先、本地库存在时 CLI 降级的只读查询，禁止编造计数                                                 |
+| `apply` / `ack` / `reopen`（回填已澄清结论与变更落地回执）                     | [references/apply.md](./references/apply.md)                                                                    | 状态/歧义门禁、支持 `--rev` 保留原文档按修订目录复制修正并安全写入回执（改配置时同步读 `format.md`）    |
+| `help` / `-h` / `--help` / 无参数调用                                          | 全程仅用本文件（零工具直出）                                                                                    | 输出精简速查卡片或单命令帮助卡片；拦截未知子命令与缺参调用                                              |
+| 仅编写/迁移 `review.md` 与配置文件，或查 MCP 规范                              | [references/format.md](./references/format.md)                                                                  | 遵循格式、编号、行号引用、配置 schema 与 MCP 契约                                                       |
 
 ## 帮助与错误用法处理
 

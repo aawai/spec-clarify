@@ -10,6 +10,7 @@ import { openDatabase } from "../store/database.js";
 import { EntryStore } from "../store/entries.js";
 import { UserStore } from "../store/users.js";
 import { createApp } from "./app.js";
+import { formatRelativeTime } from "./relative-time.js";
 
 declare global {
   var __UI_SDK_STRICT__: boolean | undefined;
@@ -54,6 +55,8 @@ for (const key of [
   "HTMLProgressElement",
   "HTMLLabelElement",
   "HTMLTemplateElement",
+  "HTMLSlotElement",
+  "HTMLIFrameElement",
   "SVGElement",
   "Element",
   "Node",
@@ -881,12 +884,11 @@ test("theme menu and account segmented control stay agent-ready, persist cookie,
   assert.equal(nextColorScheme("light", true), "dark");
   assert.equal(nextColorScheme("dark", true), "system");
 
-  // 1. Account page: both top-rail click toggle and appearance segmented control stay in sync
+  // 1. Account page: unified account-menu theme options and appearance segmented control stay in sync
   const unmountAccount = await mountRoute("/account");
   try {
     const components = assertAllLabeled();
     const labels = components.map((entry) => entry.label);
-    assert.ok(labels.includes("切换主题"), `missing 切换主题 in ${labels.join(", ")}`);
     assert.ok(labels.includes("主题模式"), `missing 主题模式 in ${labels.join(", ")}`);
 
     assert.equal(win.document.documentElement.getAttribute("data-color-scheme"), "system");
@@ -895,16 +897,18 @@ test("theme menu and account segmented control stay agent-ready, persist cookie,
       "light dark",
     );
 
-    const toggleBtn = win.document.querySelector<HTMLButtonElement>("button[data-theme-toggle]");
+    const optSystem = win.document.querySelector<HTMLButtonElement>('[data-theme-option="system"]');
+    const optDark = win.document.querySelector<HTMLButtonElement>('[data-theme-option="dark"]');
+    const optLight = win.document.querySelector<HTMLButtonElement>('[data-theme-option="light"]');
     const segmented = win.document.querySelector<HTMLElement & { value?: string | null }>(
       "[data-theme-control]",
     );
-    assert.ok(toggleBtn && segmented);
-    assert.equal(toggleBtn.dataset.themeCurrent, "system");
-    assert.equal(toggleBtn.title, "外观：跟随系统（点击切换深色）");
+    assert.ok(optSystem && optDark && optLight && segmented);
+    assert.equal(optSystem.dataset.active, "true");
+    assert.equal(optSystem.getAttribute("aria-checked"), "true");
 
-    // Click 1: system -> dark
-    toggleBtn.click();
+    // Click dark option
+    optDark.click();
     await tick();
     assert.equal(win.document.documentElement.getAttribute("data-color-scheme"), "dark");
     assert.equal(
@@ -912,12 +916,12 @@ test("theme menu and account segmented control stay agent-ready, persist cookie,
       "dark",
     );
     assert.match(win.document.cookie, /spec_clarify_theme=dark/);
-    assert.equal(toggleBtn.dataset.themeCurrent, "dark");
-    assert.equal(toggleBtn.title, "外观：深色（点击切换浅色）");
+    assert.equal(optDark.dataset.active, "true");
+    assert.equal(optSystem.dataset.active, undefined);
     assert.equal(segmented.value, "dark");
 
-    // Click 2: dark -> light
-    toggleBtn.click();
+    // Click light option
+    optLight.click();
     await tick();
     assert.equal(win.document.documentElement.getAttribute("data-color-scheme"), "light");
     assert.equal(
@@ -925,12 +929,11 @@ test("theme menu and account segmented control stay agent-ready, persist cookie,
       "light",
     );
     assert.match(win.document.cookie, /spec_clarify_theme=light/);
-    assert.equal(toggleBtn.dataset.themeCurrent, "light");
-    assert.equal(toggleBtn.title, "外观：浅色（点击切换跟随系统）");
+    assert.equal(optLight.dataset.active, "true");
     assert.equal(segmented.value, "light");
 
-    // Click 3: light -> system
-    toggleBtn.click();
+    // Click system option
+    optSystem.click();
     await tick();
     assert.equal(win.document.documentElement.getAttribute("data-color-scheme"), "system");
     assert.equal(
@@ -938,7 +941,7 @@ test("theme menu and account segmented control stay agent-ready, persist cookie,
       "light dark",
     );
     assert.match(win.document.cookie, /spec_clarify_theme=system/);
-    assert.equal(toggleBtn.dataset.themeCurrent, "system");
+    assert.equal(optSystem.dataset.active, "true");
     assert.equal(segmented.value, "system");
 
     // Switch to light via agent acting on account segmented control
@@ -953,8 +956,7 @@ test("theme menu and account segmented control stay agent-ready, persist cookie,
       "light",
     );
     assert.match(win.document.cookie, /spec_clarify_theme=light/);
-    assert.equal(toggleBtn.dataset.themeCurrent, "light");
-    assert.equal(toggleBtn.title, "外观：浅色（点击切换跟随系统）");
+    assert.equal(optLight.dataset.active, "true");
   } finally {
     unmountAccount();
   }
@@ -1247,6 +1249,7 @@ test("in-window image viewer opens local & external images, navigates gallery, z
 });
 
 test("inline thread reply opens in-place inline composer with replyTo, restores draft status, and confirms before replacing non-empty composer", async () => {
+  win.sessionStorage.clear();
   // Seed an inline comment on A1 line 3 via HTTP POST so the inline thread is rendered.
   const pageHtml = await (
     await app.request("/items/A1?status=all", { headers: { Cookie: pmCookie } })
@@ -1300,9 +1303,9 @@ test("inline thread reply opens in-place inline composer with replyTo, restores 
     textarea.value = "未提交的行内草稿";
     textarea.dispatchEvent(new win.Event("input", { bubbles: true }));
 
-    let confirmCount = 0;
+    let nativeConfirmCount = 0;
     win.confirm = () => {
-      confirmCount++;
+      nativeConfirmCount++;
       return false;
     };
     const line1Trigger = win.document.querySelector<HTMLButtonElement>(
@@ -1310,16 +1313,26 @@ test("inline thread reply opens in-place inline composer with replyTo, restores 
     );
     assert.ok(line1Trigger);
     line1Trigger.click();
-    assert.equal(confirmCount, 1);
-    // Because confirm returned false, line 3 composer stays open with its text.
+    assert.equal(
+      nativeConfirmCount,
+      0,
+      "should use in-app confirm dialog instead of window.confirm",
+    );
+    const confirmDialog = win.document.getElementById("confirm-dialog") as HTMLElement & {
+      open?: boolean;
+    };
+    const confirmMsg = confirmDialog.querySelector<HTMLElement>("[data-confirm-message]")!;
+    assert.match(confirmMsg.textContent ?? "", /当前行内评论框有未提交内容/);
+    // Cancelling keeps line 3 composer open with its text.
+    confirmDialog.querySelector<HTMLButtonElement>("[data-confirm-cancel]")!.click();
     assert.equal(
       win.document.querySelector<HTMLElement>("[data-inline-composer]")?.dataset.anchorLine,
       "3",
     );
 
     // Accepting switch opens line 1 composer; reopening line 3 restores saved draft & shows draft status bar.
-    win.confirm = () => true;
     line1Trigger.click();
+    confirmDialog.querySelector<HTMLButtonElement>("[data-confirm-accept]")!.click();
     assert.equal(
       win.document.querySelector<HTMLElement>("[data-inline-composer]")?.dataset.anchorLine,
       "1",
@@ -1789,6 +1802,327 @@ test("clicking clarification 追问 trigger automatically checks needsReply chec
     );
     const replyInput = commentForm.querySelector<HTMLInputElement>("[data-reply-input]");
     assert.equal(replyInput?.value, followUpBtn.dataset.replyId);
+  } finally {
+    unmount();
+  }
+});
+
+test("P1 client UX: adopt suggestion with undo, master collapse via [, item preview hover card, and ⌘K command palette", async () => {
+  win.sessionStorage.clear();
+  win.localStorage?.clear?.();
+  await writeFile(
+    join(dir, "review.md"),
+    `# 审核
+
+## 登录
+
+### A1 锁定时长
+- 严重度：高
+- 文档：specs/login.md
+- 相关：A2
+- 建议：1) 锁定 15 分钟；2) 锁定 30 分钟
+
+:3 未写锁定时长。
+
+### A2 会话续期
+- 严重度：低
+`,
+  );
+  const unmount = await mountRoute("/items/A1?status=all");
+  const originalFetch = win.fetch;
+  try {
+    // 1. Adopt suggestion into #clarify-body with inline undo.
+    const clarifyTa = win.document.getElementById("clarify-body") as HTMLTextAreaElement;
+    clarifyTa.value = "既有草稿";
+    const adoptBtn = win.document.querySelector<HTMLButtonElement>(
+      '[data-adopt-suggestion="锁定 15 分钟"]',
+    );
+    assert.ok(adoptBtn, "expected adopt suggestion button");
+    adoptBtn.click();
+    assert.equal(clarifyTa.value, "既有草稿\n\n锁定 15 分钟");
+    const prefillStatus = win.document.querySelector<HTMLElement>("[data-prefill-status]")!;
+    assert.equal(prefillStatus.hidden, false);
+    prefillStatus.querySelector<HTMLButtonElement>("button")!.click();
+    assert.equal(clarifyTa.value, "既有草稿");
+    assert.equal(prefillStatus.hidden, true);
+    clarifyTa.value = "";
+    clarifyTa.dispatchEvent(new win.Event("input", { bubbles: true }));
+
+    // 2. Toggle master queue collapse via `[` shortcut and button.
+    const shell = win.document.querySelector<HTMLElement>(".triage-shell")!;
+    assert.equal(shell.classList.contains("is-master-collapsed"), false);
+    win.document.body.focus();
+    win.document.body.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "[", bubbles: true, cancelable: true }),
+    );
+    assert.equal(shell.classList.contains("is-master-collapsed"), true);
+    win.document.querySelector<HTMLButtonElement>("[data-toggle-master]")!.click();
+    assert.equal(shell.classList.contains("is-master-collapsed"), false);
+
+    // 3. Item preview Hover Card wraps linked item tag and loads /items/:id/summary.
+    win.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const headers = new Headers(init?.headers);
+      headers.set("Cookie", pmCookie);
+      return app.request(url, { method: init?.method ?? "GET", headers });
+    }) as typeof win.fetch;
+
+    const linkedTag = win.document.querySelector<HTMLAnchorElement>('a[data-item-preview="A2"]');
+    assert.ok(linkedTag?.closest('ui-hover-card-trigger[for="item-preview-card"]'));
+    const itemCard = win.document.getElementById("item-preview-card")!;
+    itemCard.dispatchEvent(
+      new win.CustomEvent("payloadchange", {
+        detail: { value: { id: "A2", href: "/items/A2", fallbackTitle: "A2" } },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.match(
+      itemCard.querySelector<HTMLElement>("[data-item-preview-body]")?.textContent ?? "",
+      /会话续期/,
+    );
+
+    // 4. Command palette opens via ⌘K / Ctrl+K, loads /api/command-index, and filters items.
+    win.document.dispatchEvent(
+      new win.KeyboardEvent("keydown", {
+        key: "k",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const palette = win.document.getElementById("command-palette") as HTMLElement & {
+      api?: { close?(): void };
+    };
+    const paletteInput = palette.querySelector<HTMLInputElement>("[data-command-input]")!;
+    paletteInput.value = "A2";
+    paletteInput.dispatchEvent(new win.Event("input", { bubbles: true }));
+    const options = palette.querySelectorAll<HTMLElement>("[data-command-option]");
+    assert.ok(options.length >= 1);
+    assert.match(options[0]?.textContent ?? "", /A2/);
+    palette.api?.close?.();
+  } finally {
+    win.fetch = originalFetch;
+    await writeFile(join(dir, "review.md"), REVIEW);
+    unmount();
+  }
+});
+
+test("P2 client regressions: batch-toggle survives Ajax filter swap and command palette manages aria-activedescendant", async () => {
+  const unmount = await mountRoute("/?status=all");
+  const originalFetch = win.fetch;
+  try {
+    win.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const headers = new Headers(init?.headers);
+      headers.set("Cookie", pmCookie);
+      return app.request(url, { method: init?.method ?? "GET", headers });
+    }) as typeof win.fetch;
+
+    // 1. Trigger Ajax filter swap (preserveControls: true) via status/applied select change
+    const appliedSelect = win.document.querySelector<HTMLElement>(
+      'form.filter-bar ui-select[name="applied"]',
+    )!;
+    appliedSelect.dispatchEvent(
+      new win.CustomEvent("valuechange", { detail: { value: "unapplied", source: "user" } }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 120));
+
+    // Clicking the replaced .master-foot [data-batch-toggle] still opens #batch-resolve-bar
+    const toggleBtn = win.document.querySelector<HTMLButtonElement>("[data-batch-toggle]");
+    assert.ok(toggleBtn, "expected [data-batch-toggle] after Ajax filter swap");
+    toggleBtn.click();
+    const batchBar = win.document.querySelector<HTMLElement>("[data-batch-bar]");
+    assert.equal(batchBar?.hidden, false, "batch bar should open after Ajax swap");
+    const firstCheckbox = win.document.querySelector<HTMLInputElement>("[data-batch-checkbox]");
+    assert.equal(firstCheckbox?.hidden, false, "batch checkboxes should become visible");
+
+    // 2. Command palette sets aria-activedescendant, updates on ArrowDown/ArrowUp, clears on close
+    win.document.dispatchEvent(
+      new win.KeyboardEvent("keydown", {
+        key: "k",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const palette = win.document.getElementById("command-palette") as HTMLElement & {
+      api?: { close?(): void };
+    };
+    const paletteInput = palette.querySelector<HTMLInputElement>("[data-command-input]")!;
+    assert.equal(paletteInput.getAttribute("aria-activedescendant"), "cmd-opt-0");
+
+    paletteInput.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+    );
+    assert.equal(paletteInput.getAttribute("aria-activedescendant"), "cmd-opt-1");
+
+    paletteInput.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+    );
+    assert.equal(paletteInput.getAttribute("aria-activedescendant"), "cmd-opt-0");
+
+    win.document.dispatchEvent(
+      new win.KeyboardEvent("keydown", {
+        key: "k",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    assert.equal(paletteInput.getAttribute("aria-activedescendant"), null);
+  } finally {
+    win.fetch = originalFetch;
+    unmount();
+  }
+});
+
+test("formatRelativeTime formats seconds, minutes, hours, yesterday, same-year, and older dates", () => {
+  const now = new Date(2026, 4, 10, 15, 30, 0); // 2026-05-10 15:30:00 local
+  assert.equal(formatRelativeTime(new Date(2026, 4, 10, 15, 29, 20).toISOString(), now), "刚刚");
+  assert.equal(
+    formatRelativeTime(new Date(2026, 4, 10, 15, 18, 0).toISOString(), now),
+    "12 分钟前",
+  );
+  assert.equal(formatRelativeTime(new Date(2026, 4, 10, 12, 0, 0).toISOString(), now), "3 小时前");
+  assert.equal(formatRelativeTime(new Date(2026, 4, 9, 9, 5, 0).toISOString(), now), "昨天 09:05");
+  assert.equal(formatRelativeTime(new Date(2026, 1, 14, 10, 0, 0).toISOString(), now), "02-14");
+  assert.equal(
+    formatRelativeTime(new Date(2025, 11, 31, 23, 0, 0).toISOString(), now),
+    "2025-12-31",
+  );
+  assert.equal(formatRelativeTime("not-a-date", now), "not-a-date");
+});
+
+test("composer autocomplete completes @mentions and #item IDs while respecting IME composition and Escape", async () => {
+  const unmount = await mountRoute("/items/A1?status=all");
+  const originalFetch = win.fetch;
+  try {
+    win.fetch = (async (input: string | URL | Request) => {
+      const rawUrl =
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const url = new URL(rawUrl, "http://localhost");
+      return app.request(`${url.pathname}${url.search}`, { headers: { Cookie: pmCookie } });
+    }) as typeof win.fetch;
+
+    const textarea = win.document.querySelector<HTMLTextAreaElement>('textarea[name="body"]');
+    assert.ok(textarea);
+    textarea.focus();
+
+    // 1. Trigger @mention completion with Chinese displayName
+    textarea.value = "请 @产";
+    textarea.setSelectionRange(4, 4);
+    textarea.dispatchEvent(new win.Event("input", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    const listbox = win.document.getElementById("composer-autocomplete");
+    assert.ok(listbox);
+    assert.equal(listbox.hidden, false);
+    assert.match(listbox.textContent ?? "", /@pm/);
+
+    textarea.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+    assert.equal(textarea.value, "请 @pm ");
+    assert.equal(listbox.hidden, true);
+
+    // 2. Trigger #item completion + Escape/scroll dismiss
+    textarea.value = "关联 #A2";
+    textarea.setSelectionRange(6, 6);
+    textarea.dispatchEvent(new win.Event("input", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(listbox.hidden, false);
+    assert.match(listbox.textContent ?? "", /A2/);
+
+    win.document.dispatchEvent(new win.Event("scroll", { bubbles: false }));
+    assert.equal(listbox.hidden, true);
+
+    // 3. IME composition must suppress popup
+    win.document.dispatchEvent(new win.Event("compositionstart", { bubbles: true }));
+    textarea.value = "请 @p";
+    textarea.setSelectionRange(4, 4);
+    textarea.dispatchEvent(new win.Event("input", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(listbox.hidden, true);
+    win.document.dispatchEvent(new win.Event("compositionend", { bubbles: true }));
+  } finally {
+    win.fetch = originalFetch;
+    unmount();
+  }
+});
+
+test("split resizer adjusts --master-width via keyboard/dblclick and sticky detail title toggles on scroll", async () => {
+  win.localStorage.removeItem("spec-clarify:master-width");
+  const unmount = await mountRoute("/items/A1?status=all");
+  try {
+    const shell = win.document.querySelector<HTMLElement>(".triage-shell");
+    const resizer = win.document.querySelector<HTMLElement>("[data-split-resizer]");
+    assert.ok(shell && resizer);
+
+    resizer.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }),
+    );
+    assert.equal(shell.style.getPropertyValue("--master-width"), "376px");
+    assert.equal(win.localStorage.getItem("spec-clarify:master-width"), "376");
+
+    resizer.dispatchEvent(new win.MouseEvent("dblclick", { bubbles: true }));
+    assert.equal(shell.style.getPropertyValue("--master-width"), "");
+    assert.equal(win.localStorage.getItem("spec-clarify:master-width"), null);
+
+    const strip = win.document.querySelector<HTMLElement>(".detail-strip");
+    const scroller = win.document.querySelector<HTMLElement>(".detail-context");
+    assert.ok(strip && scroller);
+    assert.equal(strip.classList.contains("is-sticky-visible"), false);
+    scroller.scrollTop = 120;
+    scroller.dispatchEvent(new win.Event("scroll"));
+    assert.equal(strip.classList.contains("is-sticky-visible"), true);
+  } finally {
+    win.localStorage.removeItem("spec-clarify:master-width");
+    unmount();
+  }
+});
+
+test("app toast region renders monochrome toasts and adopt suggestion triggers undoable toast", async () => {
+  const unmount = await mountRoute("/items/A1?status=all");
+  try {
+    const region = win.document.getElementById("app-toast-region") as
+      | (HTMLElement & { toaster?: unknown })
+      | null;
+    assert.ok(region);
+    assert.ok(region.toaster, "ui-toast-region should have toaster bound");
+
+    const { initAppToast } = await import("./client/toast.js");
+    const toast = initAppToast(win.document);
+    toast.success("已复制代码");
+    await tick();
+    assert.match(region.textContent ?? "", /已复制代码/);
+    toast.dispose();
+  } finally {
+    unmount();
+  }
+});
+
+test("batch mode checkbox click toggles selection and enables batch actions without navigating", async () => {
+  const unmount = await mountRoute("/?status=all");
+  try {
+    const toggleBtn = win.document.querySelector<HTMLButtonElement>("[data-batch-toggle]");
+    assert.ok(toggleBtn);
+    toggleBtn.click();
+
+    const firstCb = win.document.querySelector<HTMLInputElement>(
+      '#master-queue [data-item-id="A2"] [data-batch-checkbox]',
+    );
+    const assignBtn = win.document.querySelector<HTMLButtonElement>("[data-batch-assign-submit]");
+    const countEl = win.document.querySelector<HTMLElement>("[data-batch-count]");
+    assert.ok(firstCb && assignBtn && countEl);
+    assert.equal(firstCb.hidden, false);
+    assert.equal(assignBtn.disabled, true);
+
+    firstCb.click();
+    assert.equal(firstCb.checked, true);
+    assert.equal(countEl.textContent, "已选 1 项");
+    assert.equal(assignBtn.disabled, false);
   } finally {
     unmount();
   }

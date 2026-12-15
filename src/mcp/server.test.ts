@@ -9,7 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { hashPassword } from "../auth.js";
-import { loadProjectConfig, type ProjectConfig } from "../project.js";
+import { loadProjectConfig, loadWorkspace, type ProjectConfig } from "../project.js";
 import { openDatabase } from "../store/database.js";
 import { EntryStore } from "../store/entries.js";
 import { TokenStore } from "../store/tokens.js";
@@ -1141,9 +1141,270 @@ test("MCP add_comment supports explicit needsReply for admin follow-ups and engi
         })) as { content: Array<{ type: string; text?: string }> },
       );
       assert.equal(l1AfterDevNote.awaitingReply, false);
+
+      // P0: list_activity includes assignment, resolution user metadata, and cursor incremental polling without dropping events.
+      const snap0 = parseToolJson<{
+        total: number;
+        latestEntryId: number;
+        nextCursor: string;
+        events: Array<{ type: string; id: number; username?: string; role?: string }>;
+      }>(
+        (await devClient.callTool({
+          name: "list_activity",
+          arguments: {},
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.ok(snap0.nextCursor.startsWith("v1:"));
+
+      // Now perform: assignment, resolution via PAT, and retraction of an earlier comment (devNote).
+      await entries.assignItem({
+        itemId: "L1",
+        assigneeUserId: devUser.id,
+        assignedByUserId: adminUser.id,
+      });
+      await adminClient.callTool({
+        name: "resolve_items",
+        arguments: { items: [{ id: "L1" }], action: "applied", note: "MCP PAT 落地" },
+      });
+      await entries.retractComment({
+        itemId: "L1",
+        entryId: devNote.entry.id,
+        userId: devUser.id,
+        userRole: devUser.role,
+      });
+
+      const incremental = parseToolJson<{
+        total: number;
+        nextCursor: string;
+        events: Array<{ type: string; id: number; username?: string; role?: string }>;
+      }>(
+        (await devClient.callTool({
+          name: "list_activity",
+          arguments: { cursor: snap0.nextCursor },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      const incTypes = new Set(incremental.events.map((e) => e.type));
+      assert.ok(incTypes.has("assignment"));
+      assert.ok(incTypes.has("resolution"));
+      assert.ok(incTypes.has("retraction"));
+      const resEvent = incremental.events.find((e) => e.type === "resolution");
+      assert.equal(resEvent?.username, "admin2");
+      assert.equal(resEvent?.role, "admin");
+
+      // Polling again with the new cursor yields zero events.
+      const emptyNext = parseToolJson<{ total: number; events: unknown[] }>(
+        (await devClient.callTool({
+          name: "list_activity",
+          arguments: { cursor: incremental.nextCursor },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.equal(emptyNext.total, 0);
+      assert.equal(emptyNext.events.length, 0);
     } finally {
       await adminClient.close();
       await devClient.close();
+    }
+  });
+});
+
+test("P2 MCP suite: list_items sort/hasComments/updatedAfter, anchor & staleDiff, write tools, Resources & Prompts", async () => {
+  await withFixture(async ({ config, entries, users, dir, pmId, devId }) => {
+    const pmUser = (await users.byId(pmId))!;
+    const devUser = (await users.byId(devId))!;
+
+    const server = createMcpServer(
+      { config, entries, users },
+      {
+        allowWrite: true,
+        allowResolve: true,
+        allowComment: true,
+        auth: { mode: "pat", user: pmUser, scopes: ["read", "comment", "resolve"] },
+      },
+    );
+    const devServer = createMcpServer(
+      { config, entries, users },
+      {
+        allowWrite: true,
+        allowResolve: true,
+        allowComment: true,
+        auth: { mode: "pat", user: devUser, scopes: ["read", "comment", "resolve"] },
+      },
+    );
+    const [pmClientTransport, pmServerTransport] = InMemoryTransport.createLinkedPair();
+    const pmClient = new Client({ name: "pm-client", version: "1.0.0" });
+    await Promise.all([server.connect(pmServerTransport), pmClient.connect(pmClientTransport)]);
+
+    const [devClientTransport, devServerTransport] = InMemoryTransport.createLinkedPair();
+    const devClient = new Client({ name: "dev-client", version: "1.0.0" });
+    await Promise.all([
+      devServer.connect(devServerTransport),
+      devClient.connect(devClientTransport),
+    ]);
+
+    try {
+      // Tool visibility: pm sees assign_item, retract_comment, ack_discussion; dev does NOT see ack_discussion; neither sees any clarify tool.
+      const pmTools = new Set((await pmClient.listTools()).tools.map((t) => t.name));
+      const devTools = new Set((await devClient.listTools()).tools.map((t) => t.name));
+      assert.ok(pmTools.has("assign_item"));
+      assert.ok(pmTools.has("retract_comment"));
+      assert.ok(pmTools.has("ack_discussion"));
+      assert.ok(devTools.has("assign_item"));
+      assert.ok(devTools.has("retract_comment"));
+      assert.equal(devTools.has("ack_discussion"), false);
+      assert.equal(pmTools.has("add_clarification"), false);
+
+      // Seed a clarification with snapshot on L1, then edit L1 in review.md to make it stale.
+      const ws1 = await loadWorkspace(config);
+      const l1Before = ws1.review.items.find((i) => i.id === "L1")!;
+      await entries.add({
+        itemId: "L1",
+        kind: "clarification",
+        userId: pmUser.id,
+        body: "锁定 15 分钟。",
+        itemDigest: l1Before.digest,
+        itemSnapshot: `标题：${l1Before.title}\n\n${l1Before.body ?? ""}`,
+      });
+      await writeFile(
+        join(dir, "review.md"),
+        (await readFile(join(dir, "review.md"), "utf8")).replace(
+          "### L1 锁定时长未定义",
+          "### L1 锁定时长与解锁策略未定义",
+        ),
+      );
+
+      // Dev posts an anchored follow-up comment and assigns L1 to self, then retracts a second comment.
+      const commentRes = parseToolJson<{
+        ok: boolean;
+        entry: { id: number; anchor?: { status: string; currentLine?: number } };
+      }>(
+        (await devClient.callTool({
+          name: "add_comment",
+          arguments: {
+            itemId: "L1",
+            body: "@pm 这里是否包含管理员解锁？",
+            anchor: { path: "specs/login.md", line: 3 },
+            needsReply: true,
+          },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.equal(commentRes.ok, true);
+      assert.equal(commentRes.entry.anchor?.status, "exact");
+      assert.equal(commentRes.entry.anchor?.currentLine, 3);
+
+      const mentionedItems = parseToolJson<{ items: Array<{ id: string }> }>(
+        (await pmClient.callTool({
+          name: "list_items",
+          arguments: { involvement: "mentioned" },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.deepEqual(
+        mentionedItems.items.map((i) => i.id),
+        ["L1"],
+      );
+      const participatedItems = parseToolJson<{ items: Array<{ id: string }> }>(
+        (await devClient.callTool({
+          name: "list_items",
+          arguments: { involvement: "participated" },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.deepEqual(
+        participatedItems.items.map((i) => i.id),
+        ["L1"],
+      );
+
+      const assignRes = parseToolJson<{
+        ok: boolean;
+        assignment: { assignee: { username: string } | null };
+      }>(
+        (await devClient.callTool({
+          name: "assign_item",
+          arguments: { itemId: "L1" },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.equal(assignRes.ok, true);
+      assert.equal(assignRes.assignment.assignee?.username, "dev");
+
+      const tempComment = parseToolJson<{ ok: boolean; entry: { id: number } }>(
+        (await devClient.callTool({
+          name: "add_comment",
+          arguments: { itemId: "L1", body: "误发草稿", needsReply: false },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      const retractRes = parseToolJson<{ ok: boolean; entryId: number }>(
+        (await devClient.callTool({
+          name: "retract_comment",
+          arguments: { itemId: "L1", entryId: tempComment.entry.id },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.equal(retractRes.ok, true);
+      assert.equal(retractRes.entryId, tempComment.entry.id);
+
+      // get_item returns staleDiff and anchor status
+      const itemDetail = parseToolJson<{
+        status: string;
+        staleDiff?: string;
+        entries: Array<{ id: number; anchor?: { status: string } }>;
+      }>(
+        (await pmClient.callTool({
+          name: "get_item",
+          arguments: { id: "L1" },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.equal(itemDetail.status, "stale");
+      assert.match(itemDetail.staleDiff ?? "", /-标题：锁定时长未定义/);
+      assert.match(itemDetail.staleDiff ?? "", /\+标题：锁定时长与解锁策略未定义/);
+      assert.ok(itemDetail.entries.some((e) => e.anchor?.status === "exact"));
+
+      // list_items supports sort, hasComments, updatedAfter
+      const withComments = parseToolJson<{ items: Array<{ id: string }> }>(
+        (await pmClient.callTool({
+          name: "list_items",
+          arguments: { hasComments: true, sort: "comments", updatedAfter: "2020-01-01T00:00:00Z" },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.deepEqual(
+        withComments.items.map((i) => i.id),
+        ["L1"],
+      );
+
+      // PM acknowledges discussion
+      const ackRes = parseToolJson<{ ok: boolean; ack: { afterEntryId: number } }>(
+        (await pmClient.callTool({
+          name: "ack_discussion",
+          arguments: { itemId: "L1", afterEntryId: commentRes.entry.id, note: "已在口头同步" },
+        })) as { content: Array<{ type: string; text?: string }> },
+      );
+      assert.equal(ackRes.ok, true);
+      assert.equal(ackRes.ack.afterEntryId, commentRes.entry.id);
+
+      // MCP Resources: project, item, doc
+      const textOf = (entry: { text?: string } | { blob?: string } | undefined) =>
+        entry && "text" in entry && typeof entry.text === "string" ? entry.text : "";
+      const projectRes = await pmClient.readResource({ uri: "spec-clarify://project" });
+      assert.match(textOf(projectRes.contents[0]), /"projectTitle"/);
+      const itemRes = await pmClient.readResource({ uri: "spec-clarify://items/L1" });
+      assert.match(textOf(itemRes.contents[0]), /"id": "L1"/);
+      const docRes = await pmClient.readResource({ uri: "spec-clarify://docs/specs/login.md" });
+      assert.match(textOf(docRes.contents[0]), /1 \| # 登录/);
+
+      // MCP Prompts: review-answers, apply-batch, triage-summary
+      const prompts = (await pmClient.listPrompts()).prompts.map((p) => p.name);
+      assert.ok(prompts.includes("review-answers"));
+      assert.ok(prompts.includes("apply-batch"));
+      assert.ok(prompts.includes("triage-summary"));
+      const promptMsg = await pmClient.getPrompt({
+        name: "review-answers",
+        arguments: { itemIds: "L1" },
+      });
+      assert.match(
+        String((promptMsg.messages[0]?.content as { text?: string })?.text ?? ""),
+        /staleDiff/,
+      );
+    } finally {
+      await pmClient.close();
+      await devClient.close();
+      await server.close();
+      await devServer.close();
     }
   });
 });

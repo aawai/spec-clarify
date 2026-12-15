@@ -27,10 +27,10 @@ spec-clarify reopen <编号...>
 
 ### 1. 拉取待落地批次
 
-- **首选 MCP**：未指定编号时调用 `list_items(status="clarified", applied=false)`（默认 `limit=100`，若 `total > items.length` 须设 `limit=500` 按 `offset` 翻页取全 `total` 条；支持按编号、分组或条数限定批次）。
+- **首选 MCP**：未指定编号时调用 `list_items(status="clarified", applied=false)`（默认 `limit=100`，若 `total > items.length` 须设 `limit=500` 按 `offset` 翻页取全 `total` 条；支持按编号、分组或条数限定批次）。多人并行落地且具备 `comment` 写权限时，可先调用 `assign_item(itemId)` 认领本批次条目防撞车。
 - **无 MCP 降级**（遵守 `SKILL.md` 三态规则）：
-  - 本地 SQLite 文件**不存在** → **立即停止**，严禁运行 `export`/`ack`/`reopen`，提示配置远程 MCP 或同步数据库；
-  - 本地 SQLite 文件**存在** → 运行 `npx --no-install -- spec-clarify export -c <配置文件>` 筛出「已澄清」且未标「已落地」的条目，并提示配置 MCP 以获得精确并发校验与行内评论。
+  - 本地 SQLite 文件**不存在** → **立即停止**，严禁运行写入命令，提示配置远程 MCP 或同步数据库；
+  - 本地 SQLite 文件**存在** → 运行 `npx --no-install -- spec-clarify list --status clarified --applied false --json -c <配置文件>` 与 `show <编号...> --json` 拉取待落地条目，并提示配置 MCP 以获得精确并发校验与行内评论。
 
 ### 2. 前置状态门禁、逐条研读与分流
 
@@ -86,9 +86,9 @@ spec-clarify reopen <编号...>
   调用 `resolve_items(action="applied", actor="ai", items=[{ id, clarificationId: latestClarification.id, note: "简要说明改动位置" }])`（单次上限 **100 条**，超限分批调用）。
 - **只读 MCP — 判别本地 vs 远程**：
   按 [references/mcp.md](./mcp.md) 中对应代理工具的配置路径核查当前 `spec-clarify` MCP 服务定义：
-  - **确认为本地 `stdio` 模式、指向同一配置文件且本地 SQLite 文件存在**：对每条**逐一**执行单编号命令（`--clarification` 仅支持单个编号）：
+  - **确认为本地 `stdio` 模式、指向同一配置文件且本地 SQLite 文件存在**：可使用 `编号:澄清ID` 批量执行（或通过 `--input <json|->` 传入逐条 `note`，单条目时也可用 `--clarification <ID>`）：
     ```sh
-    npx --no-install -- spec-clarify ack <编号> --clarification <latestClarification.id> --by ai --note "<改动说明>" -c <配置文件>
+    npx --no-install -- spec-clarify ack L1:12 L2:15 --atomic --by ai --note "<改动说明>" --json -c <配置文件>
     ```
   - **配置为远程 `url` / `httpUrl`、本地数据库不存在，或无法核实当前 MCP 连接模式**：**一律按远程只读保守处理，严禁执行本地 `ack` / `reopen`**（即便磁盘存在 `init` 遗留的 `.db` 文件）；在报告中列出各条 `latestClarification.id` 与改动说明，提示用户在站点点选「标记已落地」或改用具备 `resolve` 权限的个人访问令牌（PAT）接入远程 `/mcp`。
 - **无 MCP（本地 `export` 降级且数据库存在）**：

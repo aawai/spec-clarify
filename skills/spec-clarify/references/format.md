@@ -103,7 +103,7 @@
 - `reviews`（必填，≥1 项）：`path`、`title`（可选，优先于 `documentTitle`；多份审核文档时用于导航与导出分组）、`adapter`（默认 `markdown`；另有 `prd-review` 须配 `options.modules`）。
 - `documents`：源文档 glob（自动排除 `revisions[].dir`；审核文档自动纳入）。限定在需求文档目录，勿用过宽的 `**/*.md`。
 - `assets`：本地资源（图片、PDF、Office 等）glob，自动排除配置文件、SQLite 数据库与已加载 `.md`。
-  - **兜底边界**：未配置 `assets` 时，站点仅对已加载文档中**标准 Markdown 图片/链接（`![...](...)`、`[...](...)`）**引用的安全本地附件提供运行时自动兜底，并在 `check` 中发出警告提示补配；**反引号或纯文本资源路径（如 `` `specs/prototype.pdf#page=3` ``）不会触发兜底且 `check` 不告警**，必须配置对应 `assets` glob 才能变为可点击链接/预览图。
+  - **兜底边界**：未配置 `assets` 时，站点仅对已加载文档中**标准 Markdown 图片/链接（`![...](...)`、`[...](...)`）**引用的安全本地附件提供运行时自动兜底，并在 `check` 中发出警告提示补配；**反引号或纯文本资源路径（如 `` `specs/prototype.pdf#page=3` ``）不会触发运行时兜底**（`check` 会对其发出 `UNDECLARED_ASSET_REF` 警告），必须配置对应 `assets` glob 才能变为可点击链接/预览图。
 - `revisions`：有序稀疏覆盖修订集（`id` 匹配 `^[A-Za-z0-9_-]+$` 且唯一，`label`、`dir` 须在项目内且不与 `reviews` 或其他修订目录重叠；可选 `baseDir` 用于平行基线目录，可选 `removed` 声明在当前修订移除的基线文档）；短文件名始终只匹配基线与审核文档，未改动的稀疏修订路径会自动继承有效版本。
 - `documentTitle`（默认 `"filename"`）：源文档与审核文档的默认标题来源，可选 `"filename"`（去扩展名的文件名）或 `"heading"`（第一个 `#` 一级标题）；审核文档显式配置 `reviews[].title` 时始终优先。
 - `trustDocumentHtml`（默认 `false`）：仅源文档可信且需渲染原始 HTML 时开启；审核文本永不渲染原始 HTML。
@@ -131,8 +131,8 @@ npx --no-install -- spec-clarify check --strict --prd -c spec-clarify.config.jso
 已配置 `spec-clarify` MCP 时，优先通过工具读取实时数据与版本差异：
 
 - **全量翻页规则**：`list_items` 默认 `includeBody=false`、`limit=100`（上限 `500`）。需要全量扫描（如查重编号、盘点既有条目、拉全待落地批次）时，若返回 `total > items.length`，必须将 `limit` 设为 `500` 并按 `offset` 循环翻页直至取全 `total` 条；同时检查 `removedItemIds`（历史已删编号）防止撞号。
-- **行内评论、回复与已答复确认**：`get_item` 自动排除已撤回评论；原文行内评论以 `> 定位：<路径>:<行号>` 开头，单层回复附带 `replyTo`（目标已撤回时带 `retracted: true`）；仅非澄清角色（如 `engineer`）的评论触发 `awaitingReply`，当产品/管理员标记「已答复（结论不变）」后 `awaitingReply` 清除并在 `get_item.discussionAcks` 中记录。
+- **行内评论、回复与已答复确认**：`get_item` 自动排除已撤回评论；原文行内评论以 `> 定位：<路径>:<行号>` 开头，单层回复附带 `replyTo`（目标已撤回时带 `retracted: true`）；评论支持显式 `needsReply` 标记（`engineer` 默认 `true`，`product`/`admin` 默认 `false`；历史旧记录按角色回退），最新澄清与最近「已答复」确认后存在 `needsReply: true` 的有效评论即触发 `awaitingReply`，当产品/管理员标记「已答复（结论不变）」后 `awaitingReply` 清除并在 `get_item.discussionAcks` 中记录。
 - **落地回执契约**：
   - 待落地批次须传 `list_items(status="clarified", applied=false)`（同步检查 `awaitingReply` 是否有未答复追问）；
   - 可写 MCP 调用 `resolve_items` 单次上限 **100 条**（超限分批），且单条冲突（`no_clarification` / `stale_clarification` / `stale_item`）**不会返回 `isError: true`**，而是返回正常 JSON（`failed > 0`），**必须逐项检查 `results[].ok`**；
-  - 本地 CLI `ack` / `reopen` 传 `--clarification <ID>` 时**仅支持单个条目编号**，且同样拒绝 `stale` 条目。
+  - 本地 CLI `ack` / `reopen` 支持按 `编号:澄清ID`（如 `ack L1:12 L2:15`）或 `--input <json|->` 批量携带并发校验（仅 `--clarification <ID>` 选项限单条目使用），且同样拒绝 `stale` 条目。

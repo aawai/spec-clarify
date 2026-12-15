@@ -5,6 +5,7 @@ import { isAutoDiscoverableAsset, parseLocalAssetRef, suggestAssetGlobs } from "
 import type { ProjectConfig, Workspace } from "./project.js";
 import type { DocRef } from "./render/excerpt.js";
 import { splitNumberedField } from "./render/field-list.js";
+import type { ItemActivity } from "./store/entries.js";
 
 export type DiagnosticSeverity = "error" | "warning";
 
@@ -15,10 +16,17 @@ export type DiagnosticCode =
   | "BROKEN_DOC_REF"
   | "BACKTICK_LINE_REF"
   | "UNKNOWN_SEVERITY"
+  | "MISSING_SEVERITY"
   | "INVALID_RELATED_ID"
   | "DUPLICATE_META_KEY"
+  | "BOLD_METADATA_KEY"
   | "BROKEN_META_AFTER_BLANK"
   | "SUSPICIOUS_ITEM_HEADING"
+  | "EMPTY_GROUP"
+  | "OVERLONG_GROUP_TITLE"
+  | "MALFORMED_LINE_REF"
+  | "AMBIGUOUS_BARE_LINE_REF"
+  | "INVALID_REMOVED_DOC"
   | "EXCERPT_TRUNCATED"
   | "FALLBACK_ASSET"
   | "UNDECLARED_ASSET_REF"
@@ -29,11 +37,16 @@ export type DiagnosticCode =
   | "DENSE_LINE_REFS"
   | "MATH_SET_SYMBOL"
   | "OVERLONG_ITEM_TITLE"
-  | "PRD_JARGON";
+  | "PRD_JARGON"
+  | "DB_STALE_CLARIFIED"
+  | "DB_REMOVED_ID_COLLISION"
+  | "PLAINTEXT_WEBHOOK_SECRET";
 
 export interface CheckOptions {
   /** Enable business/product PRD jargon & leaked HTTP error code checks (`PRD_JARGON`). */
   prd?: boolean;
+  /** Optional database activity map for `--with-db` drift and historical ID collision checks. */
+  dbActivity?: Map<string, ItemActivity>;
 }
 
 export interface CheckDiagnostic {
@@ -75,6 +88,44 @@ const MAX_SUGGESTION_CHARS = 140;
 const MAX_CONFIRM_QUESTIONS = 2;
 const MAX_INLINE_REF_ITEMS = 5;
 const MAX_ITEM_TITLE_CHARS = 36;
+const MAX_CJK_GROUP_TITLE_CHARS = 8;
+const MAX_ASCII_GROUP_TITLE_CHARS = 24;
+const BOLD_META_KEY_RE = /^(?:\*\*([^*]+)\*\*|__([^_]+)__)$/;
+const MALFORMED_RANGE_REF_RE =
+  /(?<![A-Za-z0-9_:/.@-])(?:(?:[\p{L}\p{N}_.-]+\/)*[\p{L}\p{N}_.-]+\.md)?:(\d+[~～—]\d+)/gu;
+const MALFORMED_COMMA_REF_RE =
+  /(?<![A-Za-z0-9_:/.@-])(?:(?:[\p{L}\p{N}_.-]+\/)*[\p{L}\p{N}_.-]+\.md)?:(\d+(?:[–-]\d+)?(?:，\s*\d+(?:[–-]\d+)?)+)/gu;
+const MALFORMED_LABEL_REF_RE =
+  /(?<![A-Za-z0-9_:/.@-])([\p{L}]+\d+@)(?:(?:[\p{L}\p{N}_.-]+\/)*[\p{L}\p{N}_.-]+\.md)?:\d+/gu;
+
+function extractTitleTokens(title: string): Set<string> {
+  const normalized = title.toLowerCase().trim();
+  const tokens = new Set<string>();
+  for (const m of normalized.matchAll(/[a-z0-9]{2,}/g)) {
+    tokens.add(m[0]);
+  }
+  const cjkRuns = normalized.match(/[\p{Script=Han}]+/gu) ?? [];
+  for (const run of cjkRuns) {
+    if (run.length === 1) {
+      tokens.add(run);
+    } else {
+      for (let i = 0; i < run.length - 1; i++) {
+        tokens.add(run.slice(i, i + 2));
+      }
+    }
+  }
+  return tokens;
+}
+
+function titlesShareAnyToken(a: string, b: string): boolean {
+  const ta = extractTitleTokens(a);
+  const tb = extractTitleTokens(b);
+  if (ta.size === 0 || tb.size === 0) return true;
+  for (const token of ta) {
+    if (tb.has(token)) return true;
+  }
+  return false;
+}
 
 const REF_RE =
   /(?<![A-Za-z0-9_:/.@-])(?:(\p{L}{1,4}@)?(?:(@\/)?((?:[\p{L}\p{N}_.-]+\/)*[\p{L}\p{N}_.-]+\.md))?:(\d+(?:[–-]\d+)?(?:(?:、|,\s*)\d+(?:[–-]\d+)?)*)|(@\/)?((?:[\p{L}\p{N}_.-]+\/)*[\p{L}\p{N}_.-]+\.md)(?![A-Za-z0-9_./-]|:\d))/gu;
@@ -315,6 +366,8 @@ function inspectMarkdownText(
         ? block.content.replace(TRAILING_SOURCE_NOTE_RE, "")
         : "";
     let currentFile = defaultDoc;
+    let switchedByExplicitFile = false;
+    let sawPeriodSinceSwitch = false;
     let linkDepth = 0;
     const plainTextParts: string[] = [];
 
@@ -390,10 +443,50 @@ function inspectMarkdownText(
       if (child.type !== "text" || linkDepth > 0) continue;
       plainTextParts.push(child.content);
 
+      for (const bad of child.content.matchAll(MALFORMED_RANGE_REF_RE)) {
+        diagnostics.push({
+          severity: "warning",
+          code: "MALFORMED_LINE_REF",
+          file,
+          line,
+          itemId,
+          message: `条目 ${itemId} 的行号区间 "${bad[0]}" 使用了 ~ 或 —，页面无法识别为连续区间`,
+          suggestion: `请改用半角连字符 "-" 或短破折号 "–"（如 ${bad[0].replace(/[~～—]/g, "-")}）`,
+        });
+      }
+      for (const bad of child.content.matchAll(MALFORMED_COMMA_REF_RE)) {
+        diagnostics.push({
+          severity: "warning",
+          code: "MALFORMED_LINE_REF",
+          file,
+          line,
+          itemId,
+          message: `条目 ${itemId} 的多行引用 "${bad[0]}" 使用了全角逗号 "，"，后续行号不会被链接`,
+          suggestion: `请改用顿号 "、" 或半角逗号 ","（如 ${bad[0].replace(/，\s*/g, "、")}）`,
+        });
+      }
+      for (const bad of child.content.matchAll(MALFORMED_LABEL_REF_RE)) {
+        diagnostics.push({
+          severity: "warning",
+          code: "MALFORMED_LINE_REF",
+          file,
+          line,
+          itemId,
+          message: `条目 ${itemId} 的标签前缀引用 "${bad[0]}" 包含数字（如 "${bad[1]}"），页面仅支持纯字母/汉字前缀`,
+          suggestion: "去掉前缀中的数字（如改为 图@:行号），或直接书写 :行号",
+        });
+      }
+
       let cursor = 0;
       for (const match of child.content.matchAll(REF_RE)) {
         const before = child.content.slice(cursor, match.index);
-        if (/[；;]/.test(before)) currentFile = defaultDoc;
+        if (/[；;]/.test(before)) {
+          currentFile = defaultDoc;
+          switchedByExplicitFile = false;
+          sawPeriodSinceSwitch = false;
+        } else if (switchedByExplicitFile && /。/.test(before)) {
+          sawPeriodSinceSwitch = true;
+        }
         cursor = match.index + match[0].length;
 
         const [, , atSlash = "", rawFile, list, bareAtSlash = "", bareFile] = match;
@@ -403,6 +496,8 @@ function inspectMarkdownText(
             : splitFileCandidate(bareFile, workspace);
           if (resolved) {
             currentFile = resolved.path;
+            switchedByExplicitFile = Boolean(defaultDoc && resolved.path !== defaultDoc);
+            sawPeriodSinceSwitch = false;
           } else if (bareAtSlash || bareFile.includes("/")) {
             diagnostics.push({
               severity: "warning",
@@ -428,6 +523,8 @@ function inspectMarkdownText(
           if (split.resolved) {
             currentFile = split.file;
             target = split.resolved;
+            switchedByExplicitFile = Boolean(defaultDoc && split.resolved.path !== defaultDoc);
+            sawPeriodSinceSwitch = false;
           } else {
             diagnostics.push({
               severity: "warning",
@@ -451,6 +548,16 @@ function inspectMarkdownText(
             suggestion: "在条目元数据补充 - 文档：<路径>，或改写为 <文档路径>:行号",
           });
           continue;
+        } else if (switchedByExplicitFile && sawPeriodSinceSwitch && defaultDoc) {
+          diagnostics.push({
+            severity: "warning",
+            code: "AMBIGUOUS_BARE_LINE_REF",
+            file,
+            line,
+            itemId,
+            message: `条目 ${itemId} 在跨文档引用并经句号 "。" 后继续使用了裸行号 "${match[0]}"，系统仍将其解析到 ${target.path} 而非默认文档 ${defaultDoc}`,
+            suggestion: `句号不会重置隐式文档上下文（仅分号 ；/; 重置）；请显式写明 ${defaultDoc}${match[0]} 或 ${target.path}${match[0]}`,
+          });
         }
 
         const listParts = (list ?? "").split(/(、|,\s*)/);
@@ -485,7 +592,13 @@ function inspectMarkdownText(
         }
       }
       const trailing = child.content.slice(cursor);
-      if (/[；;]/.test(trailing)) currentFile = defaultDoc;
+      if (/[；;]/.test(trailing)) {
+        currentFile = defaultDoc;
+        switchedByExplicitFile = false;
+        sawPeriodSinceSwitch = false;
+      } else if (switchedByExplicitFile && /。/.test(trailing)) {
+        sawPeriodSinceSwitch = true;
+      }
     }
 
     if (plainTextParts.length > 0 && (checkMathSetSymbols || checkPrdJargon)) {
@@ -573,7 +686,21 @@ function inspectRawMarkdownItemSource(
     const meta = META_LINE_RE.exec(line);
     if (!metaDone && meta) {
       sawMeta = true;
-      const key = (meta[1]?.trim() ?? "").toLowerCase();
+      const rawLabel = meta[1]?.trim() ?? "";
+      const boldMatch = BOLD_META_KEY_RE.exec(rawLabel);
+      if (boldMatch) {
+        const plainKey = (boldMatch[1] ?? boldMatch[2] ?? "").trim();
+        diagnostics.push({
+          severity: "warning",
+          code: "BOLD_METADATA_KEY",
+          file: item.group.source,
+          line: lineNo,
+          itemId: item.id,
+          message: `条目 ${item.id} 的元数据键名 "${rawLabel}" 使用了加粗语法，无法被识别为内建字段`,
+          suggestion: `去掉键名加粗，直接写为 "- ${plainKey}：${meta[2]?.trim() ?? ""}"`,
+        });
+      }
+      const key = rawLabel.toLowerCase();
       const val = meta[2]?.trim() ?? "";
       const canonical =
         key === "严重度" || key === "severity"
@@ -703,9 +830,93 @@ export function checkWorkspace(
   }
   const seenUndeclaredAssets = new Set<string>();
 
+  // 0. Group-level structural checks (EMPTY_GROUP, OVERLONG_GROUP_TITLE)
+  const itemCountByGroupKey = new Map<string, number>();
   for (const item of review.items) {
-    // 1. Severity whitelist check
-    if (config.severities.length > 0 && item.severity && !configuredSeverities.has(item.severity)) {
+    itemCountByGroupKey.set(item.group.key, (itemCountByGroupKey.get(item.group.key) ?? 0) + 1);
+  }
+  for (const group of review.groups) {
+    const isMarkdownAdapter = reviewAdapterByPath.get(group.source) === "markdown";
+    if ((itemCountByGroupKey.get(group.key) ?? 0) === 0) {
+      diagnostics.push({
+        severity: "warning",
+        code: "EMPTY_GROUP",
+        file: group.source,
+        message: `分组 "${group.title}" 下没有任何审核条目`,
+        suggestion: "删除空分组或在其下补充 ### <编号> <标题> 条目",
+      });
+    }
+    if (isMarkdownAdapter) {
+      const title = group.label.trim();
+      const hasCjk = /[\p{Script=Han}]/u.test(title);
+      const tooLong = hasCjk
+        ? title.length > MAX_CJK_GROUP_TITLE_CHARS
+        : title.length > MAX_ASCII_GROUP_TITLE_CHARS;
+      const multiTopic = /(?:[、/&]|与|及)/.test(title) && title.length > 6;
+      if (tooLong || multiTopic) {
+        diagnostics.push({
+          severity: "warning",
+          code: "OVERLONG_GROUP_TITLE",
+          file: group.source,
+          message: `分组标题 "${title}" 偏长或疑似拼合多个主题（建议 2–6 字单模块短名）`,
+          suggestion: "精简为短模块名，并将不同主题拆分为独立 ## 分组",
+        });
+      }
+    }
+  }
+
+  // 0b. Revision removed-document validity check (INVALID_REMOVED_DOC)
+  const reviewPathSet = new Set(reviews.map((r) => r.path));
+  const baselineDocPaths = new Set(
+    documents.filter((d) => !reviewPathSet.has(d.path) && !d.addedInRevision).map((d) => d.path),
+  );
+  for (const rev of config.revisions) {
+    for (const removedPath of rev.removed ?? []) {
+      const normalized = removedPath.replace(/\\/g, "/");
+      if (!baselineDocPaths.has(normalized)) {
+        diagnostics.push({
+          severity: "warning",
+          code: "INVALID_REMOVED_DOC",
+          file: "spec-clarify.config.json",
+          message: `修订集 "${rev.id}" 的 removed 项 "${removedPath}" 未命中任何基线源文档`,
+          suggestion: "核对路径是否与 documents 匹配的相对路径完全一致，或移除无效项",
+        });
+      }
+    }
+  }
+
+  // 0c. Webhook plaintext secret check (PLAINTEXT_WEBHOOK_SECRET)
+  for (const hook of config.webhooks ?? []) {
+    if (hook.secret && !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(hook.secret.trim())) {
+      diagnostics.push({
+        severity: "warning",
+        code: "PLAINTEXT_WEBHOOK_SECRET",
+        file: "spec-clarify.config.json",
+        message: `Webhook (${hook.url}) 的 secret 疑似明文硬编码在配置文件中`,
+        suggestion: '建议改为环境变量引用，如 "secret": "${SPEC_CLARIFY_WEBHOOK_SECRET}"',
+      });
+    }
+  }
+
+  for (const item of review.items) {
+    const isMarkdownAdapter = reviewAdapterByPath.get(item.group.source) === "markdown";
+
+    // 1. Severity whitelist & missing severity check
+    if (isMarkdownAdapter && config.severities.length > 0 && !item.severity) {
+      diagnostics.push({
+        severity: "warning",
+        code: "MISSING_SEVERITY",
+        file: item.group.source,
+        line: item.line,
+        itemId: item.id,
+        message: `条目 ${item.id} 未声明严重度（已配置 severities：${config.severities.join("、")}）`,
+        suggestion: `在条目标题下方元数据区补充 - 严重度：${config.severities[0]}`,
+      });
+    } else if (
+      config.severities.length > 0 &&
+      item.severity &&
+      !configuredSeverities.has(item.severity)
+    ) {
       unknownSeverityCounts.set(item.severity, (unknownSeverityCounts.get(item.severity) ?? 0) + 1);
       diagnostics.push({
         severity: "warning",
@@ -734,7 +945,6 @@ export function checkWorkspace(
     }
 
     // 3. Raw markdown adapter structural checks
-    const isMarkdownAdapter = reviewAdapterByPath.get(item.group.source) === "markdown";
     const trimmedTitle = item.title.trim();
     if (isMarkdownAdapter && trimmedTitle.length > MAX_ITEM_TITLE_CHARS) {
       diagnostics.push({
@@ -776,7 +986,7 @@ export function checkWorkspace(
     for (const field of item.fields) {
       inspectMarkdownText(field.value, {
         file: item.group.source,
-        baseLine: item.line,
+        baseLine: field.line ?? item.line,
         itemId: item.id,
         defaultDoc: resolvedDefaultDoc?.path,
         docContext,
@@ -845,6 +1055,39 @@ export function checkWorkspace(
             itemId: item.id,
             message: `条目 ${item.id} 在 ${docPath} 的原文对照窗口（含上下文共 ${truncated.end - truncated.start + 1} 行）超过 ${MAX_EXCERPT_WINDOW_LINES} 行，详情页将仅显示首尾各 20 行`,
             suggestion: "建议精简为具体关键行号范围（通常单段不超过 34 行）",
+          });
+        }
+      }
+    }
+
+    // 5b. Optional DB drift & historical ID collision check (--with-db)
+    if (options.dbActivity) {
+      const act = options.dbActivity.get(item.id);
+      const latestClar = act?.latestClarification;
+      if (latestClar && latestClar.itemDigest !== item.digest) {
+        const snapshotTitleMatch = latestClar.itemSnapshot
+          ? /^标题：(.+)$/m.exec(latestClar.itemSnapshot)
+          : null;
+        const oldTitle = snapshotTitleMatch?.[1]?.trim();
+        if (oldTitle && !titlesShareAnyToken(oldTitle, item.title)) {
+          diagnostics.push({
+            severity: "error",
+            code: "DB_REMOVED_ID_COLLISION",
+            file: item.group.source,
+            line: item.line,
+            itemId: item.id,
+            message: `条目编号 ${item.id} 与数据库历史记录撞号（原澄清标题为「${oldTitle}」，现为「${item.title}」）`,
+            suggestion: "item_id 须全局唯一且不可复用历史已删编号，请为新条目分配新的唯一编号",
+          });
+        } else {
+          diagnostics.push({
+            severity: "warning",
+            code: "DB_STALE_CLARIFIED",
+            file: item.group.source,
+            line: item.line,
+            itemId: item.id,
+            message: `条目 ${item.id} 内容较已澄清版本（#${latestClar.id}）发生变化，加载后状态将变为「需复核」`,
+            suggestion: "若仅为勘误或措辞微调请确认是否必要；实质改题后请通知产品重新确认澄清",
           });
         }
       }

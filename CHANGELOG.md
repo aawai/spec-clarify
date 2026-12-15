@@ -2,6 +2,45 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-15
+
+### Added
+
+- Web 工作台体验升级：
+  - 审核意见「建议」字段对可澄清角色支持一键「采纳」填入澄清框（含行内撤销与本地草稿同步）；同一条目存在多条未回复追问时，「标记已答复（结论不变）」明确标注总条数并弹出站内确认提示防误清。
+  - 多轮澄清卡片新增可折叠「与上一版澄清对比」Unified Diff，历史时间线为历次澄清标注版本序次（`v1`/`v2`…）。
+  - 新增双向条目摘要 Hover Card（`GET /items/:id/summary`）：详情页「相关条目 / 反向引用」补齐状态信号点并支持悬浮预览，同步覆盖 `/docs/view` 源文档行旁关联审核条目徽标与关联列表。
+  - 新增全局快速跳转命令面板（`⌘K` / `Ctrl+K`，`GET /api/command-index`）支持检索条目、分组、文档与快捷动作；桌面三栏工作台新增 `[` 快捷键与切换按钮折叠左侧队列进入沉浸阅读。
+  - 「项目文档」页（`/docs`）接入与 MCP 共享的多关键词正文全文检索，按文档分组高亮展示命中行并点击直达原文定位。
+  - 列表页「批量操作」支持全非只读角色多选执行批量认领/指派/释放（`POST /items/batch-assign`）与批量标记已落地；澄清与评论正文新增轻量 `@username` 单色提及高亮（忽略代码块、链接、邮箱与源文档/审核文本），筛选弹层新增「与我相关（提到我 / 我参与）」维度。
+- 多格式与自包含导出：新增 JSON（`/export.json`、`--format json`）、RFC 4180 CSV 带 UTF-8 BOM（`/export.csv`、`--format csv`）与自包含区块排版 Markdown（`/export.md?mode=full`、`--self-contained`）；同步增强常规 Markdown 导出的筛选条件回显、汇总表「待处理 / 待落地」列、分组表「严重度 / 负责人」列与时间线待回复/认领记录。
+- 终端只读巡检命令族与 `check` 深化：
+  - 新增 `spec-clarify status`、`list`、`show <编号...>`、`diff [文档路径]` 只读命令（复用 MCP 纯查询层、无库时不建空库、均支持 `--json`），并为 `ack` / `reopen` 补齐 `--atomic` 单事务原子回滚选项。
+  - `spec-clarify check` 新增 7 项确定性静态规则（`BOLD_METADATA_KEY`、`OVERLONG_GROUP_TITLE`、`MALFORMED_LINE_REF`、`AMBIGUOUS_BARE_LINE_REF`、`MISSING_SEVERITY`、`EMPTY_GROUP`、`INVALID_REMOVED_DOC`）、字段级精确行号定位、超 20 条截断时的诊断类型频次汇总，以及 `--watch` 实时监听与 `--with-db` 数据库漂移（`DB_STALE_CLARIFIED`）/ 历史编号撞号（`DB_REMOVED_ID_COLLISION`）检查。
+- MCP 深度扩展：
+  - `get_items` 底层切换为参数化 `IN (...)` 批量查询；`list_items` 新增 `sort`、`hasComments`、`updatedAfter` 参数；`get_item` / `get_items` 输出行内评论结构化 `anchor` 重定位状态及 `stale` 条目纯文本 `staleDiff`。
+  - 新增非澄清协作写工具 `assign_item`、`retract_comment`、`ack_discussion`（严格遵循角色与 PAT scope 权限交集，仍绝不开放覆写正式澄清）；注册只读 MCP Resources（`spec-clarify://project`、`spec-clarify://items/{id}`、`spec-clarify://docs/{+path}`）与标准工作流 Prompts（`review-answers`、`apply-batch`、`triage-summary`）。
+- 轻量异步 Webhook 通知：配置新增可选 `webhooks`（支持 `${ENV_VAR}` 密钥插值与 `X-Spec-Clarify-Signature-256` HMAC 签名，明文密钥由 `check` 发出 `PLAINTEXT_WEBHOOK_SECRET` 警告），在澄清、追问、讨论已答复、落地回执与指派事件时零依赖 fire-and-forget 派发。
+- 品味与交互细节打磨：
+  - 顶栏右侧收束为 3 个纯净文字锚点（`跳转 ⌘K` · `导出` · 统一账号菜单，移除冗余全局进度条并在账号菜单内集成设置、快捷键、三态外观切换与退出登录）；左侧队列行收敛次级状态记号并全面采用语义化相对时间（打印与悬停保留精确绝对时间）；待处理清零后呈现瑞士排版摘要卡，登录页引入建筑网格比例线。
+  - 编辑器支持行内 `@username` 成员提及与 `#item` 条目编号自动补全（严格守卫中文输入法 IME）；桌面工作台支持拖拽调节 Master/Detail 分栏宽度与详情滚动吸顶上下文；接入 `@ui-sdk/web/toast` 单色轻反馈与渐进式 View Transitions；代码块支持一键复制，宽表格增加左右滚动阴影提示。
+  - 终端 CLI 对齐 Web 瑞士单色体系（`│` 左侧竖线 Callout、1/8 亚像素进度条、OSC 8 终端超链接、`< 80` 列自动堆叠卡片并严守 `NO_COLOR`）；新增零外链离线单文件 HTML 澄清纪要导出（`/export.html`、`--format html`）与出版级 `@page` 打印页码。
+  - 新增 `src/web/styles.contract.test.ts` 自动化视觉契约测试，在 CI 阶段守卫零裸色、中性 `C = 0`、圆角/动效上限与打印隐藏规则。
+
+### Changed
+
+- 统一 Web 与 CLI 交互和视觉一致性：行内评论切换未提交草稿确认框迁至站内 `<ui-dialog>`（消除原生 `window.confirm`）；文档 Diff 跨版本对比选择器升级为 `<ui-select>` 点选即时切换；CLI `token list` / `token create` / `token revoke` / `backup` 升级为结构化 Ink 表格与卡片视图，并修复 `init` 摘要硬编码数据库路径提示。
+- 工作台「负责人」筛选下拉框列出全部启用中的团队成员及命中计数；全站「最近动态」（`/activity`）与 MCP `list_activity` 纳入认领/指派动态，并通过数据库 v8 迁移为 `resolutions` 关联可选 `user_id`，使按角色/成员筛选动态时完整包含已落地回执。
+- 升级 MCP `list_activity` 增量同步机制：新增精确复合游标 `cursor` / `nextCursor` 并同步修复旧版 `afterEntryId` 跳过后续已答复/落地回执/认领及历史评论撤回的问题。
+- 同步更新内置 `spec-clarify` Skill（`SKILL.md`、`format.md`、`lint.md`、`query.md`、`apply.md`）：补充 `activity` 动态查询与 `assignee` 负责人筛选，更新显式 `needsReply`、反引号附件告警与批量 `ack` 契约。
+
+### Fixed
+
+- 修复修改密码或重置密码（Web 个人账号页、管理后台及 CLI `user reset-password`）未同步吊销对应账号个人访问令牌（PAT）的安全缺口。
+- 修复 CLI `user role` / `user disable` 缺少保护最后一名活跃管理员校验的问题，与管理后台权限规则对齐。
+- 修复 Web「导出筛选」（`/export.md`）静默忽略 `assignee` 筛选条件及 CLI `export -o` 筛选导出时终端回执误报全项目条目总数的问题，CLI `export` 同步新增 `--assignee` 选项。
+- 修复 `spec-clarify mcp --print-config` 的 `--format vscode`（补齐 `${env:...}` 环境变量语法）与 `--format antigravity`（采用原生 `url` 字段并移除 `type`）配置格式偏差。
+
 ## [0.8.2] - 2026-12-14
 
 ### Added

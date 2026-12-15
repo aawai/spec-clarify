@@ -62,10 +62,6 @@
     padding: 0 12px;
   }
 
-  .rail-progress {
-    display: none;
-  }
-
   .brand__title {
     max-width: 120px;
   }
@@ -92,6 +88,14 @@
   .triage-panes {
     display: block;
     overflow: visible;
+  }
+
+  .master-collapse-btn {
+    display: none;
+  }
+
+  .triage-shell.is-master-collapsed .triage-master {
+    display: flex;
   }
 
   .group-rail {
@@ -145,7 +149,8 @@
   }
 
   body[data-page="item"] .group-rail,
-  body[data-page="item"] .triage-master {
+  body[data-page="item"] .triage-master,
+  .split-resizer {
     display: none;
   }
 
@@ -242,8 +247,7 @@
   .top-rail__slash,
   .top-nav__link--secondary,
   .rail-export,
-  .rail-shortcuts,
-  .rail-account-btn,
+  .rail-account-menu,
   .top-rail__sep {
     display: none;
   }
@@ -346,15 +350,27 @@
   }
 
   .clarify-actions .kbd,
-  .form-actions .kbd {
+  .form-actions .kbd,
+  .rail-cmd-trigger .kbd {
     display: none;
+  }
+
+  .docs-search-form ui-input-group {
+    min-width: 0;
+    width: 100%;
   }
 }
 
 @media (hover: none) and (pointer: coarse) {
   .clarify-actions .kbd,
-  .form-actions .kbd {
+  .form-actions .kbd,
+  .rail-cmd-trigger .kbd {
     display: none;
+  }
+
+  .docs-search-form ui-input-group {
+    min-width: 0;
+    width: 100%;
   }
 }
 

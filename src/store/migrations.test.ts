@@ -118,6 +118,16 @@ test("upgrades a legacy v0.6.1 database (user_version = 0) losslessly and enforc
         /CHECK/,
       );
 
+      // V8: resolutions.user_id accepts nullable FK to users while remaining append-only.
+      await upgraded.execute({
+        sql: `INSERT INTO resolutions (item_id, clarification_id, action, actor, user_id, note, created_at)
+              VALUES ('A1', 1, 'applied', '产品', 1, '已落地', '2026-01-05T00:00:00.000Z')`,
+      });
+      await upgraded.execute({
+        sql: `INSERT INTO resolutions (item_id, clarification_id, action, actor, user_id, note, created_at)
+              VALUES ('A1', 1, 'reopened', 'cli', NULL, 'CLI 重开', '2026-01-05T01:00:00.000Z')`,
+      });
+
       const fk = await upgraded.execute("PRAGMA foreign_key_check");
       assert.equal(fk.rows.length, 0);
     } finally {

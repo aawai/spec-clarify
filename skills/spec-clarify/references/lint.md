@@ -23,13 +23,13 @@
 
 ### 第 1 层：结构、适配器与确定性静态硬校验（阻断级）
 
-1. 定位 `spec-clarify.config.json` 并优先运行确定性静态质检（审阅业务/产品 PRD 时附加 `--prd`），记录全部 `error` / `warning` 诊断与退出码：
+1. 定位 `spec-clarify.config.json` 并优先运行确定性静态质检（审阅业务/产品 PRD 时附加 `--prd`；CI PR 门禁可附加 `--with-db` 检查 `stale` 漂移与历史撞号；编写文档时可用 `--watch` 实时反馈），记录全部 `error` / `warning` 诊断与退出码：
    ```sh
    npx --no-install -- spec-clarify check --json -c <配置文件>
-   # 业务/产品 PRD 附加 --prd：
-   npx --no-install -- spec-clarify check --json --prd -c <配置文件>
+   # 业务/产品 PRD 附加 --prd，或连库检查漂移/撞号附加 --with-db：
+   npx --no-install -- spec-clarify check --json --prd --with-db -c <配置文件>
    ```
-   - `check --json` 已自动执行结构解析及确定性静态校验：`INVALID_DEFAULT_DOC`、`LINE_OUT_OF_RANGE`、`ORPHAN_BARE_LINE_REF`（阻断级 `error`），以及 `BROKEN_DOC_REF`、`BACKTICK_LINE_REF`、`UNKNOWN_SEVERITY`、`INVALID_RELATED_ID`、`DUPLICATE_META_KEY`、`BROKEN_META_AFTER_BLANK`、`SUSPICIOUS_ITEM_HEADING`、`EXCERPT_TRUNCATED`、`FALLBACK_ASSET`、`UNDECLARED_ASSET_REF`、`INLINE_NUMBERED_LIST`、`INLINE_SOURCE_REF`、`OVERPACKED_SUGGESTION`、`TOO_MANY_QUESTIONS`、`DENSE_LINE_REFS`、`OVERLONG_ITEM_TITLE`、`MATH_SET_SYMBOL`、`PRD_JARGON`（加 `--prd` 时）（`warning`，加 `--strict` 可在 CI 中阻断）。
+   - `check --json` 已自动执行结构解析及确定性静态校验：`INVALID_DEFAULT_DOC`、`LINE_OUT_OF_RANGE`、`ORPHAN_BARE_LINE_REF`、`DB_REMOVED_ID_COLLISION`（`--with-db` 时）（阻断级 `error`），以及 `BROKEN_DOC_REF`、`BACKTICK_LINE_REF`、`UNKNOWN_SEVERITY`、`MISSING_SEVERITY`、`INVALID_RELATED_ID`、`DUPLICATE_META_KEY`、`BOLD_METADATA_KEY`、`BROKEN_META_AFTER_BLANK`、`SUSPICIOUS_ITEM_HEADING`、`EMPTY_GROUP`、`OVERLONG_GROUP_TITLE`、`MALFORMED_LINE_REF`、`AMBIGUOUS_BARE_LINE_REF`、`INVALID_REMOVED_DOC`、`EXCERPT_TRUNCATED`、`FALLBACK_ASSET`、`UNDECLARED_ASSET_REF`、`INLINE_NUMBERED_LIST`、`INLINE_SOURCE_REF`、`OVERPACKED_SUGGESTION`、`TOO_MANY_QUESTIONS`、`DENSE_LINE_REFS`、`OVERLONG_ITEM_TITLE`、`MATH_SET_SYMBOL`、`PRD_JARGON`（加 `--prd` 时）、`DB_STALE_CLARIFIED`（加 `--with-db` 时）、`PLAINTEXT_WEBHOOK_SECRET`（`warning`，加 `--strict` 可在 CI 中阻断）。
    - 直接消费 `diagnostics` 列表逐条归类，**无需再用上下文肉眼重复核对上述静态规则**；仅对尚未列入 `reviews` 的 `@review.md`（或项目尚无配置）手工补查。
 2. 核查 `reviews[].adapter`：对 `"adapter": "prd-review"` 仅执行 `check` 与引用真实性核验并标明适配器类型，**禁止**套用默认 `markdown` 规则或用 `--fix` 改写；默认 `markdown` 适配器继续执行第 2–3 层语义与源码核验。
 
@@ -48,7 +48,7 @@
    - 单段连续引用是否超过 **34 行**（含上下各 3 行上下文超 40 行会被截断，标为**警告**）。
 3. **非 Markdown 附件有效性**（区分三类）：
    - 磁盘文件不存在，或对 PDF/图片捏造了文本行号 → **阻断**；
-   - 文件存在，但条目以**反引号或纯文本路径**引用（如 `` `specs/prototype.pdf#page=3` ``）且**未匹配配置 `assets` glob**（运行时不兜底、`check` 不告警、站点点击失效） → **阻断**（建议补齐 `assets` 或改用标准 Markdown 链接）；
+   - 文件存在，但条目以**反引号或纯文本路径**引用（如 `` `specs/prototype.pdf#page=3` ``）且**未匹配配置 `assets` glob**（运行时不兜底、`check` 报 `UNDECLARED_ASSET_REF`、站点点击失效） → **阻断**（建议补齐 `assets` 或改用标准 Markdown 链接）；
    - 文件存在、已由标准 Markdown 链接触发运行时兜底，但未声明在 `assets` 配置中 → **警告**（建议补齐 `assets`）。
 4. **证据真实性与源码核验（防幻觉核心）**：
    - 对照源文档物理行原文，核实引用行确实支撑所述事实或冲突，揪出行号偏移、断章取义或“原文已有定义”的误报；

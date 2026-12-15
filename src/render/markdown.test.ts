@@ -369,7 +369,7 @@ test("review document renderer links per-item refs, item headings, status chips 
   // Heading ID + status link
   assert.match(
     html,
-    /<h3 data-line="5" id="sec-5"><a href="\/items\/L1" class="tag tag--id doc-item-id" title="查看待澄清项 L1">L1<\/a> 锁定时长未定义<a href="\/items\/L1" class="doc-item-status" title="打开待澄清项 L1"><span class="tag tag--open"><span class="tag__dot" aria-hidden="true"><\/span>未澄清<\/span><\/a><\/h3>/,
+    /<h3 data-line="5" id="sec-5"><a href="\/items\/L1" class="tag tag--id doc-item-id" data-item-preview="L1" title="查看待澄清项 L1">L1<\/a> 锁定时长未定义<a href="\/items\/L1" class="doc-item-status" title="打开待澄清项 L1"><span class="tag tag--open"><span class="tag__dot" aria-hidden="true"><\/span>未澄清<\/span><\/a><\/h3>/,
   );
   // Document path, related item ID, and compact/explicit line refs are linked
   assert.match(
@@ -378,7 +378,7 @@ test("review document renderer links per-item refs, item headings, status chips 
   );
   assert.match(
     html,
-    /相关：<a href="\/items\/L2" class="tag tag--id" title="查看待澄清项 L2">L2<\/a>、UNKNOWN/,
+    /相关：<a href="\/items\/L2" class="tag tag--id" data-item-preview="L2" title="查看待澄清项 L2">L2<\/a>、UNKNOWN/,
   );
   assert.match(
     html,
@@ -460,4 +460,17 @@ test("splitInlineLists splits top-level numbered paragraphs while preserving ref
     /<blockquote>\s*<p>引用：1\) 引用块不拆分。2\) 保持原样。<\/p>\s*<\/blockquote>/,
   );
   assert.match(html, /<ol>\s*<li>标准列表一<\/li>\s*<li>标准列表二<\/li>\s*<\/ol>/);
+});
+
+test("wraps fenced code blocks with data-code-block and tables with data-table-scroll", () => {
+  const md = createReviewRenderer();
+  const rendered = md.render(
+    ["```ts", 'const x = "<script>";', "```", "", "| A | B |", "| - | - |", "| 1 | 2 |"].join("\n"),
+    { resolve: () => undefined },
+  );
+  assert.match(
+    rendered,
+    /<div class="code-block" data-code-block data-lang="ts"><pre><code class="language-ts">const x = &quot;&lt;script&gt;&quot;;\n<\/code><\/pre>\s*<\/div>/,
+  );
+  assert.match(rendered, /<div class="doc-table-block"><div class="doc-table-scroll"><table>/);
 });

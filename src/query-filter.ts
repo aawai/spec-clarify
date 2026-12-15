@@ -4,7 +4,39 @@ import type { Entry, ItemActivity } from "./store/entries.js";
 
 export type FilterStatus = ItemStatus | "awaiting" | "pending" | "all";
 export type AppliedFilter = "applied" | "unapplied";
+export type InvolvementFilter = "mentioned" | "participated";
 export type SortOrder = "default" | "severity" | "activity" | "comments" | "document";
+
+/**
+ * Matches `@username` tokens that are not preceded by email/path characters and do not capture
+ * trailing sentence punctuation.
+ */
+export const MENTION_PATTERN =
+  /(?<![A-Za-z0-9._%+/-])@([A-Za-z0-9][A-Za-z0-9_-]{0,63}(?:\.[A-Za-z0-9_-]+)*)(?![A-Za-z0-9_-])/g;
+
+/**
+ * Extracts lowercase `@username` mentions from Markdown entry text while ignoring fenced code
+ * blocks, inline code spans, and link destinations.
+ */
+export function extractMentionedUsernames(
+  body: string,
+  validUsernames?: ReadonlySet<string>,
+): Set<string> {
+  const result = new Set<string>();
+  if (!body.includes("@")) return result;
+  const stripped = body
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/~~~[\s\S]*?~~~/g, " ")
+    .replace(/`[^`\n]+`/g, " ")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, " ");
+  for (const match of stripped.matchAll(MENTION_PATTERN)) {
+    const username = match[1]?.toLowerCase();
+    if (!username) continue;
+    if (validUsernames && !validUsernames.has(username)) continue;
+    result.add(username);
+  }
+  return result;
+}
 
 export const SORT_ORDERS: readonly SortOrder[] = [
   "default",
@@ -27,6 +59,10 @@ export interface ItemSearchContext {
   entryTexts: string[];
   /** Number of active (non-retracted) comments on this item. */
   commentCount: number;
+  /** Lowercase usernames of authors who posted non-retracted entries on this item. */
+  authorUsernames: Set<string>;
+  /** Lowercase usernames `@mentioned` in non-retracted entries on this item. */
+  mentionedUsernames: Set<string>;
 }
 
 export interface ItemQueryFilter {
@@ -35,6 +71,7 @@ export interface ItemQueryFilter {
   applied?: AppliedFilter | boolean;
   severity?: string;
   assignee?: string;
+  involvement?: InvolvementFilter;
   currentUsername?: string;
   q?: string;
 }
@@ -51,10 +88,19 @@ export function buildSearchContextMap(entries: readonly Entry[]): Map<string, It
     if (entry.retracted) continue;
     let ctx = map.get(entry.itemId);
     if (!ctx) {
-      ctx = { entryTexts: [], commentCount: 0 };
+      ctx = {
+        entryTexts: [],
+        commentCount: 0,
+        authorUsernames: new Set(),
+        mentionedUsernames: new Set(),
+      };
       map.set(entry.itemId, ctx);
     }
     ctx.entryTexts.push(entry.body, entry.author.displayName, entry.author.username);
+    ctx.authorUsernames.add(entry.author.username.toLowerCase());
+    for (const mentioned of extractMentionedUsernames(entry.body)) {
+      ctx.mentionedUsernames.add(mentioned);
+    }
     if (entry.kind === "comment") ctx.commentCount++;
   }
   return map;
@@ -148,6 +194,19 @@ export function matchesItemFilter(
       }
     } else if (!assigned || assigned.username.toLowerCase() !== want.toLowerCase()) {
       return false;
+    }
+  }
+  if (filter.involvement) {
+    const me = filter.currentUsername?.toLowerCase();
+    if (!me) return false;
+    const isMentioned = Boolean(searchContext?.mentionedUsernames.has(me));
+    if (filter.involvement === "mentioned") {
+      if (!isMentioned) return false;
+    } else if (filter.involvement === "participated") {
+      const isAuthor = Boolean(searchContext?.authorUsernames.has(me));
+      const isAssignee = activity?.latestAssignment?.assignee?.username.toLowerCase() === me;
+      const isResolver = activity?.latestResolution?.by?.username.toLowerCase() === me;
+      if (!isMentioned && !isAuthor && !isAssignee && !isResolver) return false;
     }
   }
   if (filter.q && !matchesItemQuery(item, activity, filter.q, searchContext)) return false;

@@ -1,14 +1,16 @@
 import type { Readable, Writable } from "node:stream";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { SourceError, WorkspaceCache } from "../project.js";
 import type { TokenScope } from "../store/tokens.js";
-import type { User } from "../store/users.js";
+import { canClarify, type User } from "../store/users.js";
 import { resolvePackageVersion } from "../version.js";
 import {
+  ackDiscussion,
   addComment,
+  assignItem,
   diffDocument,
   getAsset,
   getDocument,
@@ -21,6 +23,7 @@ import {
   listItems,
   QueryError,
   resolveItems,
+  retractComment,
   searchDocuments,
   type McpContext,
   type QueryErrorCode,
@@ -130,7 +133,14 @@ export function createMcpServer(ctx: McpContext, options: CreateMcpServerOptions
 
   const writeHints: string[] = [];
   if (allowResolve) writeHints.push("resolve_items（标记或取消已落地）");
-  if (allowComment) writeHints.push("add_comment（发表评论或行内追问）");
+  if (allowComment) {
+    writeHints.push("add_comment（发表评论或行内追问）");
+    writeHints.push("assign_item（认领/指派/释放）");
+    writeHints.push("retract_comment（撤回评论）");
+    if (boundUser && canClarify(boundUser.role)) {
+      writeHints.push("ack_discussion（标记讨论已答复）");
+    }
+  }
 
   const server = new McpServer(SERVER_INFO, {
     instructions: writeHints.length
@@ -169,7 +179,19 @@ export function createMcpServer(ctx: McpContext, options: CreateMcpServerOptions
           .string()
           .optional()
           .describe("按负责人筛选：传入用户名、mine（当前 PAT 账号）或 unassigned（未认领）"),
+        involvement: z
+          .enum(["mentioned", "participated"])
+          .optional()
+          .describe(
+            "按与当前账号的相关度筛选：mentioned（评论/澄清中 @ 提到当前用户）或 participated（参与讨论/负责/落地）",
+          ),
         q: z.string().optional().describe("按编号、标题、正文、字段、评论或澄清内容多关键词筛选"),
+        sort: z
+          .enum(["default", "severity", "activity", "comments", "document"])
+          .optional()
+          .describe("排序方式：default / severity / activity / comments / document"),
+        hasComments: z.boolean().optional().describe("按是否存在未撤回评论筛选"),
+        updatedAfter: z.string().optional().describe("仅返回最近活动时间晚于该 ISO 时间戳的条目"),
         includeBody: z.boolean().optional().describe("是否返回 fields 与 body（默认 false）"),
         limit: z.number().int().min(1).max(500).optional().describe("返回条数上限（默认 100）"),
         offset: z.number().int().min(0).optional().describe("分页偏移量（默认 0）"),
@@ -369,14 +391,19 @@ export function createMcpServer(ctx: McpContext, options: CreateMcpServerOptions
     {
       title: "获取全项目最近动态流",
       description:
-        "按时间倒序返回全项目的澄清、评论、撤回、讨论已答复与落地回执事件，支持 afterEntryId 增量拉取。",
+        "按时间倒序返回全项目的澄清、评论、撤回、讨论已答复、落地回执与认领事件；推荐使用响应中的 nextCursor 作为下次 cursor 精确增量拉取（亦兼容 afterEntryId）。",
       inputSchema: {
+        cursor: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("上次响应返回的 nextCursor，精确增量拉取所有类型的新事件"),
         afterEntryId: z
           .number()
           .int()
           .min(0)
           .optional()
-          .describe("仅返回 entry ID 大于该值的澄清/评论事件"),
+          .describe("兼容旧版游标：仅返回该 entry ID 之后的新事件（推荐改用 cursor）"),
         limit: z.number().int().min(1).max(200).optional().describe("返回事件数上限（默认 50）"),
       },
       annotations: READ_ONLY_ANNOTATIONS,
@@ -413,6 +440,63 @@ export function createMcpServer(ctx: McpContext, options: CreateMcpServerOptions
       },
       (args) => runTool(() => addComment(cachedCtx, args, boundUser)),
     );
+
+    server.registerTool(
+      "assign_item",
+      {
+        title: "认领、指派或释放审核条目",
+        description:
+          "将指定条目认领给自己（省略 assignee 或传 mine）、指派给指定用户名，或传 null 释放认领。",
+        inputSchema: {
+          itemId: z.string().min(1).describe("条目编号，例如 L1"),
+          assignee: z
+            .string()
+            .nullable()
+            .optional()
+            .describe("目标用户名；省略或传 mine 表示认领给自己；传 null 表示释放认领"),
+        },
+        annotations: WRITE_ANNOTATIONS,
+      },
+      (args) => runTool(() => assignItem(cachedCtx, args, boundUser)),
+    );
+
+    server.registerTool(
+      "retract_comment",
+      {
+        title: "撤回已发表的评论",
+        description:
+          "撤回指定条目下的评论记录；遵循与 Web 一致的权限（作者仅可撤回末尾评论，管理员可强制撤回），正式澄清不可撤回。",
+        inputSchema: {
+          itemId: z.string().min(1).describe("条目编号，例如 L1"),
+          entryId: z.number().int().min(1).describe("待撤回的评论 ID"),
+        },
+        annotations: WRITE_ANNOTATIONS,
+      },
+      (args) => runTool(() => retractComment(cachedCtx, args, boundUser)),
+    );
+
+    if (canClarify(boundUser.role)) {
+      server.registerTool(
+        "ack_discussion",
+        {
+          title: "标记讨论追问已答复（结论不变）",
+          description:
+            "仅产品或管理员可用：当最新评论/追问已在讨论中澄清且无需修改原澄清结论时，标记该追问已答复并清除待回复状态。",
+          inputSchema: {
+            itemId: z.string().min(1).describe("条目编号，例如 L1"),
+            afterEntryId: z
+              .number()
+              .int()
+              .min(1)
+              .optional()
+              .describe("乐观并发校验：预期对应的最新追问 ID（省略时自动取当前最新追问）"),
+            note: z.string().max(500).optional().describe("可选附注说明"),
+          },
+          annotations: WRITE_ANNOTATIONS,
+        },
+        (args) => runTool(() => ackDiscussion(cachedCtx, args, boundUser)),
+      );
+    }
   }
 
   if (allowResolve) {
@@ -463,11 +547,216 @@ export function createMcpServer(ctx: McpContext, options: CreateMcpServerOptions
           resolveItems(
             cachedCtx,
             args,
-            boundUser ? { boundActor: boundUser.displayName } : undefined,
+            boundUser
+              ? { boundActor: boundUser.displayName, boundUserId: boundUser.id }
+              : undefined,
           ),
         ),
     );
   }
+
+  // Read-only MCP Resources
+  server.registerResource(
+    "project-overview",
+    "spec-clarify://project",
+    {
+      title: "项目概览与澄清进度统计",
+      description: "返回当前项目的元信息、严重度配置、文档数量与各状态进度统计（JSON）",
+      mimeType: "application/json",
+    },
+    async (uri) => {
+      const info = await getProjectInfo(cachedCtx, {
+        transport,
+        auth: authMeta,
+        capabilities,
+      });
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: "application/json",
+            text: JSON.stringify(info, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerResource(
+    "review-item",
+    new ResourceTemplate("spec-clarify://items/{id}", {
+      list: async () => {
+        const list = await listItems(cachedCtx, { status: "all", limit: 500 });
+        return {
+          resources: list.items.map((item) => ({
+            uri: `spec-clarify://items/${encodeURIComponent(item.id)}`,
+            name: `${item.id} ${item.title}`,
+            description: `${item.groupTitle} · ${item.statusLabel}${item.applied ? " · 已落地" : ""}`,
+            mimeType: "application/json",
+          })),
+        };
+      },
+    }),
+    {
+      title: "审核条目完整详情",
+      description: "读取指定编号审核条目的完整意见、澄清与评论历史、原文对照与 staleDiff（JSON）",
+      mimeType: "application/json",
+    },
+    async (uri, variables) => {
+      const rawId = Array.isArray(variables.id) ? variables.id[0] : variables.id;
+      const id = decodeURIComponent(rawId ?? "");
+      const detail = await getItem(cachedCtx, id);
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: "application/json",
+            text: JSON.stringify(detail, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerResource(
+    "workspace-document",
+    new ResourceTemplate("spec-clarify://docs/{+path}", {
+      list: async () => {
+        const docs = await listDocuments(cachedCtx, {});
+        return {
+          resources: docs.documents.map((doc) => ({
+            uri: `spec-clarify://docs/${doc.path}`,
+            name: doc.title,
+            description: `${doc.path}（${doc.lineCount} 行）`,
+            mimeType: "text/markdown",
+          })),
+        };
+      },
+    }),
+    {
+      title: "项目源文档与审核文档原文",
+      description: "读取项目内指定路径的 Markdown 文档原文（带行号）",
+      mimeType: "text/markdown",
+    },
+    async (uri, variables) => {
+      const rawPath = Array.isArray(variables.path) ? variables.path[0] : variables.path;
+      const docPath = decodeURIComponent(rawPath ?? "");
+      const doc = await getDocument(cachedCtx, { path: docPath, withLineNumbers: true });
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: "text/markdown",
+            text: doc.content,
+          },
+        ],
+      };
+    },
+  );
+
+  // Standard Workflow MCP Prompts
+  server.registerPrompt(
+    "review-answers",
+    {
+      title: "产品澄清复核（四层检查）",
+      description:
+        "引导按四层检查框架复核产品已澄清条目，结合 staleDiff 与待回复追问识别隐性遗漏或冲突。",
+      argsSchema: {
+        group: z.string().optional().describe("可选：限定复核的分组名或分组 key"),
+        itemIds: z.string().optional().describe("可选：逗号分隔的指定条目编号（如 B1,L1）"),
+      },
+    },
+    async ({ group, itemIds }) => {
+      const scopeHint = itemIds
+        ? `请优先通过 get_items 读取以下条目：${itemIds}。`
+        : group
+          ? `请调用 list_items(group="${group}", status="clarified", applied=false) 拉取待复核条目，再通过 get_items 批量获取详情。`
+          : '请调用 list_items(status="clarified", applied=false) 拉取已澄清待落地条目，同时关注 status="stale" 条目的 staleDiff。';
+      return {
+        messages: [
+          {
+            role: "user" as const,
+            content: {
+              type: "text" as const,
+              text: [
+                "请对当前 spec-clarify 项目中的产品澄清结论执行四层复核：",
+                scopeHint,
+                "逐条核查以下 4 个维度：",
+                "1. 完整度：是否逐一回答了审核条目中列出的所有待确认问题，是否存在答非所问或遗漏子问；",
+                "2. 一致性：澄清结论是否与源文档原文（excerpts）、关联条目（related / backlinks）或其他已澄清条目冲突；",
+                "3. 可落地性：边界条件、异常态、字段口径或时序是否足够明确，研发能否无歧义实施；",
+                "4. 变更复核：若条目处于 stale 状态，请结合 staleDiff 判断原题是“措辞微调（可维持原结论）”还是“实质改题（需产品重新澄清）”。",
+                "若发现问题，请先向用户汇报并建议通过 add_comment(needsReply=true) 提出行内或条目追问；绝不替产品编造或修改澄清结论。",
+              ].join("\n"),
+            },
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerPrompt(
+    "apply-batch",
+    {
+      title: "拉取已澄清待落地批次并回填",
+      description: "拉取已澄清且未落地的条目批次，核对原文对照与未决追问后规划并执行回填。",
+      argsSchema: {
+        group: z.string().optional().describe("可选：限定落地的分组名或分组 key"),
+      },
+    },
+    async ({ group }) => {
+      const listCall = group
+        ? `list_items(status="clarified", applied=false, group="${group}")`
+        : 'list_items(status="clarified", applied=false)';
+      return {
+        messages: [
+          {
+            role: "user" as const,
+            content: {
+              type: "text" as const,
+              text: [
+                `请先调用 ${listCall} 获取所有已澄清但尚未落地的条目，并用 get_items 批量拉取完整详情。`,
+                "执行要求：",
+                "1. 若条目存在 awaitingReply=true 的未决追问，暂停落地并向用户说明；",
+                "2. 如多人并行协作且具备写权限，可先用 assign_item 认领本批次条目防撞车；",
+                "3. 严格依据 latestClarification.body 与 excerpts 修改对应源文档或代码，并运行项目校验；",
+                "4. 全部改动确认无误后，调用 resolve_items（传入每条的 latestClarification.id 作为 clarificationId，建议 atomic=true）记录落地回执与改动位置。",
+              ].join("\n"),
+            },
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerPrompt(
+    "triage-summary",
+    {
+      title: "项目澄清进展与阻塞摘要",
+      description:
+        "汇总当前项目整体澄清进度、高优阻塞项、需复核项与待回复追问，生成可直接发送给团队的进展简报。",
+      argsSchema: {
+        group: z.string().optional().describe("可选：仅汇总指定分组"),
+      },
+    },
+    async ({ group }) => ({
+      messages: [
+        {
+          role: "user" as const,
+          content: {
+            type: "text" as const,
+            text: [
+              `请调用 get_project_info 与 list_items(${group ? `group="${group}", ` : ""}status="pending", sort="severity") 及 list_activity(limit=20)，`,
+              "整理一份简洁的中文进展简报，包含：",
+              "1. 总体进度（已澄清 / 未澄清 / 需复核 / 待回复 / 已落地 / 待落地）；",
+              "2. 高优先级未决阻塞项清单（附编号、严重度、负责人与当前卡点）；",
+              "3. 近期关键动态与下一步行动建议。",
+            ].join("\n"),
+          },
+        },
+      ],
+    }),
+  );
 
   return server;
 }

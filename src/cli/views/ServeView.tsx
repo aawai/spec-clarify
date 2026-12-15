@@ -1,6 +1,6 @@
 import { Box, Text } from "ink";
 import { Callout, KeyValueList, type KeyValueRow } from "../ui/primitives.js";
-import { COLORS, SYMBOLS } from "../ui/theme.js";
+import { COLORS, SYMBOLS, terminalLink } from "../ui/theme.js";
 
 export interface ServeBannerViewProps {
   version: string;
@@ -28,11 +28,12 @@ export function ServeBannerView(props: ServeBannerViewProps) {
   const rows: KeyValueRow[] = [{ label: "项目", value: <Text bold>{props.title}</Text> }];
 
   if (isWildcard) {
+    const localUrl = `http://127.0.0.1:${props.port}`;
     rows.push({
       label: "本地访问",
       value: (
         <Text bold color={COLORS.accent}>
-          {`http://127.0.0.1:${props.port}`}
+          {terminalLink(localUrl, localUrl)}
         </Text>
       ),
     });
@@ -42,21 +43,25 @@ export function ServeBannerView(props: ServeBannerViewProps) {
         label: "局域网",
         value: (
           <Box flexDirection="column">
-            {lanList.map((ip) => (
-              <Text key={ip} color={COLORS.accent}>
-                {`http://${ip}:${props.port}`}
-              </Text>
-            ))}
+            {lanList.map((ip) => {
+              const url = `http://${ip}:${props.port}`;
+              return (
+                <Text key={ip} color={COLORS.accent}>
+                  {terminalLink(url, url)}
+                </Text>
+              );
+            })}
           </Box>
         ),
       });
     }
   } else {
+    const url = `http://${props.address}:${props.port}`;
     rows.push({
       label: "监听地址",
       value: (
         <Text bold color={COLORS.accent}>
-          {`http://${props.address}:${props.port}`}
+          {terminalLink(url, url)}
         </Text>
       ),
     });
@@ -91,7 +96,15 @@ export function ServeBannerView(props: ServeBannerViewProps) {
 
   return (
     <Box flexDirection="column">
-      <Box flexDirection="column" borderStyle="round" borderColor={COLORS.muted} paddingX={1}>
+      <Box
+        flexDirection="column"
+        borderStyle="single"
+        borderTop={false}
+        borderRight={false}
+        borderBottom={false}
+        borderColor={COLORS.muted}
+        paddingLeft={1}
+      >
         <Box flexDirection="row" gap={1}>
           <Text bold color={COLORS.success}>
             {`${SYMBOLS.dotOn} 服务运行中`}

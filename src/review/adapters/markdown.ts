@@ -116,7 +116,7 @@ export function parseMarkdownReview(source: string, path: string): ParsedReview 
       if (SEVERITY_LABELS.has(key)) item.draft.severity = value || undefined;
       else if (DOCUMENT_LABELS.has(key)) item.draft.defaultDocument = value || undefined;
       else if (RELATED_LABELS.has(key)) item.draft.relatedText.push(value);
-      else item.draft.fields.push({ label, value });
+      else item.draft.fields.push({ label, value, line: index + 1 });
       item.draft.endLine = index + 1;
       continue;
     }

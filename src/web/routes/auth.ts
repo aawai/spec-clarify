@@ -35,7 +35,17 @@ import { alert, parseColorScheme, THEME_COOKIE, type Html } from "../view.js";
 
 /** Registers public endpoints (MCP, healthz, assets, login) and the session guard + account routes. */
 export function registerPreCsrfRoutes(app: Hono<Env>, services: AppServices): void {
-  const { options, config, entries, tokens, workspaceCache, mcpAuthLimiter, trustProxy } = services;
+  const {
+    options,
+    config,
+    entries,
+    users,
+    tokens,
+    workspaceCache,
+    mcpAuthLimiter,
+    trustProxy,
+    webhooks,
+  } = services;
   const mcpToken = options.mcpToken?.trim() || undefined;
   if (!mcpToken && !tokens) return;
 
@@ -103,7 +113,7 @@ export function registerPreCsrfRoutes(app: Hono<Env>, services: AppServices): vo
       });
     }
     return await handleMcpHttpRequest(
-      { config, entries, workspaceCache },
+      { config, entries, users, workspaceCache, webhooks },
       rawRequest,
       patAuth
         ? {
@@ -195,6 +205,7 @@ export function registerAuthAndAccountRoutes(app: Hono<Env>, services: AppServic
           </div>
           <form method="post" action="/login" class="form login-card">
             <div class="login-head">
+              <p class="login-head__kicker mono">SPEC-CLARIFY / WORKSPACE</p>
               <h1>登录</h1>
             </div>
             ${
@@ -219,6 +230,7 @@ export function registerAuthAndAccountRoutes(app: Hono<Env>, services: AppServic
                   required
                   maxlength="128"
                   autocomplete="username"
+                  ${username ? "" : "autofocus"}
                 />
               </ui-input>
               <ui-field-error></ui-field-error>
@@ -232,6 +244,7 @@ export function registerAuthAndAccountRoutes(app: Hono<Env>, services: AppServic
                   required
                   maxlength="200"
                   autocomplete="current-password"
+                  ${username ? "autofocus" : ""}
                 />
                 <ui-password-input-toggle>
                   <button type="button" aria-label="显示密码"></button>
@@ -764,7 +777,13 @@ export function registerAuthAndAccountRoutes(app: Hono<Env>, services: AppServic
 
   app.get("/account", (c) => {
     const notices: AccountNotices = {};
-    if (c.req.query("changed")) notices.password = alert("success", "密码已更新");
+    if (c.req.query("changed")) {
+      notices.password = alert(
+        "success",
+        "密码已更新",
+        "其他设备登录会话与个人访问令牌（PAT）已全部失效。",
+      );
+    }
     if (c.req.query("profile")) notices.profile = alert("success", "显示名称已更新");
     if (c.req.query("sessions")) notices.sessions = alert("success", "已更新登录会话");
     if (c.req.query("tokenRevoked")) notices.tokens = alert("success", "访问令牌已吊销");

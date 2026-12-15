@@ -203,6 +203,20 @@ test("executeInit rolls back created files on late failure and recognizes **/spe
     assert.match(codexHttp, /\[mcp_servers\.spec-clarify\]/);
     assert.match(codexHttp, /bearer_token_env_var = "SPEC_CLARIFY_MCP_TOKEN"/);
 
+    const vscodeHttp = JSON.parse(
+      buildMcpConfigJson({
+        allowWrite: false,
+        absolute: false,
+        cliPath: "/app/cli.mjs",
+        httpUrl: "https://clarify.example.com/mcp",
+        format: "vscode",
+      }),
+    );
+    assert.equal(
+      vscodeHttp.servers["spec-clarify"].headers.Authorization,
+      "Bearer ${env:SPEC_CLARIFY_MCP_TOKEN}",
+    );
+
     const antigravityHttp = JSON.parse(
       buildMcpConfigJson({
         allowWrite: false,
@@ -212,10 +226,8 @@ test("executeInit rolls back created files on late failure and recognizes **/spe
         format: "antigravity",
       }),
     );
-    assert.equal(
-      antigravityHttp.mcpServers["spec-clarify"].httpUrl,
-      "https://clarify.example.com/mcp",
-    );
+    assert.equal(antigravityHttp.mcpServers["spec-clarify"].url, "https://clarify.example.com/mcp");
+    assert.equal(antigravityHttp.mcpServers["spec-clarify"].type, undefined);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

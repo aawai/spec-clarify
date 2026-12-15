@@ -99,7 +99,7 @@
   1. **高频核心状态（无框 + 6px `.tag__dot`）**：`未澄清`（琥珀点）、`已澄清`（绿点）、`需复核`（红点 + 红字，最高警示）、`待回复`（`--ink` 点 + 主色字）、`已落地`（绿点 + `--ink-3` 弱化字）。
   2. **严重度分级**：第 0 级（`.tag--sev-0`）唯一实心红底反白；第 1 级红字无底；第 2/3 级中性灰字。
   3. **元信息与动态徽标（1px 细框 `2px` 圆角）**：角色（`.tag--role`）、负责人（`.tag--assignee`）、草稿与撤回（虚线框）、修订芯片（`.rev-chip`，漂移/删除用红框）、动态事件（`.tag--activity*`，澄清事件反色实心）。
-- **领域组件契约**：`a.ref` 引用芯片用等宽 + `--rule-strong` 描边 + 底部 1px 实线阴影（悬停及关联 Hover Card 展开态 `[data-open]` 切为实心 `--ink` 反色），悬停/聚焦展示共享 `.ref-preview` 浮窗并复刻 `.excerpt` 的行号槽与暖黄命中行语法；`.fields` 与审核正文 `.prose` 段落中包含多条顺序编号项时均以 `.field-list` 等宽悬挂缩进分行呈现；`.decision-card.is-stale` 用红左条 + 淡红底 + 可折叠快照 Diff；`.excerpt` 与挂载式 `.inline-thread` 通过行号槽、暖黄高亮与左侧 2px 连接线绑定；`.rail-progress` 以 `--ink` / `--progress-awaiting` / `--rule` 三层区分进度。
+- **领域组件契约**：`a.ref` 引用芯片用等宽 + `--rule-strong` 描边 + 底部 1px 实线阴影（悬停及关联 Hover Card 展开态 `[data-open]` 切为实心 `--ink` 反色），悬停/聚焦展示共享 `.ref-preview` 浮窗并复刻 `.excerpt` 的行号槽与暖黄命中行语法；关联条目芯片（`a.tag--id-linked`）与源文档行旁关联徽标自带状态信号点并共享 `.item-preview` 浮窗按需预览摘要；澄清/评论正文中的有效 `@username` 以克制单色 `.mention`（`--surface-2` 底 + `--rule` 细框 + `--font-weight-medium`）内联呈现；`.fields` 与审核正文 `.prose` 段落中包含多条顺序编号项时均以 `.field-list` 等宽悬挂缩进分行呈现，「建议」类字段对可澄清角色在行尾提供克制单色 `.field-adopt-btn` 采纳微按钮；`.decision-card.is-stale` 用红左条 + 淡红底 + 可折叠快照 Diff，多轮澄清卡片内置可折叠 `.clarify-diff` 与上一版对比；`.excerpt` 与挂载式 `.inline-thread` 通过行号槽、暖黄高亮与左侧 2px 连接线绑定；全局命令面板（`#command-palette`，`⌘K`/`Ctrl+K`）采用单色无装饰 1px 细线行与左侧 `inset 2px` 选中条，桌面工作台支持 `[` 收起左侧队列沉浸阅读；顶栏右侧收敛为 3 个锚点（`跳转 ⌘K` · `导出` · 统一账号菜单 `.rail-account-menu` 集成设置/快捷键/三态主题/退出）；队列行收敛为「1 个主状态芯片 + 轻量次级记号（`.queue-flag`）」，时间统一以 `<time data-relative-time>` 呈现相对时间（悬停与打印显示绝对时间）；待处理清零后呈现无装饰瑞士排版 `.zero-inbox` 摘要卡；登录页 `.login-shell` 使用 `--login-grid-line` 单色网格比例线；编辑器支持 `@`/`#` 行内单色自动补全（`.composer-ac`，严格守卫 IME）；桌面分栏支持 `.split-resizer` 拖拽调宽（`280px`–`520px`），详情条滚动后渐现 `.detail-strip__sticky`；轻量操作反馈使用底部 `@ui-sdk/web/toast`（`ui-toast-region` Z-index `60`）与 `≤ 110ms` 渐进式 `startViewTransition`；代码块提供悬停/聚焦 `.code-block__copy`，宽表格通过 `--scroll-shadow` 呈现左右滚动阴影。
 
 ---
 
@@ -122,8 +122,8 @@
 - **统一焦点环语言**：全站**可点击控件**（含 `@ui-sdk/web` 按钮/菜单/下拉触发器与自定义链接/页签）统一使用锐利实线 `:focus-visible` 焦点环（`outline: 2px solid var(--ink)`，常规 `outline-offset: 2px`，贴边行/页签 `-2px`）；**文本输入控件**（`input` / `textarea` / `input-group`）聚焦时边框切 `--ink` 并辅以克制 `2px` 轻外环（`var(--ui-ring)`），取代默认过厚的 `4px` 柔环，消除 Tab 键游走时的双套视觉割裂。
 - **无障碍与无脚本**：全局支持 `prefers-reduced-motion: reduce`、`.skip-link`、`#sr-announcer` 与 `<kbd class="kbd">`；核心浏览与提交流程无脚本仍完整可用。
 - **四档断点降级（`responsive.css`）**：`≤ 1279px` 详情双栏转纵向单栏；`≤ 1160px` 文档右侧 TOC 转抽屉；`≤ 960px` 解除 `100dvh` 锁定、Triage 切单屏 Master/Detail、文档侧栏入抽屉、设置与定义表转单列；`≤ 640px` 顶栏次级入口收进更多菜单、Lightbox 铺满视口、压缩行号与 Diff 槽宽。
-- **打印契约（`print.css`）**：强制纯白黑字高对比度与 `pt` 字阶、清零阴影；隐藏导航/筛选/表单/弹层/操作控件并自动展开历史折叠面板；对状态点、`.tag--sev-0`、Alert、决策卡、原文高亮与 Diff 启用 `print-color-adjust: exact`；标题防孤行（`break-after: avoid`），卡片/表格行/记录防截断（`break-inside: avoid`）。
-- **CLI 隔离边界**：`src/cli/` 的 Ink 终端界面与 Web 视觉系统完全隔离，色彩与符号统一收口于 `src/cli/ui/theme.ts`。
+- **打印契约（`print.css`）与离线报告**：`print.css` 设定 `@page` 页边距与右下角页码（`counter(page) / counter(pages)`），强制纯白黑字高对比度与 `pt` 字阶、清零阴影；隐藏导航/筛选/表单/弹层/Toast/拖拽条/复制按钮/自动补全等交互控件并自动展开历史折叠面板，将相对时间还原为 `YYYY-MM-DD HH:mm`；对状态点、`.tag--sev-0`、Alert、决策卡、原文高亮与 Diff 启用 `print-color-adjust: exact`；标题防孤行（`break-after: avoid`），`.zero-inbox`/`.code-block`/`.decision-card`/表格行/记录防截断（`break-inside: avoid`）。离线单文件 HTML 纪要（`/export.html`、`--format html`）复用同等单色排版且零脚本、零外链。
+- **CLI 对齐边界**：`src/cli/` 的 Ink 终端界面与 Web 共享同一瑞士单色克制美学（主强调中性加粗，彩色仅用于语义状态），色彩与符号（1/8 亚像素进度条 `▏▎▍▌▋▊▉█`、安全 OSC 8 超链接、`NO_COLOR` 支持）统一收口于 `src/cli/ui/theme.ts`，`Callout` / `CredentialCard` 采用左侧竖线 `│`，`DataTable` 在 `< 80` 列时自动切换堆叠卡片。
 
 ---
 
@@ -137,3 +137,11 @@
 4. **双主题与对比度**：浅色与深色下文字 `≥ 4.5:1`、深色浮层边框清晰不粘连、`--dot-open` 未作浅色底正文色。
 5. **统一焦点与状态完整**：Tab 导航全站焦点环风格一致；`loading`/`disabled`/`invalid`/`read-only` 符合状态矩阵；支持 `prefers-reduced-motion` 与无脚本降级。
 6. **响应式与打印**：覆盖 `1279px` / `960px` / `640px` 断点无溢出；新增交互控件已在 `print.css` 隐藏，新增内容块具备防断页保护。
+7. **自动化门禁**：`src/web/styles.contract.test.ts` 在 `npm test` 中自动检查零裸色、`C = 0` 中性色、圆角/动效上限与打印隐藏规则。
+
+### Anti-Patterns（常见退化反例）
+
+- 在顶栏右侧重新堆叠零散独立图标按钮或冗余进度条，破坏 3 锚点克制布局。
+- 在 `.queue-item` 单行同时渲染 3 个以上同权重彩色/描边药丸。
+- 使用会导致页面上下跳动的顶部横幅替代轻量 Toast，或在 Toast 中使用高饱和彩色背景。
+- 在业务 CSS 中手写 `#hex` / `rgba()` / `oklch()` 裸色，或 `> 3px` 圆角、`> 200ms` 过渡。

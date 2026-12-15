@@ -1,10 +1,15 @@
 import { parseArgs } from "node:util";
-import type { ExportFilter, ExportFilterStatus } from "../export.js";
+import type { ExportFilter, ExportFilterStatus, ExportFormat } from "../export.js";
+import { SORT_ORDERS, type SortOrder } from "../query-filter.js";
 
 export const KNOWN_COMMANDS = [
   "init",
   "serve",
   "check",
+  "status",
+  "list",
+  "show",
+  "diff",
   "export",
   "backup",
   "ack",
@@ -108,12 +113,21 @@ const CLI_OPTIONS = {
   "expires-days": { type: "string" },
   strict: { type: "boolean" },
   prd: { type: "boolean" },
+  watch: { type: "boolean" },
+  "with-db": { type: "boolean" },
+  atomic: { type: "boolean" },
   json: { type: "boolean" },
   status: { type: "string" },
   group: { type: "string" },
   applied: { type: "string" },
   severity: { type: "string" },
+  assignee: { type: "string" },
+  sort: { type: "string" },
+  limit: { type: "string" },
+  rev: { type: "string" },
+  base: { type: "string" },
   q: { type: "string" },
+  "self-contained": { type: "boolean" },
   help: { type: "boolean", short: "h" },
 } as const;
 
@@ -149,11 +163,39 @@ const COMMAND_ALLOWED_OPTIONS: Record<KnownCommand, ReadonlySet<CliOptionName>> 
     "mcp-token",
     "help",
   ]),
-  check: new Set(["config", "strict", "prd", "json", "help"]),
-  export: new Set(["config", "output", "status", "group", "applied", "severity", "q", "help"]),
+  check: new Set(["config", "strict", "prd", "watch", "with-db", "json", "help"]),
+  status: new Set(["config", "json", "help"]),
+  list: new Set([
+    "config",
+    "status",
+    "group",
+    "applied",
+    "severity",
+    "assignee",
+    "q",
+    "sort",
+    "limit",
+    "json",
+    "help",
+  ]),
+  show: new Set(["config", "json", "help"]),
+  diff: new Set(["config", "rev", "base", "json", "help"]),
+  export: new Set([
+    "config",
+    "output",
+    "format",
+    "self-contained",
+    "status",
+    "group",
+    "applied",
+    "severity",
+    "assignee",
+    "q",
+    "help",
+  ]),
   backup: new Set(["config", "json", "help"]),
-  ack: new Set(["config", "clarification", "by", "note", "input", "json", "help"]),
-  reopen: new Set(["config", "clarification", "by", "note", "input", "json", "help"]),
+  ack: new Set(["config", "clarification", "by", "note", "input", "atomic", "json", "help"]),
+  reopen: new Set(["config", "clarification", "by", "note", "input", "atomic", "json", "help"]),
   mcp: new Set([
     "config",
     "write",
@@ -213,12 +255,21 @@ export interface ParsedCliArgs {
     "expires-days"?: string;
     strict?: boolean;
     prd?: boolean;
+    watch?: boolean;
+    "with-db"?: boolean;
+    atomic?: boolean;
     json?: boolean;
     status?: string;
     group?: string;
     applied?: string;
     severity?: string;
+    assignee?: string;
+    sort?: string;
+    limit?: string;
+    rev?: string;
+    base?: string;
     q?: string;
+    "self-contained"?: boolean;
     help?: boolean;
   };
   positionals: string[];
@@ -306,20 +357,24 @@ const VALID_EXPORT_STATUSES = new Set<ExportFilterStatus>([
   "awaiting",
 ]);
 
-export function parseExportFilterOptions(values: {
-  status?: string;
-  group?: string;
-  applied?: string;
-  severity?: string;
-  q?: string;
-}): ExportFilter | undefined {
+export function parseExportFilterOptions(
+  values: {
+    status?: string;
+    group?: string;
+    applied?: string;
+    severity?: string;
+    assignee?: string;
+    q?: string;
+  },
+  command = "export",
+): ExportFilter | undefined {
   let status: ExportFilterStatus | undefined;
   if (values.status !== undefined) {
     const normalized = values.status.trim() as ExportFilterStatus;
     if (!VALID_EXPORT_STATUSES.has(normalized)) {
       throw new UsageError(
         `无效的 --status：${values.status}（须为 all/pending/open/clarified/stale/awaiting 之一）`,
-        { command: "export" },
+        { command },
       );
     }
     status = normalized;
@@ -329,11 +384,49 @@ export function parseExportFilterOptions(values: {
     const normalized = values.applied.trim().toLowerCase();
     if (normalized === "true" || normalized === "1") applied = true;
     else if (normalized === "false" || normalized === "0") applied = false;
-    else throw new UsageError("--applied 须为 true 或 false", { command: "export" });
+    else throw new UsageError("--applied 须为 true 或 false", { command });
   }
   const group = values.group?.trim() || undefined;
   const severity = values.severity?.trim() || undefined;
+  const assignee = values.assignee?.trim() || undefined;
   const q = values.q?.trim() || undefined;
-  if (!status && !group && applied === undefined && !severity && !q) return undefined;
-  return { status, group, applied, severity, q };
+  if (!status && !group && applied === undefined && !severity && !assignee && !q) return undefined;
+  return { status, group, applied, severity, assignee, q };
+}
+
+export function parseListSortAndLimit(values: { sort?: string; limit?: string }): {
+  sort?: SortOrder;
+  limit?: number;
+} {
+  let sort: SortOrder | undefined;
+  if (values.sort !== undefined) {
+    const normalized = values.sort.trim() as SortOrder;
+    if (!(SORT_ORDERS as readonly string[]).includes(normalized)) {
+      throw new UsageError(`无效的 --sort：${values.sort}（须为 ${SORT_ORDERS.join("/")} 之一）`, {
+        command: "list",
+      });
+    }
+    sort = normalized;
+  }
+  let limit: number | undefined;
+  if (values.limit !== undefined) {
+    if (!/^[1-9]\d*$/.test(values.limit.trim()) || Number(values.limit) > 500) {
+      throw new UsageError("--limit 须为 1–500 之间的正整数", { command: "list" });
+    }
+    limit = Number(values.limit.trim());
+  }
+  return { sort, limit };
+}
+
+const VALID_EXPORT_FORMATS = new Set<ExportFormat>(["md", "json", "csv", "html"]);
+
+export function parseExportFormat(raw: string | undefined): ExportFormat {
+  if (raw === undefined) return "md";
+  const normalized = raw.trim().toLowerCase() as ExportFormat;
+  if (!VALID_EXPORT_FORMATS.has(normalized)) {
+    throw new UsageError(`无效的 --format：${raw}（须为 md/json/csv/html 之一）`, {
+      command: "export",
+    });
+  }
+  return normalized;
 }

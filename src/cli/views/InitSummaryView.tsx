@@ -8,6 +8,9 @@ export interface InitSummaryViewProps {
 }
 
 export function InitSummaryView({ result }: InitSummaryViewProps) {
+  const dbPattern = result.database.startsWith("/")
+    ? "data/spec-clarify.db*"
+    : `${result.database}*`;
   const checklist: Array<{ label: string; detail: string }> = [
     { label: "配置文件", detail: `已创建 ${result.configFile}` },
     {
@@ -22,12 +25,12 @@ export function InitSummaryView({ result }: InitSummaryViewProps) {
   if (result.gitignoreStatus === "created") {
     checklist.push({
       label: ".gitignore",
-      detail: `已创建并忽略 data/spec-clarify.db*（${result.gitignorePath}）`,
+      detail: `已创建并忽略 ${dbPattern}（${result.gitignorePath}）`,
     });
   } else if (result.gitignoreStatus === "updated") {
     checklist.push({
       label: ".gitignore",
-      detail: `已追加忽略 data/spec-clarify.db*（${result.gitignorePath}）`,
+      detail: `已追加忽略 ${dbPattern}（${result.gitignorePath}）`,
     });
   } else if (result.gitignoreStatus === "already_covered") {
     checklist.push({ label: ".gitignore", detail: "已包含本地数据库忽略规则" });
@@ -109,7 +112,7 @@ export function InitSummaryView({ result }: InitSummaryViewProps) {
 
       {result.gitignoreStatus === "skipped" ? (
         <Callout variant="warning" title="建议忽略本地数据库" marginTop={1}>
-          <Text>建议在 .gitignore 中添加 data/spec-clarify.db* 以免误提交本地 SQLite 数据库。</Text>
+          <Text>{`建议在 .gitignore 中添加 ${dbPattern} 以免误提交本地 SQLite 数据库。`}</Text>
         </Callout>
       ) : null}
 

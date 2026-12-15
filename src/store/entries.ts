@@ -21,6 +21,7 @@ export interface Resolution {
   clarificationId: number;
   action: ResolutionAction;
   actor: string;
+  by?: { id: number; username: string; displayName: string; role: Role };
   note: string;
   createdAt: string;
 }
@@ -29,6 +30,8 @@ export interface NewResolution {
   itemId: string;
   action: ResolutionAction;
   actor: string;
+  /** Optional authenticated user ID when resolved via Web or bound MCP account. */
+  userId?: number;
   note?: string;
   /** Optional optimistic check: must match the item's current latest clarification ID. */
   clarificationId?: number;
@@ -313,12 +316,17 @@ function toDiscussionAck(row: Row): DiscussionAck {
     createdAt: String(row.created_at),
   };
 }
+const SELECT_RESOLUTION = `SELECT r.id, r.item_id, r.clarification_id, r.action, r.actor, r.user_id, r.note, r.created_at,
+  u.username AS by_username, u.display_name AS by_display_name, u.role AS by_role
+  FROM resolutions r
+  LEFT JOIN users u ON u.id = r.user_id`;
+
 function toResolution(row: Row): Resolution {
   const action = String(row.action);
   if (action !== "applied" && action !== "reopened") {
     throw new Error(`Unknown resolution action ${action}`);
   }
-  return {
+  const resolution: Resolution = {
     id: Number(row.id),
     itemId: String(row.item_id),
     clarificationId: Number(row.clarification_id),
@@ -327,6 +335,22 @@ function toResolution(row: Row): Resolution {
     note: String(row.note),
     createdAt: String(row.created_at),
   };
+  if (
+    row.user_id !== null &&
+    row.user_id !== undefined &&
+    row.by_username !== null &&
+    row.by_username !== undefined
+  ) {
+    const byRole = String(row.by_role);
+    if (!isRole(byRole)) throw new Error(`Unknown role ${byRole}`);
+    resolution.by = {
+      id: Number(row.user_id),
+      username: String(row.by_username),
+      displayName: String(row.by_display_name),
+      role: byRole,
+    };
+  }
+  return resolution;
 }
 
 function toAssignment(row: Row): ItemAssignment {
@@ -377,6 +401,12 @@ export class EntryStore {
         if (row && Number(row.id) !== entry.baseClarificationId) {
           await tx.rollback();
           return { ok: false, latest: toEntry(row) };
+        }
+        if (!row && entry.baseClarificationId !== undefined && entry.baseClarificationId !== 0) {
+          await tx.rollback();
+          throw new Error(
+            `Invalid base clarification ${entry.baseClarificationId} for unclarified item ${entry.itemId}`,
+          );
         }
       }
       if (entry.replyToId !== undefined) {
@@ -524,6 +554,24 @@ export class EntryStore {
     return result.rows.map(toEntry);
   }
 
+  async entriesForMany(itemIds: readonly string[]): Promise<Map<string, Entry[]>> {
+    const unique = [...new Set(itemIds)];
+    const map = new Map<string, Entry[]>();
+    if (unique.length === 0) return map;
+    const placeholders = unique.map(() => "?").join(", ");
+    const result = await this.client.execute({
+      sql: `${SELECT} WHERE entries.item_id IN (${placeholders}) ORDER BY entries.item_id, entries.id`,
+      args: unique,
+    });
+    for (const row of result.rows) {
+      const entry = toEntry(row);
+      const list = map.get(entry.itemId);
+      if (list) list.push(entry);
+      else map.set(entry.itemId, [entry]);
+    }
+    return map;
+  }
+
   async all(): Promise<Entry[]> {
     const result = await this.client.execute(`${SELECT} ORDER BY entries.item_id, entries.id`);
     return result.rows.map(toEntry);
@@ -551,18 +599,22 @@ export class EntryStore {
         return { ok: false, reason: "stale_item", latest: toEntry(latestRow) };
       }
       const inserted = await tx.execute({
-        sql: `INSERT INTO resolutions (item_id, clarification_id, action, actor, note, created_at)
-              VALUES (?, ?, ?, ?, ?, ?) RETURNING *`,
+        sql: `INSERT INTO resolutions (item_id, clarification_id, action, actor, user_id, note, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         args: [
           input.itemId,
           clarificationId,
           input.action,
           input.actor.trim() || "cli",
+          input.userId ?? null,
           input.note?.trim() ?? "",
           now.toISOString(),
         ],
       });
-      const row = inserted.rows[0];
+      const insertedId = inserted.rows[0]?.id;
+      const row = (
+        await tx.execute({ sql: `${SELECT_RESOLUTION} WHERE r.id = ?`, args: [insertedId ?? null] })
+      ).rows[0];
       await tx.commit();
       if (!row) throw new Error("INSERT returned no row");
       return { ok: true, resolution: toResolution(row) };
@@ -632,18 +684,25 @@ export class EntryStore {
       for (const item of checked) {
         if (!item.ok) continue;
         const inserted = await tx.execute({
-          sql: `INSERT INTO resolutions (item_id, clarification_id, action, actor, note, created_at)
-                VALUES (?, ?, ?, ?, ?, ?) RETURNING *`,
+          sql: `INSERT INTO resolutions (item_id, clarification_id, action, actor, user_id, note, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
           args: [
             item.input.itemId,
             item.clarificationId,
             item.input.action,
             item.input.actor.trim() || "cli",
+            item.input.userId ?? null,
             item.input.note?.trim() ?? "",
             nowIso,
           ],
         });
-        const row = inserted.rows[0];
+        const insertedId = inserted.rows[0]?.id;
+        const row = (
+          await tx.execute({
+            sql: `${SELECT_RESOLUTION} WHERE r.id = ?`,
+            args: [insertedId ?? null],
+          })
+        ).rows[0];
         if (!row) throw new Error("INSERT returned no row");
         results.push({ ok: true, resolution: toResolution(row) });
       }
@@ -659,14 +718,14 @@ export class EntryStore {
 
   async resolutionsFor(itemId: string): Promise<Resolution[]> {
     const result = await this.client.execute({
-      sql: `SELECT * FROM resolutions WHERE item_id = ? ORDER BY id`,
+      sql: `${SELECT_RESOLUTION} WHERE r.item_id = ? ORDER BY r.id`,
       args: [itemId],
     });
     return result.rows.map(toResolution);
   }
 
   async allResolutions(): Promise<Resolution[]> {
-    const result = await this.client.execute(`SELECT * FROM resolutions ORDER BY item_id, id`);
+    const result = await this.client.execute(`${SELECT_RESOLUTION} ORDER BY r.item_id, r.id`);
     return result.rows.map(toResolution);
   }
 
@@ -728,13 +787,60 @@ export class EntryStore {
     return result.rows.map(toDiscussionAck);
   }
 
+  async discussionAcksForMany(itemIds: readonly string[]): Promise<Map<string, DiscussionAck[]>> {
+    const unique = [...new Set(itemIds)];
+    const map = new Map<string, DiscussionAck[]>();
+    if (unique.length === 0) return map;
+    const placeholders = unique.map(() => "?").join(", ");
+    const result = await this.client.execute({
+      sql: `${SELECT_ACK} WHERE da.item_id IN (${placeholders}) ORDER BY da.item_id, da.id`,
+      args: unique,
+    });
+    for (const row of result.rows) {
+      const ack = toDiscussionAck(row);
+      const list = map.get(ack.itemId);
+      if (list) list.push(ack);
+      else map.set(ack.itemId, [ack]);
+    }
+    return map;
+  }
+
+  async resolutionsForMany(itemIds: readonly string[]): Promise<Map<string, Resolution[]>> {
+    const unique = [...new Set(itemIds)];
+    const map = new Map<string, Resolution[]>();
+    if (unique.length === 0) return map;
+    const placeholders = unique.map(() => "?").join(", ");
+    const result = await this.client.execute({
+      sql: `${SELECT_RESOLUTION} WHERE r.item_id IN (${placeholders}) ORDER BY r.item_id, r.id`,
+      args: unique,
+    });
+    for (const row of result.rows) {
+      const res = toResolution(row);
+      const list = map.get(res.itemId);
+      if (list) list.push(res);
+      else map.set(res.itemId, [res]);
+    }
+    return map;
+  }
+
   async allDiscussionAcks(): Promise<DiscussionAck[]> {
     const result = await this.client.execute(`${SELECT_ACK} ORDER BY da.item_id, da.id`);
     return result.rows.map(toDiscussionAck);
   }
 
-  /** Appends an assignment or unassignment record for an item. */
+  /** Appends an assignment or unassignment record for an item (deduplicating no-op re-assignments). */
   async assignItem(input: NewItemAssignment, now = new Date()): Promise<ItemAssignment> {
+    const latestRes = await this.client.execute({
+      sql: `${SELECT_ASSIGNMENT} WHERE ia.item_id = ? ORDER BY ia.id DESC LIMIT 1`,
+      args: [input.itemId],
+    });
+    const latestRow = latestRes.rows[0];
+    if (latestRow) {
+      const latest = toAssignment(latestRow);
+      if ((latest.assignee?.id ?? null) === input.assigneeUserId) {
+        return latest;
+      }
+    }
     const inserted = await this.client.execute({
       sql: `INSERT INTO item_assignments (item_id, assignee_user_id, assigned_by_user_id, created_at)
             VALUES (?, ?, ?, ?) RETURNING id`,
@@ -756,10 +862,28 @@ export class EntryStore {
     return result.rows.map(toAssignment);
   }
 
+  async allAssignments(): Promise<ItemAssignment[]> {
+    const result = await this.client.execute(`${SELECT_ASSIGNMENT} ORDER BY ia.id`);
+    return result.rows.map(toAssignment);
+  }
+
   async latestAssignments(): Promise<Map<string, ItemAssignment>> {
     const result = await this.client.execute(
       `${SELECT_ASSIGNMENT} WHERE ia.id IN (SELECT MAX(id) FROM item_assignments GROUP BY item_id)`,
     );
+    return new Map(result.rows.map((row) => [String(row.item_id), toAssignment(row)]));
+  }
+
+  async latestAssignmentsForMany(itemIds: readonly string[]): Promise<Map<string, ItemAssignment>> {
+    const unique = [...new Set(itemIds)];
+    if (unique.length === 0) return new Map();
+    const placeholders = unique.map(() => "?").join(", ");
+    const result = await this.client.execute({
+      sql: `${SELECT_ASSIGNMENT} WHERE ia.id IN (
+        SELECT MAX(id) FROM item_assignments WHERE item_id IN (${placeholders}) GROUP BY item_id
+      )`,
+      args: unique,
+    });
     return new Map(result.rows.map((row) => [String(row.item_id), toAssignment(row)]));
   }
 
@@ -802,7 +926,7 @@ export class EntryStore {
         GROUP BY entries.item_id`),
       this.client.execute(`${SELECT} WHERE entries.id IN (
           SELECT MAX(id) FROM entries WHERE kind = 'clarification' GROUP BY item_id)`),
-      this.client.execute(`SELECT * FROM resolutions WHERE id IN (
+      this.client.execute(`${SELECT_RESOLUTION} WHERE r.id IN (
           SELECT MAX(id) FROM resolutions GROUP BY item_id)`),
       this.client.execute(`${SELECT_ACK} WHERE da.id IN (
           SELECT MAX(id) FROM discussion_acks GROUP BY item_id)`),

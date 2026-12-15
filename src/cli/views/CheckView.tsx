@@ -1,9 +1,9 @@
 import { Box, Text } from "ink";
 import { suggestAssetGlobs } from "../../assets.js";
-import { checkWorkspace, type CheckResult } from "../../check.js";
+import { checkWorkspace, type CheckDiagnostic, type CheckResult } from "../../check.js";
 import type { ProjectConfig, Workspace } from "../../project.js";
 import { Callout, DataTable } from "../ui/primitives.js";
-import { COLORS, SYMBOLS } from "../ui/theme.js";
+import { COLORS, renderProgressBar, SYMBOLS } from "../ui/theme.js";
 
 export interface CheckViewProps {
   config: ProjectConfig;
@@ -15,10 +15,15 @@ export interface CheckViewProps {
 
 const BAR_WIDTH = 14;
 
-function buildBar(count: number, maxCount: number): string {
-  if (maxCount <= 0) return SYMBOLS.barEmpty.repeat(BAR_WIDTH);
-  const filled = count === 0 ? 0 : Math.max(1, Math.round((count / maxCount) * BAR_WIDTH));
-  return SYMBOLS.barFilled.repeat(filled) + SYMBOLS.barEmpty.repeat(BAR_WIDTH - filled);
+function summarizeDiagnosticCodes(diags: readonly CheckDiagnostic[]): string {
+  const counts = new Map<string, number>();
+  for (const diag of diags) {
+    counts.set(diag.code, (counts.get(diag.code) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([code, count]) => `${code} ×${count}`)
+    .join(" · ");
 }
 
 export function CheckView({ config, configPath, workspace, result, strict }: CheckViewProps) {
@@ -81,7 +86,7 @@ export function CheckView({ config, configPath, workspace, result, strict }: Che
   const rows = groupRows.map(({ group, count }) => {
     const sourceTitle = reviewTitleByPath.get(group.source) ?? group.source;
     const groupName = showSource ? group.label : group.title;
-    const bar = buildBar(count, maxCount);
+    const bar = renderProgressBar(count, maxCount, BAR_WIDTH);
     return {
       ...(showSource
         ? { source: { text: sourceTitle, node: <Text dimColor>{sourceTitle}</Text> } }
@@ -138,7 +143,12 @@ export function CheckView({ config, configPath, workspace, result, strict }: Che
             </Box>
           ))}
           {errorDiags.length > 20 ? (
-            <Text dimColor>{`  … 其余 ${errorDiags.length - 20} 项请加 --json 查看完整输出`}</Text>
+            <Box flexDirection="column">
+              <Text
+                dimColor
+              >{`  … 其余 ${errorDiags.length - 20} 项请加 --json 查看完整输出`}</Text>
+              <Text dimColor>{`  按类型统计：${summarizeDiagnosticCodes(errorDiags)}`}</Text>
+            </Box>
           ) : null}
         </Callout>
       ) : null}
@@ -154,9 +164,12 @@ export function CheckView({ config, configPath, workspace, result, strict }: Che
             </Box>
           ))}
           {warningDiags.length > 20 ? (
-            <Text
-              dimColor
-            >{`  … 其余 ${warningDiags.length - 20} 项请加 --json 查看完整输出`}</Text>
+            <Box flexDirection="column">
+              <Text
+                dimColor
+              >{`  … 其余 ${warningDiags.length - 20} 项请加 --json 查看完整输出`}</Text>
+              <Text dimColor>{`  按类型统计：${summarizeDiagnosticCodes(warningDiags)}`}</Text>
+            </Box>
           ) : null}
         </Callout>
       ) : null}
