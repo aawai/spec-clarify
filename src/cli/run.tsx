@@ -1,10 +1,17 @@
+import { watch } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { serve } from "@hono/node-server";
 import { render, Text } from "ink";
 import { generatePassword, hashPassword, MIN_PASSWORD_LENGTH } from "../auth.js";
-import { checkWorkspace } from "../check.js";
-import { renderExport } from "../export.js";
+import { exportProject } from "./export.js";
+import {
+  runCheckWorkspace,
+  runDiffQuery,
+  runListQuery,
+  runShowQuery,
+  runStatusQuery,
+} from "./inspect.js";
 import {
   defaultInitAnswers,
   executeInit,
@@ -31,6 +38,8 @@ import { parseTrustedOrigins } from "../web/security.js";
 import {
   type ParsedCliArgs,
   parseExportFilterOptions,
+  parseExportFormat,
+  parseListSortAndLimit,
   parsePort,
   suggestCommand,
   UsageError,
@@ -39,14 +48,16 @@ import {
 import { COMMAND_HELP } from "./help-data.js";
 import { printView } from "./render.js";
 import { checkSkill, installSkill } from "./skill.js";
-import { SYMBOLS } from "./ui/theme.js";
+import { COLORS, SYMBOLS } from "./ui/theme.js";
 import { getLanAddresses } from "./ui/width.js";
+import { BackupView } from "./views/BackupView.js";
 import { CheckView } from "./views/CheckView.js";
 import { RuntimeErrorView, UsageErrorView } from "./views/ErrorView.js";
 import { ExportView } from "./views/ExportView.js";
 import { CommandHelpView, GlobalHelpView } from "./views/HelpView.js";
 import { InitSummaryView } from "./views/InitSummaryView.js";
 import { InitWizard } from "./views/InitWizard.js";
+import { DiffView, ListView, ShowView, StatusView } from "./views/InspectView.js";
 import {
   type ResolutionFailureItem,
   ResolutionFailureView,
@@ -55,6 +66,7 @@ import {
 } from "./views/ResolutionView.js";
 import { ServeBannerView, ServeShutdownView } from "./views/ServeView.js";
 import { SkillCheckView, SkillInstallView, SkillLegacyWarningView } from "./views/SkillView.js";
+import { TokenCreatedView, TokenListView, TokenRevokedView } from "./views/TokenView.js";
 import {
   UserCreatedView,
   UserListView,
@@ -408,26 +420,185 @@ export async function runUiCommand(parsed: ParsedCliArgs): Promise<void> {
     }
 
     case "check": {
-      const config = await getConfig();
-      const workspace = await loadWorkspace(config);
       const prd = Boolean(values.prd);
-      const report = checkWorkspace(config, workspace, { prd });
+      const withDb = Boolean(values["with-db"]);
       const strict = Boolean(values.strict);
-      if (values.json) {
-        writeJson({ configPath, strict, prd, ...report });
-      } else {
-        printView(
-          <CheckView
-            config={config}
-            configPath={configPath}
-            workspace={workspace}
-            result={report}
-            strict={strict}
-          />,
-        );
+      const runOnce = async () => {
+        const {
+          config,
+          workspace,
+          result: report,
+          dbExists,
+        } = await runCheckWorkspace(configPath, {
+          prd,
+          withDb,
+        });
+        if (values.json) {
+          writeJson({
+            configPath,
+            strict,
+            prd,
+            withDb,
+            ...(withDb ? { dbExists } : {}),
+            ...report,
+          });
+        } else {
+          printView(
+            <CheckView
+              config={config}
+              configPath={configPath}
+              workspace={workspace}
+              result={report}
+              strict={strict}
+            />,
+          );
+          if (withDb && !dbExists) {
+            printView(
+              <Text dimColor>
+                {`${SYMBOLS.info} 数据库尚不存在（${config.databasePath}），已跳过数据库比对检查。`}
+              </Text>,
+              process.stderr,
+            );
+          }
+        }
+        return strict ? report.strictOk : report.ok;
+      };
+
+      if (values.watch) {
+        if (values.json) {
+          throw new UsageError("--watch 与 --json 不能同时使用", { command: "check" });
+        }
+        const watchDir = dirname(resolve(configPath));
+        const runWatchCycle = async () => {
+          if (process.stdout.isTTY) process.stdout.write("\x1bc");
+          try {
+            const ok = await runOnce();
+            process.exitCode = ok ? 0 : 1;
+          } catch (err) {
+            renderCliError(err);
+          }
+          printView(
+            <Text dimColor>{`${SYMBOLS.info} 正在监听 ${watchDir} 变更（按 Ctrl+C 退出）…`}</Text>,
+            process.stderr,
+          );
+        };
+        await runWatchCycle();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let running = false;
+        let pending = false;
+        const trigger = () => {
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(async () => {
+            timer = undefined;
+            if (running) {
+              pending = true;
+              return;
+            }
+            running = true;
+            try {
+              await runWatchCycle();
+            } finally {
+              running = false;
+              if (pending) {
+                pending = false;
+                trigger();
+              }
+            }
+          }, 200);
+        };
+        const watcher = watch(watchDir, { recursive: true }, (_event, filename) => {
+          if (
+            filename &&
+            (filename.includes(".git") ||
+              filename.endsWith(".db") ||
+              filename.endsWith(".db-wal") ||
+              filename.endsWith(".db-shm"))
+          ) {
+            return;
+          }
+          trigger();
+        });
+        await new Promise<void>((resolveDone) => {
+          const stop = () => {
+            if (timer) clearTimeout(timer);
+            watcher.close();
+            resolveDone();
+          };
+          process.once("SIGINT", stop);
+          process.once("SIGTERM", stop);
+        });
+        return;
       }
-      if (strict ? !report.strictOk : !report.ok) {
-        process.exitCode = 1;
+
+      const ok = await runOnce();
+      if (!ok) process.exitCode = 1;
+      return;
+    }
+
+    case "status": {
+      const result = await runStatusQuery(configPath);
+      if (values.json) {
+        writeJson({
+          projectTitle: result.projectTitle,
+          summary: result.summary,
+          groups: result.groups,
+          removedItemIds: result.removedItemIds,
+        });
+      } else {
+        printView(<StatusView result={result} />, process.stdout);
+      }
+      return;
+    }
+
+    case "list": {
+      const filter = parseExportFilterOptions(values, "list");
+      const { sort, limit } = parseListSortAndLimit(values);
+      const result = await runListQuery(configPath, { ...filter, sort, limit });
+      if (values.json) {
+        writeJson(result);
+      } else {
+        printView(<ListView result={result} />, process.stdout);
+      }
+      return;
+    }
+
+    case "show": {
+      const ids = args.map((id) => id.trim()).filter(Boolean);
+      if (ids.length === 0) {
+        throw new UsageError("请指定至少一个条目编号：spec-clarify show <编号...>", {
+          command: "show",
+        });
+      }
+      const result = await runShowQuery(configPath, ids);
+      if (values.json) {
+        writeJson(result);
+      } else {
+        if (result.items.length > 0) {
+          printView(<ShowView items={result.items} />, process.stdout);
+        }
+        if (result.notFound.length > 0) {
+          printView(
+            <Text color={COLORS.warning}>
+              {`${SYMBOLS.fail} 未找到条目：${result.notFound.join("、")}`}
+            </Text>,
+            process.stderr,
+          );
+        }
+      }
+      if (result.items.length === 0 && result.notFound.length > 0) process.exitCode = 1;
+      return;
+    }
+
+    case "diff": {
+      const result = await runDiffQuery(configPath, {
+        path: args[0]?.trim() || undefined,
+        rev: values.rev?.trim() || undefined,
+        base: values.base?.trim() || undefined,
+      });
+      if (values.json) {
+        writeJson(result.diff ?? result.documents);
+      } else {
+        printView(<DiffView diff={result.diff} documents={result.documents} />, process.stdout);
       }
       return;
     }
@@ -445,9 +616,11 @@ export async function runUiCommand(parsed: ParsedCliArgs): Promise<void> {
         writeJson(result);
       } else {
         printView(
-          <Text color="green">
-            {`${SYMBOLS.ok} 已完成在线热备：${result.destination}（${result.bytes} B）`}
-          </Text>,
+          <BackupView
+            source={result.source}
+            destination={result.destination}
+            bytes={result.bytes}
+          />,
           process.stdout,
         );
       }
@@ -456,39 +629,25 @@ export async function runUiCommand(parsed: ParsedCliArgs): Promise<void> {
 
     case "export": {
       const filter = parseExportFilterOptions(values);
-      const config = await getConfig();
-      const { review, reviews } = await loadWorkspace(config);
-      const client = await openDatabaseIfExists(config.databasePath);
-      let markdown: string;
-      try {
-        const entries = client ? new EntryStore(client) : undefined;
-        markdown = renderExport({
-          title: config.title,
-          sources: reviews.map((doc) => doc.path),
-          review,
-          entries: entries ? await entries.all() : [],
-          activity: entries ? await entries.activity() : new Map(),
-          resolutions: entries ? await entries.allResolutions() : [],
-          discussionAcks: entries ? await entries.allDiscussionAcks() : [],
-          generatedAt: new Date(),
-          filter,
-        });
-      } finally {
-        client?.close();
-      }
+      const format = parseExportFormat(values.format);
+      const { content, itemCount } = await exportProject(configPath, {
+        filter,
+        format,
+        selfContained: Boolean(values["self-contained"]),
+      });
       if (values.output) {
         await mkdir(dirname(values.output), { recursive: true });
-        await writeFile(values.output, markdown);
+        await writeFile(values.output, content);
         printView(
           <ExportView
             outputPath={values.output}
-            itemCount={review.items.length}
-            byteLength={Buffer.byteLength(markdown, "utf8")}
+            itemCount={itemCount}
+            byteLength={Buffer.byteLength(content, "utf8")}
           />,
           process.stderr,
         );
       } else {
-        process.stdout.write(markdown);
+        process.stdout.write(content);
       }
       return;
     }
@@ -509,8 +668,51 @@ export async function runUiCommand(parsed: ParsedCliArgs): Promise<void> {
 
       const succeeded: ResolutionSuccessItem[] = [];
       const failed: ResolutionFailureItem[] = [];
+      let atomicRolledBack = false;
 
       await withStores(config, async ({ entries }) => {
+        if (values.atomic) {
+          const batch = await entries.resolveBatchAtomic(
+            targets.map((target) => ({
+              itemId: target.itemId,
+              action,
+              actor,
+              note: target.note ?? defaultNote,
+              clarificationId: target.clarificationId,
+              itemDigest: itemById.get(target.itemId)?.digest,
+            })),
+          );
+          atomicRolledBack = !batch.committed;
+          for (let idx = 0; idx < batch.results.length; idx++) {
+            const outcome = batch.results[idx]!;
+            const itemId = targets[idx]!.itemId;
+            if (outcome.ok) {
+              succeeded.push({
+                itemId,
+                clarificationId: outcome.resolution.clarificationId,
+              });
+            } else if (outcome.reason === "no_clarification") {
+              failed.push({ itemId, message: "条目尚未澄清" });
+            } else if (outcome.reason === "stale_item") {
+              failed.push({
+                itemId,
+                message: "条目内容已变更（需复核），请待重新确认澄清后再操作",
+              });
+            } else if (outcome.reason === "aborted") {
+              failed.push({
+                itemId,
+                message: "因同批其他条目校验失败而回滚",
+              });
+            } else {
+              failed.push({
+                itemId,
+                message: `最新澄清已更新为 #${outcome.latest.id}（${outcome.latest.author.displayName}），请核对`,
+              });
+            }
+          }
+          if (atomicRolledBack) succeeded.length = 0;
+          return;
+        }
         for (const target of targets) {
           const outcome = await entries.resolve({
             itemId: target.itemId,
@@ -545,12 +747,22 @@ export async function runUiCommand(parsed: ParsedCliArgs): Promise<void> {
         writeJson({
           action,
           actor,
+          ...(values.atomic ? { atomic: true, committed: !atomicRolledBack } : {}),
           totalRequested: targets.length,
           succeeded,
           failed,
         });
         if (failed.length > 0) process.exitCode = 1;
         return;
+      }
+
+      if (atomicRolledBack) {
+        printView(
+          <Text color={COLORS.error}>
+            {`${SYMBOLS.fail} 原子事务校验未通过，整批已回滚，未写入任何记录。`}
+          </Text>,
+          process.stderr,
+        );
       }
 
       if (succeeded.length > 0) {
@@ -891,14 +1103,22 @@ export async function runUiCommand(parsed: ParsedCliArgs): Promise<void> {
               ? await readPasswordFromStdin("user")
               : generatePassword();
             await users.setPassword(user.id, await hashPassword(password));
-            if (values.json) writeJson({ username, password, sessionsRevoked: true });
-            else printView(<UserPasswordResetView username={username} password={password} />);
+            if (values.json) {
+              writeJson({ username, password, sessionsRevoked: true, tokensRevoked: true });
+            } else printView(<UserPasswordResetView username={username} password={password} />);
             return;
           }
           case "role": {
             const role = extra ?? values.role ?? "";
             if (!isRole(role)) {
               throw new UsageError(`角色须为 ${ROLES.join("、")} 之一`, { command: "user" });
+            }
+            if (user.role === "admin" && !user.disabled && role !== "admin") {
+              if ((await users.countActiveAdmins()) <= 1) {
+                throw new UsageError("至少保留一名启用中的管理员，不能降级最后一个管理员账号", {
+                  command: "user",
+                });
+              }
             }
             await users.setRole(user.id, role);
             if (values.json) {
@@ -941,6 +1161,13 @@ export async function runUiCommand(parsed: ParsedCliArgs): Promise<void> {
           }
           case "disable":
           case "enable":
+            if (action === "disable" && user.role === "admin" && !user.disabled) {
+              if ((await users.countActiveAdmins()) <= 1) {
+                throw new UsageError("至少保留一名启用中的管理员，不能停用最后一个管理员账号", {
+                  command: "user",
+                });
+              }
+            }
             await users.setDisabled(user.id, action === "disable");
             if (values.json) {
               writeJson({ username, disabled: action === "disable" });
@@ -966,24 +1193,11 @@ export async function runUiCommand(parsed: ParsedCliArgs): Promise<void> {
             : all;
           if (values.json) {
             writeJson({ tokens: list });
-          } else if (list.length === 0) {
-            printView(<Text dimColor>暂无个人访问令牌。</Text>, process.stdout);
           } else {
-            for (const item of list) {
-              const state = item.revokedAt
-                ? "已吊销"
-                : item.owner.disabled
-                  ? "账号已停用"
-                  : item.expiresAt && Date.parse(item.expiresAt) <= Date.now()
-                    ? "已过期"
-                    : "有效";
-              printView(
-                <Text>
-                  {`#${item.id}  ${item.owner.username}  ${item.name}  [${item.scopes.join(",")}]  ${state}`}
-                </Text>,
-                process.stdout,
-              );
-            }
+            printView(
+              <TokenListView tokens={list} filterUser={values.user?.trim()} />,
+              process.stdout,
+            );
           }
         } finally {
           client?.close();
@@ -1047,9 +1261,14 @@ export async function runUiCommand(parsed: ParsedCliArgs): Promise<void> {
             });
           } else {
             printView(
-              <Text color="green">
-                {`${SYMBOLS.ok} 已为 ${user.username} 创建令牌 #${created.record.id}（${created.record.name}，权限：${created.record.scopes.join(",")}）\n${created.token}`}
-              </Text>,
+              <TokenCreatedView
+                id={created.record.id}
+                username={user.username}
+                name={created.record.name}
+                scopes={created.record.scopes}
+                expiresAt={created.record.expiresAt}
+                token={created.token}
+              />,
               process.stdout,
             );
           }
@@ -1072,10 +1291,7 @@ export async function runUiCommand(parsed: ParsedCliArgs): Promise<void> {
           if (values.json) {
             writeJson({ id, revoked: true });
           } else {
-            printView(
-              <Text color="green">{`${SYMBOLS.ok} 已吊销令牌 #${id}`}</Text>,
-              process.stdout,
-            );
+            printView(<TokenRevokedView id={id} />, process.stdout);
           }
         });
         return;

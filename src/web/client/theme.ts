@@ -52,6 +52,7 @@ export function initColorScheme(
 
   const controls = [...doc.querySelectorAll<ValueControlElement>("[data-theme-control]")];
   const toggles = [...doc.querySelectorAll<HTMLButtonElement>("[data-theme-toggle]")];
+  const options = [...doc.querySelectorAll<HTMLElement>("[data-theme-option]")];
   const mediaQuery = win?.matchMedia?.("(prefers-color-scheme: dark)") ?? null;
   const prefersDark = () => mediaQuery?.matches === true;
 
@@ -70,6 +71,12 @@ export function initColorScheme(
     for (const toggle of toggles) {
       toggle.dataset.themeCurrent = value;
       toggle.title = title;
+    }
+    for (const opt of options) {
+      const active = opt.dataset.themeOption === value;
+      opt.setAttribute("aria-checked", active ? "true" : "false");
+      if (active) opt.dataset.active = "true";
+      else delete opt.dataset.active;
     }
   };
 
@@ -97,6 +104,17 @@ export function initColorScheme(
       },
       { signal },
     );
+  }
+
+  for (const opt of options) {
+    const activateOption = () => {
+      const next = parseColorSchemeValue(opt.dataset.themeOption);
+      if (!next) return;
+      colorScheme.set(next, { reason: "item-press" });
+      announce?.(`外观主题已切换为${THEME_LABELS[next]}`);
+    };
+    opt.addEventListener("click", activateOption, { signal });
+    opt.addEventListener("select", activateOption, { signal });
   }
 
   mediaQuery?.addEventListener?.("change", () => syncThemeUi(colorScheme.get().value), { signal });

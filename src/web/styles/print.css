@@ -1,4 +1,13 @@
 @media print {
+  @page {
+    margin: 16mm 14mm;
+    @bottom-right {
+      content: counter(page) " / " counter(pages);
+      font-size: 8pt;
+      color: oklch(44% 0 0);
+    }
+  }
+
   :root,
   :root[data-color-scheme] {
     color-scheme: light;
@@ -56,6 +65,13 @@
   }
 
   .top-rail,
+  .rail-cmd-trigger,
+  .rail-account-menu,
+  .master-collapse-btn,
+  .split-resizer,
+  .detail-strip__sticky,
+  .code-block__copy,
+  .field-adopt-btn,
   .bare-theme,
   .skip-link,
   .group-rail,
@@ -99,10 +115,12 @@
   [data-copy-target],
   ui-dialog,
   ui-drawer,
+  ui-toast-region,
   [data-slot="menu-content"],
   [data-slot="select-content"],
   [data-slot="tooltip-content"],
   [data-slot="hover-card-content"],
+  .composer-ac,
   .kbd {
     display: none;
   }
@@ -299,6 +317,10 @@
   }
 
   .decision-card,
+  .zero-inbox,
+  .code-block,
+  .clarify-diff,
+  .doc-search-group,
   .alert,
   .field-list__item,
   .inline-thread__item,
@@ -314,6 +336,15 @@
   .diff__row {
     break-inside: avoid;
     page-break-inside: avoid;
+  }
+
+  time[data-abs-time] {
+    font-size: 0;
+  }
+
+  time[data-abs-time]::after {
+    content: attr(data-abs-time);
+    font-size: var(--text-xs);
   }
 
   p,

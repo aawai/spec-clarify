@@ -155,14 +155,18 @@ export class UserStore {
     return Number(result.rows[0]?.n ?? 0);
   }
 
-  /** Changing the password signs the user out everywhere except `keepSession`. */
-  async setPassword(id: number, passwordHash: string, keepSession?: string) {
+  /** Changing the password signs the user out everywhere except `keepSession` and revokes all PATs. */
+  async setPassword(id: number, passwordHash: string, keepSession?: string, now = new Date()) {
     await this.client.batch(
       [
         { sql: "UPDATE users SET password_hash = ? WHERE id = ?", args: [passwordHash, id] },
         {
           sql: "DELETE FROM sessions WHERE user_id = ? AND token_hash IS NOT ?",
           args: [id, keepSession ?? null],
+        },
+        {
+          sql: "UPDATE api_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+          args: [now.toISOString(), id],
         },
       ],
       "write",

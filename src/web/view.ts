@@ -1,7 +1,9 @@
 import { html } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
 import { STATUS_LABELS, type ItemStatus } from "../clarification.js";
+import { formatTime } from "../export.js";
 import { isAdmin, ROLE_LABELS, type User } from "../store/users.js";
+import { formatRelativeTime } from "./relative-time.js";
 import { CLIENT_SCRIPT, PRELOAD_FONT_HREFS, STYLESHEETS } from "./style.js";
 
 export type Html = HtmlEscapedString | Promise<HtmlEscapedString>;
@@ -40,6 +42,31 @@ export function appliedChip(): Html {
   return html`<span class="tag tag--applied">已落地</span>`;
 }
 
+export function queueAwaitingFlag(): Html {
+  return html`<span class="queue-flag queue-flag--awaiting" title="待回复"
+    ><span class="queue-flag__dot" aria-hidden="true"></span>待回复</span
+  >`;
+}
+
+export function queueAppliedFlag(): Html {
+  return html`<span class="queue-flag queue-flag--applied" title="已落地" aria-label="已落地"
+    >✓</span
+  >`;
+}
+
+export function timeTag(iso: string, opts?: { className?: string; now?: Date }): Html {
+  const abs = formatTime(iso);
+  const rel = formatRelativeTime(iso, opts?.now, abs);
+  return html`<time
+    ${opts?.className ? html`class="${opts.className}"` : ""}
+    datetime="${iso}"
+    title="${abs}"
+    data-relative-time="${iso}"
+    data-abs-time="${abs}"
+    >${rel}</time
+  >`;
+}
+
 export function severityChip(severity: string, scale: readonly string[]): Html {
   const rank = scale.indexOf(severity);
   const tone = (rank >= 0 ? SEVERITY_TONES[rank] : undefined) ?? "tag--sev-3";
@@ -48,42 +75,6 @@ export function severityChip(severity: string, scale: readonly string[]): Html {
 
 export function staleChip(label: string): Html {
   return html`<span class="tag tag--stale">${label}</span>`;
-}
-
-export function progressBar(done: number, total: number, label?: string, awaitingDone = 0): Html {
-  const safeTotal = Math.max(total, 1);
-  const totalPercent = total ? Math.round((done / total) * 100) : 0;
-  const awaitingCount = Math.max(0, Math.min(done, awaitingDone));
-  const readyDone = done - awaitingCount;
-  const readyPercent = total ? Math.round((readyDone / total) * 100) : 0;
-  const outputText =
-    awaitingCount > 0 ? `${done}/${total} · ${awaitingCount} 待回复` : `${done}/${total}`;
-  const legendTitle =
-    awaitingCount > 0
-      ? `已澄清 ${done}/${total}（${totalPercent}%），其中 ${awaitingCount} 条待回复`
-      : `已澄清 ${done}/${total}（${totalPercent}%）`;
-  return html`<ui-progress
-    class="${label ? "progress-bar--md" : "progress-bar--sm"}"
-    value="${readyDone}"
-    max="${safeTotal}"
-    title="${legendTitle}"
-    ${label ? "" : html`aria-hidden="true"`}
-  >
-    ${
-      label
-        ? html`<ui-progress-label>${label}</ui-progress-label>
-            <ui-progress-value>${outputText}</ui-progress-value>`
-        : ""
-    }
-    <ui-progress-track>
-      ${
-        awaitingCount > 0
-          ? html`<div class="progress-bar__awaiting" style="width: ${totalPercent}%"></div>`
-          : ""
-      }
-      <ui-progress-indicator style="width: ${readyPercent}%"></ui-progress-indicator>
-    </ui-progress-track>
-  </ui-progress>`;
 }
 
 export function alert(
@@ -117,8 +108,6 @@ export interface LayoutOptions {
   hideHeader?: boolean;
   /** Page kind for responsive Master-Detail visibility (`list` | `item` | `docs` | `doc` | `account`). */
   pageKind?: string;
-  /** Optional compact inline progress widget shown in the top rail on triage pages. */
-  headerProgress?: Html;
   /** Preferred color scheme from cookie (`system` | `light` | `dark`). */
   colorScheme?: ColorSchemePreference;
   /** Internal dev-only boot ID for SSE live reload. */
@@ -364,6 +353,84 @@ function confirmDialog(): Html {
   </ui-dialog>`;
 }
 
+function itemPreviewCard(): Html {
+  return html`<ui-hover-card
+    id="item-preview-card"
+    class="ref-preview-card item-preview-card"
+    delay="220"
+    close-delay="180"
+  >
+    <ui-hover-card-content
+      class="ref-preview item-preview"
+      aria-label="条目摘要预览"
+      side="bottom"
+      align="start"
+      side-offset="6"
+      collision-padding="12"
+      keep-mounted
+      hidden
+    >
+      <div class="ref-preview__head">
+        <div class="ref-preview__meta">
+          <span class="tag tag--id mono" data-item-preview-id></span>
+          <span class="item-preview__status" data-item-preview-status></span>
+          <span class="item-preview__sev" data-item-preview-sev hidden></span>
+        </div>
+        <a class="ref-preview__open" data-item-preview-open href="#">查看详情 ↗</a>
+      </div>
+      <div class="item-preview__content" data-item-preview-body></div>
+    </ui-hover-card-content>
+  </ui-hover-card>`;
+}
+
+function commandPaletteDialog(): Html {
+  return html`<ui-dialog id="command-palette" class="command-palette-dialog">
+    <ui-dialog-backdrop hidden></ui-dialog-backdrop>
+    <ui-dialog-content class="command-palette" initial-focus="#command-palette-input" hidden>
+      <ui-dialog-title class="sr-only">快速跳转命令面板</ui-dialog-title>
+      <div class="command-palette__search">
+        <svg
+          viewBox="0 0 24 24"
+          width="15"
+          height="15"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          aria-hidden="true"
+        >
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-3.5-3.5" />
+        </svg>
+        <input
+          id="command-palette-input"
+          type="search"
+          class="command-palette__input"
+          placeholder="搜索条目编号、标题、分组、文档或快捷操作…"
+          autocomplete="off"
+          spellcheck="false"
+          aria-label="搜索条目、文档或快捷操作"
+          aria-autocomplete="list"
+          aria-controls="command-palette-list"
+          data-command-input
+        />
+        <kbd class="kbd" aria-hidden="true">Esc</kbd>
+      </div>
+      <div
+        id="command-palette-list"
+        class="command-palette__list"
+        role="listbox"
+        aria-label="搜索结果"
+        data-command-list
+      ></div>
+      <div class="command-palette__foot" aria-hidden="true">
+        <span><kbd class="kbd">↑</kbd><kbd class="kbd">↓</kbd> 选择</span>
+        <span><kbd class="kbd">↵</kbd> 打开</span>
+        <span><kbd class="kbd">Esc</kbd> 关闭</span>
+      </div>
+    </ui-dialog-content>
+  </ui-dialog>`;
+}
+
 function refPreviewCard(): Html {
   return html`<ui-hover-card
     id="ref-preview-card"
@@ -373,10 +440,12 @@ function refPreviewCard(): Html {
   >
     <ui-hover-card-content
       class="ref-preview"
+      aria-label="原文预览"
       side="bottom"
       align="start"
       side-offset="6"
       collision-padding="12"
+      keep-mounted
       hidden
     >
       <div class="ref-preview__head">
@@ -400,7 +469,6 @@ export function layout(options: LayoutOptions, body: Html): Html {
     user,
     hideHeader = false,
     pageKind = "",
-    headerProgress,
     colorScheme = "system",
     devReloadId,
   } = options;
@@ -466,108 +534,49 @@ export function layout(options: LayoutOptions, body: Html): Html {
                     ${
                       user
                         ? html`<div class="top-rail__right">
-                            ${headerProgress ?? ""}
-                            <ui-tooltip class="rail-export">
-                              <ui-tooltip-trigger>
-                                <a
+                            <button
+                              type="button"
+                              class="rail-cmd-trigger"
+                              data-command-palette-trigger
+                              aria-label="快速跳转命令面板"
+                              title="快速跳转（⌘K / Ctrl+K）"
+                            >
+                              <span class="rail-cmd-trigger__label">跳转</span>
+                              <kbd class="kbd" data-mod-k aria-hidden="true">⌘K</kbd>
+                            </button>
+                            <ui-menu class="rail-export">
+                              <ui-menu-trigger>
+                                <button
+                                  type="button"
                                   class="rail-action"
                                   data-variant="ghost"
                                   data-size="sm"
-                                  href="/export.md"
-                                  >导出</a
+                                  title="导出全项目澄清记录（不受筛选条件影响）"
                                 >
-                              </ui-tooltip-trigger>
-                              <ui-tooltip-content side="bottom"
-                                >导出全项目澄清记录（不受筛选条件影响）</ui-tooltip-content
-                              >
-                            </ui-tooltip>
-                            ${
-                              pageKind === "list" || pageKind === "item"
-                                ? html`<ui-dialog id="shortcuts-dialog" class="rail-shortcuts">
-                                    <ui-dialog-trigger>
-                                      <button
-                                        type="button"
-                                        class="icon-btn"
-                                        data-variant="ghost"
-                                        aria-label="快捷键"
-                                        title="快捷键（?）"
-                                      >
-                                        ?
-                                      </button>
-                                    </ui-dialog-trigger>
-                                    <ui-dialog-backdrop hidden></ui-dialog-backdrop>
-                                    <ui-dialog-content hidden>
-                                      <div class="dialog-head">
-                                        <div>
-                                          <ui-dialog-title>快捷键</ui-dialog-title>
-                                        </div>
-                                        <ui-dialog-close>
-                                          <button
-                                            type="button"
-                                            class="icon-btn"
-                                            data-variant="ghost"
-                                            aria-label="关闭"
-                                          >
-                                            ×
-                                          </button>
-                                        </ui-dialog-close>
-                                      </div>
-                                      <div class="shortcut-sections">
-                                        <div class="shortcut-group">
-                                          <h3 class="shortcut-group__title">条目导航</h3>
-                                          <dl class="shortcut-list">
-                                            <dt><kbd class="kbd">/</kbd></dt>
-                                            <dd>聚焦搜索框</dd>
-                                            <dt>
-                                              <kbd class="kbd">J</kbd><kbd class="kbd">K</kbd>
-                                            </dt>
-                                            <dd>
-                                              上下移动条目，按 <kbd class="kbd">Enter</kbd> 打开
-                                            </dd>
-                                            <dt>
-                                              <kbd class="kbd">P</kbd><kbd class="kbd">N</kbd>
-                                            </dt>
-                                            <dd>切换上一条 / 下一条</dd>
-                                          </dl>
-                                        </div>
-                                        <div class="shortcut-group">
-                                          <h3 class="shortcut-group__title">澄清与操作</h3>
-                                          <dl class="shortcut-list">
-                                            <dt><kbd class="kbd">C</kbd></dt>
-                                            <dd>聚焦澄清或评论框</dd>
-                                            <dt><kbd class="kbd">R</kbd></dt>
-                                            <dd>聚焦评论框</dd>
-                                            <dt><kbd class="kbd" data-mod-enter>⌘↵</kbd></dt>
-                                            <dd>提交当前输入框（澄清且有下一条时自动跳转）</dd>
-                                            <dt><kbd class="kbd">?</kbd></dt>
-                                            <dd>显示快捷键</dd>
-                                          </dl>
-                                        </div>
-                                        <div class="shortcut-group">
-                                          <h3 class="shortcut-group__title">图片查看器</h3>
-                                          <dl class="shortcut-list">
-                                            <dt>
-                                              <kbd class="kbd">←</kbd><kbd class="kbd">→</kbd>
-                                            </dt>
-                                            <dd>切换上一张 / 下一张图片</dd>
-                                            <dt>
-                                              <kbd class="kbd">+</kbd><kbd class="kbd">−</kbd>
-                                            </dt>
-                                            <dd>放大 / 缩小</dd>
-                                            <dt>
-                                              <kbd class="kbd">0</kbd><kbd class="kbd">1</kbd>
-                                            </dt>
-                                            <dd>适应窗口 / 1:1 原始尺寸</dd>
-                                            <dt><kbd class="kbd">Esc</kbd></dt>
-                                            <dd>关闭查看器</dd>
-                                          </dl>
-                                        </div>
-                                      </div>
-                                    </ui-dialog-content>
-                                  </ui-dialog>`
-                                : ""
-                            }
-                            ${themeToggle(colorScheme)}
+                                  导出
+                                </button>
+                              </ui-menu-trigger>
+                              <ui-menu-content side="bottom" align="end" hidden>
+                                <ui-menu-item
+                                  ><a href="/export.md">Markdown（表格摘要）</a></ui-menu-item
+                                >
+                                <ui-menu-item
+                                  ><a href="/export.md?mode=full"
+                                    >Markdown（含原问题）</a
+                                  ></ui-menu-item
+                                >
+                                <ui-menu-item
+                                  ><a href="/export.json">JSON（结构化数据）</a></ui-menu-item
+                                >
+                                <ui-menu-item
+                                  ><a href="/export.csv">CSV（表格 / Excel）</a></ui-menu-item
+                                >
+                                <ui-menu-item
+                                  ><a href="/export.html">HTML（离线归档报告）</a></ui-menu-item
+                                >
+                              </ui-menu-content>
+                            </ui-menu>
+                            <noscript><a class="rail-action" href="/export.md">导出</a></noscript>
                             <ui-menu class="rail-mobile-menu">
                               <ui-menu-trigger>
                                 <button
@@ -590,34 +599,100 @@ export function layout(options: LayoutOptions, body: Html): Html {
                                     : ""
                                 }
                                 <ui-menu-item><a href="/export.md">导出全部记录</a></ui-menu-item>
+                                <ui-menu-item
+                                  ><a href="/export.html">导出离线 HTML 报告</a></ui-menu-item
+                                >
                                 <ui-menu-item><a href="/account">账号与外观</a></ui-menu-item>
-                              </ui-menu-content>
-                            </ui-menu>
-                            <span class="top-rail__sep" aria-hidden="true"></span>
-                            <ui-button class="rail-account-btn">
-                              <a
-                                class="rail-account user-menu__account"
-                                data-variant="ghost"
-                                data-size="sm"
-                                href="/account"
-                                ${active === "account" ? html`aria-current="page"` : ""}
-                                >${user.displayName}<span class="user-menu__role"
-                                  >· ${ROLE_LABELS[user.role]}</span
-                                ></a
-                              >
-                            </ui-button>
-                            <form method="post" action="/logout" class="rail-logout-form">
-                              <ui-button>
-                                <button
-                                  type="submit"
-                                  data-variant="ghost"
-                                  data-size="sm"
+                                <ui-menu-separator></ui-menu-separator>
+                                <ui-menu-item
+                                  value="logout"
+                                  data-logout-trigger
                                   data-agent-confirm="退出当前登录会话"
                                 >
                                   退出登录
+                                </ui-menu-item>
+                              </ui-menu-content>
+                            </ui-menu>
+                            <span class="top-rail__sep" aria-hidden="true"></span>
+                            <ui-menu class="rail-account-menu" data-account-menu>
+                              <ui-menu-trigger>
+                                <button
+                                  type="button"
+                                  class="rail-account user-menu__account"
+                                  data-variant="ghost"
+                                  data-size="sm"
+                                  aria-label="账号与外观菜单"
+                                  ${active === "account" ? html`aria-current="page"` : ""}
+                                >
+                                  ${user.displayName}<span class="user-menu__role"
+                                    >· ${ROLE_LABELS[user.role]}</span
+                                  >
                                 </button>
-                              </ui-button>
-                            </form>
+                              </ui-menu-trigger>
+                              <ui-menu-content side="bottom" align="end" hidden>
+                                <ui-menu-item><a href="/account">账号与令牌</a></ui-menu-item>
+                                ${
+                                  pageKind === "list" || pageKind === "item"
+                                    ? html`<ui-menu-item value="shortcuts" data-open-shortcuts>
+                                        快捷键说明（?）
+                                      </ui-menu-item>`
+                                    : ""
+                                }
+                                <ui-menu-separator></ui-menu-separator>
+                                <ui-menu-item
+                                  value="theme-system"
+                                  class="rail-theme-option"
+                                  data-theme-option="system"
+                                  role="menuitemradio"
+                                  aria-checked="${colorScheme === "system" ? "true" : "false"}"
+                                  ${colorScheme === "system" ? html`data-active="true"` : ""}
+                                >
+                                  <span>外观：跟随系统</span>
+                                  <span class="rail-theme-option__mark" aria-hidden="true">✓</span>
+                                </ui-menu-item>
+                                <ui-menu-item
+                                  value="theme-light"
+                                  class="rail-theme-option"
+                                  data-theme-option="light"
+                                  role="menuitemradio"
+                                  aria-checked="${colorScheme === "light" ? "true" : "false"}"
+                                  ${colorScheme === "light" ? html`data-active="true"` : ""}
+                                >
+                                  <span>外观：浅色</span>
+                                  <span class="rail-theme-option__mark" aria-hidden="true">✓</span>
+                                </ui-menu-item>
+                                <ui-menu-item
+                                  value="theme-dark"
+                                  class="rail-theme-option"
+                                  data-theme-option="dark"
+                                  role="menuitemradio"
+                                  aria-checked="${colorScheme === "dark" ? "true" : "false"}"
+                                  ${colorScheme === "dark" ? html`data-active="true"` : ""}
+                                >
+                                  <span>外观：深色</span>
+                                  <span class="rail-theme-option__mark" aria-hidden="true">✓</span>
+                                </ui-menu-item>
+                                <ui-menu-separator></ui-menu-separator>
+                                <ui-menu-item
+                                  value="logout"
+                                  data-logout-trigger
+                                  data-agent-confirm="退出当前登录会话"
+                                >
+                                  退出登录
+                                </ui-menu-item>
+                              </ui-menu-content>
+                            </ui-menu>
+                            <form
+                              id="rail-logout-form"
+                              method="post"
+                              action="/logout"
+                              hidden
+                            ></form>
+                            <noscript>
+                              <form method="post" action="/logout" class="rail-logout-form">
+                                <button type="submit" class="rail-action">退出登录</button>
+                              </form>
+                            </noscript>
                           </div>`
                         : html`<div class="top-rail__right">${themeToggle(colorScheme)}</div>`
                     }
@@ -629,7 +704,101 @@ export function layout(options: LayoutOptions, body: Html): Html {
                     aria-live="polite"
                     aria-atomic="true"
                   ></div>
-                  ${user ? html`${imageViewerDialog()}${confirmDialog()}${refPreviewCard()}` : ""}`
+                  ${
+                    user
+                      ? html`<ui-toast-region
+                            id="app-toast-region"
+                            class="app-toast-region"
+                            aria-label="通知"
+                          >
+                            <template>
+                              <ui-toast>
+                                <div class="app-toast__body">
+                                  <ui-toast-title></ui-toast-title>
+                                  <ui-toast-description></ui-toast-description>
+                                </div>
+                                <div class="app-toast__actions">
+                                  <ui-toast-action><button type="button"></button></ui-toast-action>
+                                  <ui-toast-close
+                                    ><button type="button" aria-label="关闭通知">
+                                      ×
+                                    </button></ui-toast-close
+                                  >
+                                </div>
+                              </ui-toast>
+                            </template>
+                          </ui-toast-region>
+                          ${imageViewerDialog()}${confirmDialog()}${refPreviewCard()}${itemPreviewCard()}${commandPaletteDialog()}${
+                            pageKind === "list" || pageKind === "item"
+                              ? html`<ui-dialog id="shortcuts-dialog" class="rail-shortcuts">
+                                  <ui-dialog-backdrop hidden></ui-dialog-backdrop>
+                                  <ui-dialog-content hidden>
+                                    <div class="dialog-head">
+                                      <div>
+                                        <ui-dialog-title>快捷键</ui-dialog-title>
+                                      </div>
+                                      <ui-dialog-close>
+                                        <button
+                                          type="button"
+                                          class="icon-btn"
+                                          data-variant="ghost"
+                                          aria-label="关闭"
+                                        >
+                                          ×
+                                        </button>
+                                      </ui-dialog-close>
+                                    </div>
+                                    <div class="shortcut-sections">
+                                      <div class="shortcut-group">
+                                        <h3 class="shortcut-group__title">条目导航</h3>
+                                        <dl class="shortcut-list">
+                                          <dt><kbd class="kbd" data-mod-k>⌘K</kbd></dt>
+                                          <dd>打开全局快速跳转命令面板</dd>
+                                          <dt><kbd class="kbd">/</kbd></dt>
+                                          <dd>聚焦搜索框</dd>
+                                          <dt><kbd class="kbd">J</kbd><kbd class="kbd">K</kbd></dt>
+                                          <dd>
+                                            上下移动条目，按 <kbd class="kbd">Enter</kbd> 打开
+                                          </dd>
+                                          <dt><kbd class="kbd">P</kbd><kbd class="kbd">N</kbd></dt>
+                                          <dd>切换上一条 / 下一条</dd>
+                                          <dt><kbd class="kbd">[</kbd></dt>
+                                          <dd>收起 / 展开左侧队列（沉浸阅读）</dd>
+                                        </dl>
+                                      </div>
+                                      <div class="shortcut-group">
+                                        <h3 class="shortcut-group__title">澄清与操作</h3>
+                                        <dl class="shortcut-list">
+                                          <dt><kbd class="kbd">C</kbd></dt>
+                                          <dd>聚焦澄清或评论框</dd>
+                                          <dt><kbd class="kbd">R</kbd></dt>
+                                          <dd>聚焦评论框</dd>
+                                          <dt><kbd class="kbd" data-mod-enter>⌘↵</kbd></dt>
+                                          <dd>提交当前输入框（澄清且有下一条时自动跳转）</dd>
+                                          <dt><kbd class="kbd">?</kbd></dt>
+                                          <dd>显示快捷键</dd>
+                                        </dl>
+                                      </div>
+                                      <div class="shortcut-group">
+                                        <h3 class="shortcut-group__title">图片查看器</h3>
+                                        <dl class="shortcut-list">
+                                          <dt><kbd class="kbd">←</kbd><kbd class="kbd">→</kbd></dt>
+                                          <dd>切换上一张 / 下一张图片</dd>
+                                          <dt><kbd class="kbd">+</kbd><kbd class="kbd">−</kbd></dt>
+                                          <dd>放大 / 缩小</dd>
+                                          <dt><kbd class="kbd">0</kbd><kbd class="kbd">1</kbd></dt>
+                                          <dd>适应窗口 / 1:1 原始尺寸</dd>
+                                          <dt><kbd class="kbd">Esc</kbd></dt>
+                                          <dd>关闭查看器</dd>
+                                        </dl>
+                                      </div>
+                                    </div>
+                                  </ui-dialog-content>
+                                </ui-dialog>`
+                              : ""
+                          }`
+                      : ""
+                  }`
           }
         </ui-preferences>
       </body>

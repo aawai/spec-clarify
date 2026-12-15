@@ -19,6 +19,8 @@ export interface ReviewField {
   label: string;
   /** Inline Markdown. */
   value: string;
+  /** Optional 1-based physical line number of this field in the review document. */
+  line?: number;
 }
 
 export interface ReviewItem {

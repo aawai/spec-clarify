@@ -424,3 +424,137 @@ test("checkWorkspace detects OVERLONG_ITEM_TITLE, MATH_SET_SYMBOL, and opt-in PR
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("checkWorkspace P2 rules detect bold meta, overlong/empty group, malformed/ambiguous refs, missing severity, removed doc, webhook secret, and DB drift/collision", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec-clarify-check-p2-"));
+  try {
+    await mkdir(join(dir, "specs"), { recursive: true });
+    await mkdir(join(dir, "revs/v1"), { recursive: true });
+    await writeFile(join(dir, "specs/login.md"), "# 登录\n\n第3行\n第4行\n第5行\n第6行\n");
+    await writeFile(join(dir, "specs/other.md"), "# 其他\n\n第3行\n第4行\n第5行\n");
+
+    await writeFile(
+      join(dir, "review.md"),
+      `# 审核
+
+## 空分组
+
+## 登录认证与风控安全及会话管理超长分组
+
+### A1 缺少严重度且含加粗元数据与错误引用
+- **严重度**：高
+- 文档：specs/login.md
+- 建议：见 :3~5 与 :3，4 以及 图1@:3
+
+见 specs/other.md:3。随后继续用裸行号 :4。
+
+### A2 历史已删撞号示例
+- 严重度：高
+- 文档：specs/login.md
+
+支付回调验签口径。
+`,
+    );
+
+    await writeFile(
+      join(dir, "spec-clarify.config.json"),
+      JSON.stringify({
+        documents: ["specs/*.md"],
+        reviews: [{ path: "review.md" }],
+        severities: ["高", "中", "低"],
+        revisions: [
+          {
+            id: "v1",
+            label: "修订一",
+            dir: "revs/v1",
+            removed: ["specs/nonexistent.md"],
+          },
+        ],
+        webhooks: [
+          {
+            url: "https://hooks.example.com/clarify",
+            secret: "hardcoded-plaintext-secret",
+          },
+        ],
+      }),
+    );
+
+    const config = await loadProjectConfig(join(dir, "spec-clarify.config.json"));
+    const workspace = await loadWorkspace(config);
+
+    const fakeUser = {
+      id: 1,
+      username: "pm",
+      displayName: "产品",
+      role: "product" as const,
+      disabled: false,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    const dbActivity = new Map([
+      [
+        "A1",
+        {
+          latestClarification: {
+            id: 1,
+            itemId: "A1",
+            kind: "clarification" as const,
+            author: fakeUser,
+            body: "旧结论",
+            itemDigest: "different-digest",
+            itemSnapshot: "标题：缺少严重度且含加粗元数据旧标题\n正文",
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+          entryCount: 1,
+          lastActivity: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      [
+        "A2",
+        {
+          latestClarification: {
+            id: 2,
+            itemId: "A2",
+            kind: "clarification" as const,
+            author: fakeUser,
+            body: "旧结论",
+            itemDigest: "old-removed-digest",
+            itemSnapshot: "标题：登录密码锁定时长\n正文",
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+          entryCount: 1,
+          lastActivity: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    ]);
+
+    const result = checkWorkspace(config, workspace, { dbActivity });
+    const codes = new Set(result.diagnostics.map((d) => d.code));
+    assert.ok(codes.has("EMPTY_GROUP"));
+    assert.ok(codes.has("OVERLONG_GROUP_TITLE"));
+    assert.ok(codes.has("BOLD_METADATA_KEY"));
+    assert.ok(codes.has("MISSING_SEVERITY"));
+    assert.ok(codes.has("MALFORMED_LINE_REF"));
+    assert.ok(codes.has("AMBIGUOUS_BARE_LINE_REF"));
+    assert.ok(codes.has("INVALID_REMOVED_DOC"));
+    assert.ok(codes.has("PLAINTEXT_WEBHOOK_SECRET"));
+    assert.ok(codes.has("DB_STALE_CLARIFIED"));
+    assert.ok(codes.has("DB_REMOVED_ID_COLLISION"));
+
+    // Field diagnostic should point to exact field line (line 10) rather than heading line (line 7)
+    const malformed = result.diagnostics.find((d) => d.code === "MALFORMED_LINE_REF");
+    assert.equal(malformed?.line, 10);
+
+    // Collision is error (ok=false), stale is warning
+    assert.equal(
+      result.diagnostics.find((d) => d.code === "DB_REMOVED_ID_COLLISION")?.severity,
+      "error",
+    );
+    assert.equal(
+      result.diagnostics.find((d) => d.code === "DB_STALE_CLARIFIED")?.severity,
+      "warning",
+    );
+    assert.equal(result.ok, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

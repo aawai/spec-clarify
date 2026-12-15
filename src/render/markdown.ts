@@ -46,6 +46,8 @@ export interface RefEnv extends AssetEnv {
   resolve(name: string): RefTarget | undefined;
   /** When set, every reference that became a link is appended here, in text order. */
   refs?: DocRef[];
+  /** Enabled user lookup (`lowercase username -> displayName`) for safe `@username` highlighting in entries. */
+  mentions?: ReadonlyMap<string, string>;
 }
 
 export interface DocHeading {
@@ -505,12 +507,36 @@ function linkAssets(state: StateCore) {
 function wrapTables(md: MarkdownIt) {
   md.renderer.rules.table_open = (tokens, index, _options, _env, self) => {
     const token = tokens[index];
-    if (!token) return '<div class="doc-table-block"><div class="doc-table-scroll"><table>\n';
+    if (!token) {
+      return '<div class="doc-table-block"><div class="doc-table-scroll"><table>\n';
+    }
     const line = token.attrGet("data-line");
     const lineAttr = line ? ` data-line="${line}"` : "";
     return `<div class="doc-table-block"${lineAttr}><div class="doc-table-scroll"><table${self.renderAttrs(token)}>\n`;
   };
   md.renderer.rules.table_close = () => "</table></div></div>\n";
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function wrapCodeBlocks(md: MarkdownIt) {
+  const defaultFence = md.renderer.rules.fence;
+  md.renderer.rules.fence = (tokens, index, options, env, self) => {
+    const token = tokens[index];
+    const rendered = defaultFence
+      ? defaultFence(tokens, index, options, env, self)
+      : self.renderToken(tokens, index, options);
+    if (!token) return rendered;
+    const rawLang = token.info.trim().split(/\s+/)[0] ?? "";
+    const langAttr = rawLang ? ` data-lang="${escapeHtmlAttr(rawLang)}"` : "";
+    return `<div class="code-block" data-code-block${langAttr}>${rendered}</div>\n`;
+  };
 }
 
 function splitInlineNumberedParagraphs(state: StateCore) {
@@ -614,8 +640,70 @@ function splitInlineNumberedParagraphs(state: StateCore) {
   state.tokens = out;
 }
 
+const ENTRY_MENTION_RE =
+  /(?<![A-Za-z0-9._%+/-])@([A-Za-z0-9][A-Za-z0-9_-]{0,63}(?:\.[A-Za-z0-9_-]+)*)(?![A-Za-z0-9_-])/g;
+
+/**
+ * Highlights valid `@username` mentions in clarification/comment text only. Never runs inside
+ * code spans, fenced blocks, or links, and ignores unknown handles, emails, and `@/path` refs.
+ */
+function linkMentions(state: StateCore) {
+  const env: Partial<RefEnv> | undefined = state.env;
+  const mentions = env?.mentions;
+  if (!mentions || mentions.size === 0) return;
+
+  for (const block of state.tokens) {
+    if (block.type !== "inline" || !block.children) continue;
+    let linkDepth = 0;
+    const children: Token[] = [];
+    for (const child of block.children) {
+      if (child.type === "link_open") {
+        linkDepth++;
+        children.push(child);
+        continue;
+      }
+      if (child.type === "link_close") {
+        linkDepth = Math.max(0, linkDepth - 1);
+        children.push(child);
+        continue;
+      }
+      if (child.type !== "text" || linkDepth > 0 || !child.content.includes("@")) {
+        children.push(child);
+        continue;
+      }
+      let cursor = 0;
+      let matchedAny = false;
+      for (const match of child.content.matchAll(ENTRY_MENTION_RE)) {
+        const username = match[1];
+        if (!username) continue;
+        const displayName = mentions.get(username.toLowerCase());
+        if (!displayName) continue;
+        matchedAny = true;
+        pushText(state, children, child.content.slice(cursor, match.index));
+        cursor = match.index + match[0].length;
+        const open = new state.Token("mention_open", "span", 1);
+        open.attrSet("class", "mention");
+        open.attrSet("title", displayName);
+        children.push(open);
+        pushText(state, children, `@${username}`);
+        children.push(new state.Token("mention_close", "span", -1));
+      }
+      if (matchedAny) {
+        pushText(state, children, child.content.slice(cursor));
+      } else {
+        children.push(child);
+      }
+    }
+    block.children = children;
+  }
+}
+
 /** Review text: no raw HTML (only safe whitelisted inline formatting); refs become links/previews. */
-export function createReviewRenderer(options?: { breaks?: boolean; splitInlineLists?: boolean }) {
+export function createReviewRenderer(options?: {
+  breaks?: boolean;
+  splitInlineLists?: boolean;
+  linkMentions?: boolean;
+}) {
   const md = new MarkdownIt({ html: false, linkify: false, breaks: options?.breaks ?? false });
   if (options?.splitInlineLists) {
     md.core.ruler.before("inline", "split_inline_numbered_lists", splitInlineNumberedParagraphs);
@@ -624,7 +712,9 @@ export function createReviewRenderer(options?: { breaks?: boolean; splitInlineLi
   md.core.ruler.push("safe_code_html", applySafeCodeHtml);
   md.core.ruler.push("doc_refs", linkRefs);
   md.core.ruler.push("asset_refs", linkAssets);
+  if (options?.linkMentions) md.core.ruler.push("entry_mentions", linkMentions);
   installSafeCodeRenderers(md);
+  wrapCodeBlocks(md);
   wrapTables(md);
   return md;
 }
@@ -728,6 +818,7 @@ function pushItemIdLink(
   const open = new state.Token("link_open", "a", 1);
   open.attrSet("href", `/items/${encodeURIComponent(id)}`);
   open.attrSet("class", extraClass ? `tag tag--id ${extraClass}` : "tag tag--id");
+  open.attrSet("data-item-preview", id);
   if (title) open.attrSet("title", title);
   out.push(open);
   pushText(state, out, id);
@@ -820,6 +911,7 @@ function linkReviewItems(state: StateCore) {
           const open = new state.Token("link_open", "a", 1);
           open.attrSet("href", `/items/${encodeURIComponent(item.id)}`);
           open.attrSet("class", "tag tag--id doc-item-id");
+          open.attrSet("data-item-preview", item.id);
           open.attrSet("title", `查看待澄清项 ${item.id}（${item.statusLabel}）`);
           const dotOpen = new state.Token("item_dot_open", "span", 1);
           dotOpen.attrSet("class", `doc-item-dot doc-item-dot--${item.status}`);
@@ -893,6 +985,7 @@ function annotateSourceLineMarkers(state: StateCore) {
       const linkOpen = new state.Token("link_open", "a", 1);
       linkOpen.attrSet("href", `/items/${encodeURIComponent(marker.id)}#sources`);
       linkOpen.attrSet("class", `tag tag--id doc-line-marker doc-line-marker--${marker.status}`);
+      linkOpen.attrSet("data-item-preview", marker.id);
       linkOpen.attrSet(
         "title",
         `关联审核条目 ${marker.id}：${marker.title}（点击查看或添加行内评论）`,
@@ -926,6 +1019,7 @@ export function createDocumentRenderer(options: { trustHtml: boolean; linkRefs?:
     if (!token) return "";
     return `<div${self.renderAttrs(token)}>${token.content}</div>\n`;
   };
+  wrapCodeBlocks(md);
   wrapTables(md);
   return md;
 }

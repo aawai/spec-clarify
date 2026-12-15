@@ -7,7 +7,7 @@ export interface BrandHeaderProps {
   version: string;
   title?: string;
   subtitle?: string;
-  badge?: { label: string; color?: "cyan" | "green" | "yellow" | "red" | "gray" };
+  badge?: { label: string; color?: string };
 }
 
 export function BrandHeader({ version, title, subtitle, badge }: BrandHeaderProps) {
@@ -20,7 +20,7 @@ export function BrandHeader({ version, title, subtitle, badge }: BrandHeaderProp
         <Text dimColor>{`v${version}`}</Text>
         {title ? (
           <>
-            <Text dimColor>·</Text>
+            <Text dimColor>│</Text>
             <Text bold>{title}</Text>
           </>
         ) : null}
@@ -82,10 +82,7 @@ export function KeyValueList({ rows, minLabelWidth = 8 }: KeyValueListProps) {
 
 export type CalloutVariant = "success" | "warning" | "error" | "info";
 
-const CALLOUT_STYLE: Record<
-  CalloutVariant,
-  { color: "green" | "yellow" | "red" | "cyan"; symbol: string }
-> = {
+const CALLOUT_STYLE: Record<CalloutVariant, { color?: string; symbol: string }> = {
   success: { color: COLORS.success, symbol: SYMBOLS.ok },
   warning: { color: COLORS.warning, symbol: SYMBOLS.warn },
   error: { color: COLORS.error, symbol: SYMBOLS.fail },
@@ -105,9 +102,12 @@ export function Callout({ variant, title, children, hint, marginTop = 0 }: Callo
   return (
     <Box
       flexDirection="column"
-      borderStyle="round"
-      borderColor={style.color}
-      paddingX={1}
+      borderStyle="single"
+      borderTop={false}
+      borderRight={false}
+      borderBottom={false}
+      borderColor={style.color ?? COLORS.muted}
+      paddingLeft={1}
       marginTop={marginTop}
     >
       <Text bold color={style.color}>
@@ -143,9 +143,38 @@ export interface DataTableProps {
   columns: TableColumn[];
   rows: Array<Record<string, TableCell>>;
   gap?: number;
+  terminalWidth?: number;
 }
 
-export function DataTable({ columns, rows, gap = 2 }: DataTableProps) {
+export function DataTable({
+  columns,
+  rows,
+  gap = 2,
+  terminalWidth = process.stdout.columns ?? 100,
+}: DataTableProps) {
+  if (terminalWidth < 80) {
+    const ruleWidth = Math.max(24, Math.min(terminalWidth - 2, 48));
+    return (
+      <Box flexDirection="column" gap={1}>
+        {rows.map((row, rowIdx) => (
+          <Box key={rowIdx} flexDirection="column">
+            {columns.map((col) => {
+              const cell = row[col.key];
+              if (!cell || !cell.text) return null;
+              return (
+                <Box key={col.key} flexDirection="row" gap={1}>
+                  <Text dimColor>{`${col.header}:`}</Text>
+                  {cell.node ?? <Text>{cell.text}</Text>}
+                </Box>
+              );
+            })}
+            {rowIdx < rows.length - 1 ? <Text dimColor>{"─".repeat(ruleWidth)}</Text> : null}
+          </Box>
+        ))}
+      </Box>
+    );
+  }
+
   const widths = columns.map((col) => {
     const headerWidth = displayWidth(col.header);
     const maxCellWidth = rows.reduce((max, row) => {
@@ -221,9 +250,12 @@ export function CredentialCard({
   return (
     <Box
       flexDirection="column"
-      borderStyle="round"
-      borderColor={COLORS.accent}
-      paddingX={1}
+      borderStyle="single"
+      borderTop={false}
+      borderRight={false}
+      borderBottom={false}
+      borderColor={COLORS.muted}
+      paddingLeft={1}
       marginTop={marginTop}
     >
       <Text bold color={COLORS.success}>

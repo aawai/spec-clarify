@@ -45,8 +45,17 @@ export const GLOBAL_COMMAND_GROUPS: CommandGroupSpec[] = [
       { name: "init", summary: "初始化项目配置、示例审核文档与管理员账号" },
       { name: "check", summary: "校验配置文件、源文档、修订集与审核文档" },
       { name: "serve", summary: "启动自托管澄清协作站点" },
-      { name: "export", summary: "导出全项目或筛选子集澄清与处理记录为 Markdown" },
+      { name: "export", summary: "导出全项目或筛选子集澄清记录（Markdown / JSON / CSV）" },
       { name: "backup <目标文件>", summary: "对 SQLite 数据库执行 WAL 一致在线热备" },
+    ],
+  },
+  {
+    title: "终端只读巡检",
+    commands: [
+      { name: "status", summary: "查看全局与各分组澄清进度、待回复与待落地统计" },
+      { name: "list", summary: "按状态、分组、严重度、负责人或关键词列出审核条目" },
+      { name: "show <编号...>", summary: "查看指定条目的完整审核意见、原文对照、澄清与时间线" },
+      { name: "diff [文档路径]", summary: "查看修订集变更文档概览或指定文档的 Unified Diff" },
     ],
   },
   {
@@ -173,7 +182,7 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
   check: {
     name: "check",
     summary: "校验项目配置、源文档、修订集、文件资源与审核文档（含确定性静态质检）",
-    usage: ["spec-clarify check [--strict] [--prd] [--json] [-c <文件>]"],
+    usage: ["spec-clarify check [--strict] [--prd] [--with-db] [--watch] [--json] [-c <文件>]"],
     options: [
       { flag: "--strict", description: "存在任何警告（warning）时同样返回非零退出码（适合 CI）" },
       {
@@ -181,6 +190,11 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
         description:
           "启用面向业务/产品 PRD 的术语检查（对研发黑话与底层错误码发出 PRD_JARGON 警告）",
       },
+      {
+        flag: "--with-db",
+        description: "只读检查现有数据库，报告导致已澄清条目变 stale 的改动与历史已删编号撞号",
+      },
+      { flag: "--watch", description: "监听配置与文档变更并实时重跑校验（200ms 防抖）" },
       { flag: "--json", description: "以 JSON 格式输出结构化诊断结果" },
       {
         flag: "-c, --config <文件>",
@@ -190,9 +204,92 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
     ],
     examples: [
       "npx spec-clarify check",
-      "npx spec-clarify check --strict --prd",
+      "npx spec-clarify check --strict --prd --with-db",
+      "npx spec-clarify check --watch",
       "npx spec-clarify check --strict --json",
       "npx spec-clarify check -c examples/basic/spec-clarify.config.json",
+    ],
+  },
+  status: {
+    name: "status",
+    summary: "只读展示全局及各分组澄清进度、待回复与待落地统计（无库时不建库）",
+    usage: ["spec-clarify status [--json] [-c <文件>]"],
+    options: [
+      { flag: "--json", description: "以 JSON 格式输出结构化统计" },
+      {
+        flag: "-c, --config <文件>",
+        description: "项目配置文件路径",
+        meta: `默认 ./${DEFAULT_CONFIG_FILE}`,
+      },
+    ],
+    examples: ["npx spec-clarify status", "npx spec-clarify status --json"],
+  },
+  list: {
+    name: "list",
+    summary: "按筛选条件与排序方式在终端列出审核条目（无库时不建库）",
+    usage: [
+      "spec-clarify list [--status <状态>] [--group <分组>] [--applied <true|false>] [--severity <级别>] [--assignee <负责人>] [--q <词>] [--sort <方式>] [--limit <数>] [--json] [-c <文件>]",
+    ],
+    options: [
+      {
+        flag: "--status <状态>",
+        description: "按状态筛选（all/pending/open/clarified/stale/awaiting）",
+      },
+      { flag: "--group <分组>", description: "按分组键或分组名筛选" },
+      { flag: "--applied <true|false>", description: "按是否已落地筛选" },
+      { flag: "--severity <级别>", description: "按严重度筛选（无严重度用 none）" },
+      { flag: "--assignee <负责人>", description: "按负责人用户名或 unassigned 筛选" },
+      { flag: "--q <关键词>", description: "按关键词筛选（支持空格多词）" },
+      {
+        flag: "--sort <方式>",
+        description: "排序方式（default/severity/activity/comments/document）",
+      },
+      { flag: "--limit <数量>", description: "返回条数上限（1–500）", meta: "默认 100" },
+      { flag: "--json", description: "以 JSON 格式输出条目列表" },
+      {
+        flag: "-c, --config <文件>",
+        description: "项目配置文件路径",
+        meta: `默认 ./${DEFAULT_CONFIG_FILE}`,
+      },
+    ],
+    examples: [
+      "npx spec-clarify list --status pending",
+      "npx spec-clarify list --status clarified --applied false --json",
+    ],
+  },
+  show: {
+    name: "show",
+    summary: "只读查看一个或多个条目的完整审核意见、当前澄清与时间线",
+    usage: ["spec-clarify show <编号...> [--json] [-c <文件>]"],
+    options: [
+      { flag: "--json", description: "以 JSON 格式输出完整详情（含 excerpts 与时间线）" },
+      {
+        flag: "-c, --config <文件>",
+        description: "项目配置文件路径",
+        meta: `默认 ./${DEFAULT_CONFIG_FILE}`,
+      },
+    ],
+    examples: ["npx spec-clarify show B1", "npx spec-clarify show B1 L1 --json"],
+  },
+  diff: {
+    name: "diff",
+    summary: "查看修订集变更概览或对比指定源文档的跨版本 Unified Diff",
+    usage: [
+      "spec-clarify diff [文档路径] [--rev <修订ID>] [--base <baseline|修订ID>] [--json] [-c <文件>]",
+    ],
+    options: [
+      { flag: "--rev <修订ID>", description: "目标修订集 ID（省略时取最新修订集）" },
+      { flag: "--base <版本>", description: "基准版本（baseline 或其他修订 ID）" },
+      { flag: "--json", description: "以 JSON 格式输出差异统计与 Unified Diff" },
+      {
+        flag: "-c, --config <文件>",
+        description: "项目配置文件路径",
+        meta: `默认 ./${DEFAULT_CONFIG_FILE}`,
+      },
+    ],
+    examples: [
+      "npx spec-clarify diff",
+      "npx spec-clarify diff specs/login.md --rev v2 --base baseline",
     ],
   },
   backup: {
@@ -214,14 +311,24 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
   },
   export: {
     name: "export",
-    summary: "导出全项目或按筛选条件过滤的澄清结论、评论与落地回执记录为 Markdown",
+    summary:
+      "导出全项目或按筛选条件过滤的澄清结论、评论与落地回执记录（支持 md / json / csv / html）",
     usage: [
-      "spec-clarify export [-o <文件>] [--status <状态>] [--group <分组>] [--applied <true|false>] [--severity <级别>] [--q <词>] [-c <文件>]",
+      "spec-clarify export [-o <文件>] [--format <md|json|csv|html>] [--self-contained] [--status <状态>] [--group <分组>] [--applied <true|false>] [--severity <级别>] [--assignee <负责人>] [--q <词>] [-c <文件>]",
     ],
     options: [
       {
         flag: "-o, --output <文件>",
         description: "写入指定文件（自动创建父目录；省略时输出至标准输出）",
+      },
+      {
+        flag: "--format <格式>",
+        description: "导出格式（md / json / csv / html）",
+        meta: "默认 md",
+      },
+      {
+        flag: "--self-contained",
+        description: "Markdown 导出采用自包含区块排版（附带原始审核意见摘要）",
       },
       {
         flag: "--status <状态>",
@@ -230,6 +337,7 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
       { flag: "--group <分组>", description: "按分组键或分组名筛选" },
       { flag: "--applied <true|false>", description: "按是否已落地筛选" },
       { flag: "--severity <级别>", description: "按严重度筛选（无严重度用 none）" },
+      { flag: "--assignee <负责人>", description: "按负责人用户名或 unassigned 筛选" },
       { flag: "--q <关键词>", description: "按关键词筛选（支持空格多词）" },
       {
         flag: "-c, --config <文件>",
@@ -238,15 +346,16 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
       },
     ],
     examples: [
-      "npx spec-clarify export -o docs/clarifications.md",
-      "npx spec-clarify export --status clarified --applied false > todo.md",
+      "npx spec-clarify export -o docs/clarifications.md --self-contained",
+      "npx spec-clarify export --format json -o clarifications.json",
+      "npx spec-clarify export --format csv --status clarified --applied false -o todo.csv",
     ],
   },
   ack: {
     name: "ack",
     summary: "将指定条目的最新澄清标记为「已落地」",
     usage: [
-      "spec-clarify ack <编号[:澄清ID]...> [--clarification <ID>] [--input <json|->] [--by <操作人>] [--note <说明>] [--json]",
+      "spec-clarify ack <编号[:澄清ID]...> [--clarification <ID>] [--input <json|->] [--atomic] [--by <操作人>] [--note <说明>] [--json]",
     ],
     options: [
       {
@@ -254,6 +363,7 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
         description: "绑定澄清 ID 防止覆盖较新结论（单条；批量可用 编号:ID 或 --input）",
       },
       { flag: "--input <文件|->", description: "从 JSON 文件或标准输入读取批量回执清单" },
+      { flag: "--atomic", description: "原子事务模式：任一条目校验失败时整批回滚" },
       { flag: "--by <操作人>", description: "记录操作人标识", meta: "默认 cli" },
       { flag: "--note <说明>", description: "附加改动位置或落地说明" },
       { flag: "--json", description: "以 JSON 格式输出逐条回执结果" },
@@ -272,11 +382,12 @@ export const COMMAND_HELP: Record<string, CommandHelpSpec> = {
     name: "reopen",
     summary: "取消指定条目的「已落地」标记，使其重新进入待落地队列",
     usage: [
-      "spec-clarify reopen <编号[:澄清ID]...> [--clarification <ID>] [--input <json|->] [--by <操作人>] [--note <说明>] [--json]",
+      "spec-clarify reopen <编号[:澄清ID]...> [--clarification <ID>] [--input <json|->] [--atomic] [--by <操作人>] [--note <说明>] [--json]",
     ],
     options: [
       { flag: "--clarification <ID>", description: "绑定澄清 ID（批量可用 编号:ID 或 --input）" },
       { flag: "--input <文件|->", description: "从 JSON 文件或标准输入读取批量清单" },
+      { flag: "--atomic", description: "原子事务模式：任一条目校验失败时整批回滚" },
       { flag: "--by <操作人>", description: "记录操作人标识", meta: "默认 cli" },
       { flag: "--note <说明>", description: "取消已落地的原因说明" },
       { flag: "--json", description: "以 JSON 格式输出结果" },

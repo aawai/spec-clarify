@@ -7,6 +7,7 @@ import { html, raw } from "hono/html";
 import { z } from "zod";
 import { assetHref, assetTypeLabel, contentDisposition, formatFileSize } from "../../assets.js";
 import { itemState, STATUS_LABELS } from "../../clarification.js";
+import { searchWorkspaceDocuments } from "../../project.js";
 import { diffStats, renderDiffHtml } from "../../render/diff.js";
 import { extractRefExcerptWindow, getOrBuildExcerptStructure } from "../../render/excerpt.js";
 import { renderSafeCodeHtmlText, renderSafeInlineHtmlText } from "../../render/inline-html.js";
@@ -178,22 +179,41 @@ export function registerDocsRoutes(app: Hono<Env>, services: AppServices): void 
   });
 
   app.get("/docs", async (c) => {
-    const { documents, assets } = await getWorkspace();
+    const workspace = await getWorkspace();
+    const { documents, assets } = workspace;
     const rawQ = c.req.query("q")?.trim() ?? "";
     const rawRev = c.req.query("rev")?.trim() ?? "";
     const activeRevFilter = config.revisions.find((r) => r.id === rawRev)?.id;
     const activeRevIdx = activeRevFilter
       ? config.revisions.findIndex((r) => r.id === activeRevFilter)
       : -1;
+    const highlightTerms = rawQ
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+    const highlightSearchLine = (line: string) => {
+      const escaped = escapePlainHtml(line);
+      if (highlightTerms.length === 0) return escaped;
+      const pattern = new RegExp(
+        `(${highlightTerms.map((t) => escapePlainHtml(t).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`,
+        "gi",
+      );
+      return escaped.replace(pattern, "<mark>$1</mark>");
+    };
     const matchesDocSearch = (title: string, path: string) => {
       if (!rawQ) return true;
       const hay = `${title}\n${path}`.toLowerCase();
-      return rawQ
-        .toLowerCase()
-        .split(/\s+/)
-        .filter(Boolean)
-        .every((term) => hay.includes(term));
+      return highlightTerms.every((term) => hay.includes(term));
     };
+    const fullTextSearch = rawQ
+      ? searchWorkspaceDocuments(config, workspace, {
+          q: rawQ,
+          rev: activeRevFilter,
+          limit: 40,
+          includeReviews: !activeRevFilter,
+        })
+      : undefined;
     const matchesRevFilter = (doc: (typeof documents)[number]) => {
       if (!activeRevFilter) return true;
       if (doc.addedInRevision === activeRevFilter) return true;
@@ -273,7 +293,10 @@ export function registerDocsRoutes(app: Hono<Env>, services: AppServices): void 
       return s ? `/docs?${s}` : "/docs";
     };
     const hasAnyResult =
-      sourceDocs.length > 0 || reviewDocs.length > 0 || filteredAssets.length > 0;
+      sourceDocs.length > 0 ||
+      reviewDocs.length > 0 ||
+      filteredAssets.length > 0 ||
+      Boolean(fullTextSearch && fullTextSearch.totalMatches > 0);
     return c.html(
       page(
         c,
@@ -287,18 +310,51 @@ export function registerDocsRoutes(app: Hono<Env>, services: AppServices): void 
             </ui-button>
           </div>
           <div class="docs-filter-bar">
-            <form method="get" action="/docs" class="docs-search-form" role="search">
+            <form
+              method="get"
+              action="/docs"
+              class="docs-search-form"
+              role="search"
+              data-active-query="${rawQ ? "1" : "0"}"
+            >
               ${activeRevFilter ? html`<input type="hidden" name="rev" value="${activeRevFilter}" />` : ""}
               <ui-field>
                 <ui-field-label class="sr-only">搜索文档</ui-field-label>
-                <ui-input>
-                  <input
-                    type="search"
-                    name="q"
-                    value="${rawQ}"
-                    placeholder="搜索文档标题、路径或资源名"
-                  />
-                </ui-input>
+                <ui-input-group data-autosubmit-clear>
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    aria-hidden="true"
+                  >
+                    <circle cx="11" cy="11" r="7" />
+                    <path d="m20 20-3.5-3.5" />
+                  </svg>
+                  <ui-input>
+                    <input
+                      type="search"
+                      name="q"
+                      value="${rawQ}"
+                      placeholder="搜索文档标题、路径、正文或资源名"
+                      data-shortcut-target="search"
+                    />
+                  </ui-input>
+                  <kbd class="filter-bar__kbd" aria-hidden="true">/</kbd>
+                  <ui-input-clear>
+                    <button type="button" aria-label="清空文档搜索">
+                      <svg
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        aria-hidden="true"
+                      >
+                        <path d="M18 6 6 18M6 6l12 12" />
+                      </svg>
+                    </button>
+                  </ui-input-clear>
+                </ui-input-group>
               </ui-field>
               <ui-button>
                 <button type="submit">搜索</button>
@@ -355,6 +411,57 @@ export function registerDocsRoutes(app: Hono<Env>, services: AppServices): void 
                       ${[...sourceDocs, ...reviewDocs].map(renderDocRow)}
                     </div>`
                   : ""
+          }
+          ${
+            fullTextSearch && fullTextSearch.totalMatches > 0
+              ? html`<section class="docs-section docs-fulltext">
+                  <div class="section-head">
+                    <h2 class="section-title">
+                      正文全文命中（${fullTextSearch.totalMatches}${fullTextSearch.truncated ? "+" : ""}
+                      处 · ${fullTextSearch.documents.length} 份文档）
+                    </h2>
+                    ${
+                      fullTextSearch.truncated
+                        ? html`<span class="muted docs-fulltext__note"
+                            >仅展示前 ${fullTextSearch.totalMatches} 处，可增加关键词缩小范围</span
+                          >`
+                        : ""
+                    }
+                  </div>
+                  <div class="doc-search-results">
+                    ${fullTextSearch.documents.map(
+                      (hit) =>
+                        html`<div class="doc-search-group">
+                          <div class="doc-search-group__head">
+                            <a
+                              class="doc-search-group__title"
+                              href="${docHref(hit.path, undefined, undefined, hit.revId)}"
+                              >${hit.title}</a
+                            >
+                            <span class="doc-search-group__path mono muted">${hit.sourcePath}</span>
+                            ${hit.isReview ? html`<span class="doc-kind-tag">审核文档</span>` : ""}
+                          </div>
+                          <ol class="doc-search-hits">
+                            ${hit.matches.map(
+                              (m) =>
+                                html`<li>
+                                  <a
+                                    class="doc-search-hit"
+                                    href="${docHref(hit.path, m.line, undefined, hit.revId)}"
+                                  >
+                                    <span class="doc-search-hit__num mono">${m.line}</span>
+                                    <span class="doc-search-hit__text"
+                                      >${raw(highlightSearchLine(m.text))}</span
+                                    >
+                                  </a>
+                                </li>`,
+                            )}
+                          </ol>
+                        </div>`,
+                    )}
+                  </div>
+                </section>`
+              : ""
           }
           ${
             filteredAssets.length > 0
@@ -1072,50 +1179,69 @@ export function registerDocsRoutes(app: Hono<Env>, services: AppServices): void 
                             <form method="get" action="/docs/view" class="diff-compare-form">
                               <input type="hidden" name="path" value="${doc.path}" />
                               <input type="hidden" name="mode" value="diff" />
-                              <label class="sr-only" for="diff-base-select">基准版本</label>
-                              <select
-                                id="diff-base-select"
-                                name="base"
-                                class="diff-compare-select"
-                                aria-label="基准版本"
-                              >
-                                <option
-                                  value="baseline"
-                                  ${diffBaseId === "baseline" ? "selected" : ""}
+                              <ui-field class="diff-compare-field">
+                                <ui-field-label class="sr-only">基准版本</ui-field-label>
+                                <ui-select
+                                  name="base"
+                                  default-value="${diffBaseId}"
+                                  data-autosubmit-select
                                 >
-                                  基线
-                                </option>
-                                ${config.revisions.map(
-                                  (r) =>
-                                    html`<option
-                                      value="${r.id}"
-                                      ${diffBaseId === r.id ? "selected" : ""}
+                                  <ui-select-trigger>
+                                    <button
+                                      type="button"
+                                      title="选择基准版本"
+                                      aria-label="基准版本"
                                     >
-                                      ${r.label}
-                                    </option>`,
-                                )}
-                              </select>
+                                      <ui-select-value></ui-select-value>
+                                    </button>
+                                  </ui-select-trigger>
+                                  <ui-select-content>
+                                    <ui-select-item value="baseline" label="基线">
+                                      基线<ui-select-item-indicator></ui-select-item-indicator>
+                                    </ui-select-item>
+                                    ${config.revisions.map(
+                                      (r) =>
+                                        html`<ui-select-item value="${r.id}" label="${r.label}">
+                                          ${r.label}<ui-select-item-indicator
+                                          ></ui-select-item-indicator>
+                                        </ui-select-item>`,
+                                    )}
+                                  </ui-select-content>
+                                </ui-select>
+                              </ui-field>
                               <span class="muted" aria-hidden="true">→</span>
-                              <label class="sr-only" for="diff-rev-select">目标版本</label>
-                              <select
-                                id="diff-rev-select"
-                                name="rev"
-                                class="diff-compare-select"
-                                aria-label="目标版本"
-                              >
-                                ${config.revisions.map(
-                                  (r) =>
-                                    html`<option
-                                      value="${r.id}"
-                                      ${activeRevConfig.id === r.id ? "selected" : ""}
+                              <ui-field class="diff-compare-field">
+                                <ui-field-label class="sr-only">目标版本</ui-field-label>
+                                <ui-select
+                                  name="rev"
+                                  default-value="${activeRevConfig.id}"
+                                  data-autosubmit-select
+                                >
+                                  <ui-select-trigger>
+                                    <button
+                                      type="button"
+                                      title="选择目标版本"
+                                      aria-label="目标版本"
                                     >
-                                      ${r.label}
-                                    </option>`,
-                                )}
-                              </select>
-                              <ui-button>
-                                <button type="submit" data-size="sm">对比</button>
-                              </ui-button>
+                                      <ui-select-value></ui-select-value>
+                                    </button>
+                                  </ui-select-trigger>
+                                  <ui-select-content>
+                                    ${config.revisions.map(
+                                      (r) =>
+                                        html`<ui-select-item value="${r.id}" label="${r.label}">
+                                          ${r.label}<ui-select-item-indicator
+                                          ></ui-select-item-indicator>
+                                        </ui-select-item>`,
+                                    )}
+                                  </ui-select-content>
+                                </ui-select>
+                              </ui-field>
+                              <noscript>
+                                <ui-button>
+                                  <button type="submit" data-size="sm">对比</button>
+                                </ui-button>
+                              </noscript>
                             </form>
                             <span class="diff-hunk-nav">
                               <span class="muted mono" data-diff-hunk-counter></span>
@@ -1200,8 +1326,21 @@ export function registerDocsRoutes(app: Hono<Env>, services: AppServices): void 
                                     ${relatedItems.map(({ item, state, ranges }) => {
                                       const href = `/items/${encodeURIComponent(item.id)}`;
                                       return html`<div class="doc-related__row">
-                                        <a class="tag tag--id" href="${href}">${item.id}</a>
-                                        <a class="doc-related__title" href="${href}"
+                                        <a
+                                          class="tag tag--id tag--id-linked"
+                                          href="${href}"
+                                          title="${item.id} · ${item.title}"
+                                          data-item-preview="${item.id}"
+                                          ><span
+                                            class="tag__dot tag__dot--${state.status}"
+                                            aria-hidden="true"
+                                          ></span
+                                          >${item.id}</a
+                                        >
+                                        <a
+                                          class="doc-related__title"
+                                          href="${href}"
+                                          data-item-preview="${item.id}"
                                           >${item.title}</a
                                         >
                                         <div class="doc-related__meta">

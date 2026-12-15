@@ -67,6 +67,17 @@ test("TokenStore creates, authenticates, scopes, expires, revokes, and blocks di
     );
     assert.equal(await tokens.revoke(created.record.id, { userId: dev.id, isAdmin: false }), true);
     assert.equal(await tokens.authenticate(created.token), undefined);
+
+    // Changing or resetting password immediately revokes all active PATs for that user.
+    await users.setRole(dev.id, "engineer");
+    const fresh = await tokens.create({
+      userId: dev.id,
+      name: "Second Token",
+      scopes: ["read", "comment"],
+    });
+    assert.ok(await tokens.authenticate(fresh.token));
+    await users.setPassword(dev.id, "new-password-hash");
+    assert.equal(await tokens.authenticate(fresh.token), undefined);
   } finally {
     client.close();
   }

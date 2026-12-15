@@ -348,7 +348,15 @@ export function InitWizard({ version, ctx, onComplete, onCancel }: InitWizardPro
 
   return (
     <Box flexDirection="column">
-      <Box flexDirection="column" borderStyle="round" borderColor={COLORS.muted} paddingX={1}>
+      <Box
+        flexDirection="column"
+        borderStyle="single"
+        borderTop={false}
+        borderRight={false}
+        borderBottom={false}
+        borderColor={COLORS.muted}
+        paddingLeft={1}
+      >
         <BrandHeader
           version={version}
           title="项目初始化向导"

@@ -28,6 +28,7 @@ import type { ReviewGroup, ReviewItem } from "../review/model.js";
 import type { Entry, EntryStore, ItemActivity } from "../store/entries.js";
 import type { TokenStore } from "../store/tokens.js";
 import { canClarify, ROLES, type Role, type User, type UserStore } from "../store/users.js";
+import { WebhookDispatcher } from "../webhook.js";
 import { parseTrustedOrigins, RateLimiter } from "./security.js";
 import {
   emptyState,
@@ -141,6 +142,7 @@ export const ListQuery = z.object({
   applied: z.enum(["applied", "unapplied"]).optional().catch(undefined),
   severity: z.string().optional(),
   assignee: z.string().trim().optional(),
+  involvement: z.enum(["mentioned", "participated"]).optional().catch(undefined),
   sort: z
     .enum(SORT_ORDERS as [SortOrder, ...SortOrder[]])
     .optional()
@@ -149,7 +151,16 @@ export const ListQuery = z.object({
   page: z.string().optional(),
 });
 export type ListFilter = Omit<z.infer<typeof ListQuery>, "page"> & { page?: number };
-const FILTER_KEYS = ["group", "status", "applied", "severity", "assignee", "sort", "q"] as const;
+const FILTER_KEYS = [
+  "group",
+  "status",
+  "applied",
+  "severity",
+  "assignee",
+  "involvement",
+  "sort",
+  "q",
+] as const;
 
 export const STATUS_DESCRIPTIONS: Record<ListStatus, string> = {
   pending: "未澄清、需复核及待回复条目",
@@ -353,7 +364,8 @@ export interface Receipt {
 export interface BatchReceipt {
   token: string;
   sessionHash: string;
-  action: "applied" | "reopened";
+  action: "applied" | "reopened" | "assigned" | "unassigned";
+  assigneeLabel?: string;
   succeeded: string[];
   failed: Array<{ id: string; reason: string }>;
   expires: number;
@@ -389,6 +401,7 @@ export function parseFilter(c: Context<Env>): ListFilter {
     applied: filter.applied,
     severity,
     assignee,
+    involvement: filter.involvement,
     sort,
     q: filter.q,
     page: parsePage(filter.page),
@@ -426,6 +439,7 @@ export function hasActiveFilter(filter: ListFilter, user: User): boolean {
     filter.applied ||
     filter.severity ||
     filter.assignee ||
+    filter.involvement ||
     (filter.sort && filter.sort !== "default") ||
     filter.q ||
     (filter.status && filter.status !== defaultStatus(user) && filter.status !== "all"),
@@ -519,7 +533,7 @@ export function createAppServices(options: AppOptions) {
   >();
 
   const reviewMd = createReviewRenderer({ splitInlineLists: true });
-  const entryMd = createReviewRenderer({ breaks: true });
+  const entryMd = createReviewRenderer({ breaks: true, linkMentions: true });
   const documentMd = createDocumentRenderer({ trustHtml: config.trustDocumentHtml });
   const reviewDocumentMd = createDocumentRenderer({ trustHtml: false, linkRefs: true });
   const trustProxy = options.trustProxy ?? false;
@@ -549,6 +563,7 @@ export function createAppServices(options: AppOptions) {
   const batchReceipts = new Map<string, BatchReceipt>();
   const dummyHash = hashPassword(generatePassword());
   const devReloadId = options.devReload ? randomUUID() : undefined;
+  const webhooks = new WebhookDispatcher(config.title, config.webhooks ?? []);
 
   function getExcerptCache(workspace: Workspace): Map<string, ExcerptStructure> {
     let cache = excerptCacheByWorkspace.get(workspace);
@@ -623,7 +638,7 @@ export function createAppServices(options: AppOptions) {
     pageTitle: string,
     active: NavSection | undefined,
     body: Html,
-    opts?: { hideHeader?: boolean; pageKind?: string; headerProgress?: Html },
+    opts?: { hideHeader?: boolean; pageKind?: string },
   ) =>
     layout(
       {
@@ -633,7 +648,6 @@ export function createAppServices(options: AppOptions) {
         user: c.get("session")?.user,
         hideHeader: opts?.hideHeader,
         pageKind: opts?.pageKind,
-        headerProgress: opts?.headerProgress,
         colorScheme: parseColorScheme(getCookie(c, THEME_COOKIE)),
         devReloadId: devReloadId && c.get("session")?.user ? devReloadId : undefined,
       },
@@ -821,6 +835,7 @@ export function createAppServices(options: AppOptions) {
     batchReceipts,
     dummyHash,
     devReloadId,
+    webhooks,
     getExcerptCache,
     documentLabel,
     groupLabel,

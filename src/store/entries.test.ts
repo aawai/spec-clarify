@@ -469,6 +469,45 @@ test("explicit needsReply overrides role defaults and preserves legacy NULL fall
     assert.equal((await stateOf(entries)).awaitingReply, true);
     const latestEntry = (await entries.entriesFor("C1")).at(-1)!;
     assert.equal(latestEntry.needsReply, true);
+
+    // 5. assignItem deduplicates consecutive identical assignments, and resolution records userId metadata.
+    const firstAssign = await entries.assignItem({
+      itemId: "C1",
+      assigneeUserId: pm.id,
+      assignedByUserId: admin.id,
+    });
+    const dupAssign = await entries.assignItem({
+      itemId: "C1",
+      assigneeUserId: pm.id,
+      assignedByUserId: dev.id,
+    });
+    assert.equal(dupAssign.id, firstAssign.id);
+    assert.equal((await entries.allAssignments()).length, 1);
+
+    const resolved = await entries.resolve({
+      itemId: "C1",
+      action: "applied",
+      actor: dev.displayName,
+      userId: dev.id,
+      note: "已更新文档",
+    });
+    assert.ok(resolved.ok);
+    assert.equal(resolved.resolution.by?.username, "dev");
+    assert.equal(resolved.resolution.by?.role, "engineer");
+
+    // First clarification rejects non-zero baseClarificationId.
+    await assert.rejects(
+      () =>
+        entries.add({
+          itemId: "NEW_ITEM",
+          kind: "clarification",
+          userId: pm.id,
+          body: "首次澄清",
+          itemDigest: "d-new",
+          baseClarificationId: 99,
+        }),
+      /Invalid base clarification/,
+    );
   } finally {
     client.close();
     await rm(dir, { recursive: true, force: true });

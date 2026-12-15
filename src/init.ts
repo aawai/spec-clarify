@@ -101,10 +101,13 @@ export function buildHttpMcpConfig(options: HttpMcpConfigOptions): string {
 
   const headers = { Authorization: `Bearer ${tokenValue}` };
   if (format === "vscode") {
+    const vscodeHeaders = {
+      Authorization: `Bearer ${rawToken || "${env:SPEC_CLARIFY_MCP_TOKEN}"}`,
+    };
     return JSON.stringify(
       {
         servers: {
-          [serverName]: { type: "http", url: httpUrl, headers },
+          [serverName]: { type: "http", url: httpUrl, headers: vscodeHeaders },
         },
       },
       null,
@@ -115,7 +118,7 @@ export function buildHttpMcpConfig(options: HttpMcpConfigOptions): string {
     return JSON.stringify(
       {
         mcpServers: {
-          [serverName]: { httpUrl, headers },
+          [serverName]: { url: httpUrl, headers },
         },
       },
       null,
@@ -345,6 +348,7 @@ export interface InitResult {
   title: string;
   documents: string[];
   assets?: string[];
+  database: string;
   reviewPath: string;
   reviewStatus: "created" | "preserved";
   gitignorePath: string;
@@ -578,6 +582,7 @@ export async function executeInit(
       title: answers.title,
       documents: answers.documents,
       ...(assets.length ? { assets } : {}),
+      database,
       reviewPath: answers.review.full,
       reviewStatus,
       gitignorePath: ctx.gitignorePath,

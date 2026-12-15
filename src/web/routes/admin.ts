@@ -400,7 +400,7 @@ export function registerAdminRoutes(app: Hono<Env>, services: AppServices): void
       alert(
         "success",
         `已重置 ${target.username} 的密码`,
-        html`<p>新密码仅展示一次，原其他设备会话已全部失效：</p>
+        html`<p>新密码仅展示一次，原其他设备会话与个人访问令牌（PAT）已全部失效：</p>
           <p class="secret-reveal mono" data-secret-value>${nextPassword}</p>`,
       ),
       200,

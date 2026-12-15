@@ -15,7 +15,23 @@ export {
   type ItemState,
   type ItemStatus,
 } from "./clarification.js";
-export { formatTime, renderExport, type ExportInput } from "./export.js";
+export {
+  formatTime,
+  renderExport,
+  renderExportCsv,
+  renderExportCsvWithMeta,
+  renderExportHtml,
+  renderExportHtmlWithMeta,
+  renderExportJson,
+  renderExportJsonWithMeta,
+  renderExportWithMeta,
+  type ExportFilter,
+  type ExportFilterStatus,
+  type ExportFormat,
+  type ExportInput,
+  type ExportResult,
+  type FormattedExportResult,
+} from "./export.js";
 export {
   buildConfigJsonSchema,
   DEFAULT_CONFIG_FILE,
@@ -23,6 +39,7 @@ export {
   loadProjectConfig,
   loadWorkspace,
   SourceError,
+  WEBHOOK_EVENTS,
   type AssetFile,
   type AssetSource,
   type DocumentRevision,
@@ -31,6 +48,8 @@ export {
   type ReviewSource,
   type RevisionConfig,
   type SourceDocument,
+  type WebhookConfig,
+  type WebhookEventType,
   type Workspace,
 } from "./project.js";
 export { ADAPTER_NAMES, type AdapterName, type ReviewParser } from "./review/adapters/index.js";

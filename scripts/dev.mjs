@@ -51,6 +51,16 @@ await initialBuildDone;
 const { configFile, serveArgs } = parseServeArgs(process.argv.slice(2));
 const tsxCli = createRequire(import.meta.url).resolve("tsx/cli");
 
+function printDemoAccounts(accounts, heading) {
+  console.log(
+    [
+      heading,
+      ...accounts.map((u) => `  │ ${u.username} / ${u.password}（${u.displayName} · ${u.role}）`),
+      "",
+    ].join("\n"),
+  );
+}
+
 function ensureDemoUsersIfEmpty() {
   if (resolve(configFile) !== resolve(DEFAULT_CONFIG)) return;
   try {
@@ -60,7 +70,23 @@ function ensureDemoUsersIfEmpty() {
       { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
     );
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed.users) && parsed.users.length > 0) return;
+    if (Array.isArray(parsed.users) && parsed.users.length > 0) {
+      const activeDemo = DEV_DEMO_USERS.filter((demo) =>
+        parsed.users.some((u) => u.username === demo.username && !u.disabled),
+      );
+      if (activeDemo.length > 0) {
+        printDemoAccounts(
+          activeDemo,
+          "示例项目本地演示账号（仅本地开发环境生效，如已修改密码请以实际为准）：",
+        );
+      } else {
+        const enabledUsers = parsed.users.filter((u) => !u.disabled).map((u) => u.username);
+        if (enabledUsers.length > 0) {
+          console.log(`示例项目本地已有账号：${enabledUsers.join("、")}\n`);
+        }
+      }
+      return;
+    }
 
     execFileSync(
       process.execPath,
@@ -71,15 +97,7 @@ function ensureDemoUsersIfEmpty() {
         stdio: ["pipe", "pipe", "pipe"],
       },
     );
-    console.log(
-      [
-        "已自动初始化示例项目演示账号（仅本地开发环境生效）：",
-        ...DEV_DEMO_USERS.map(
-          (u) => `  - ${u.username} / ${u.password}（${u.displayName} · ${u.role}）`,
-        ),
-        "",
-      ].join("\n"),
-    );
+    printDemoAccounts(DEV_DEMO_USERS, "已自动初始化示例项目演示账号（仅本地开发环境生效）：");
   } catch (error) {
     console.warn(
       `[dev] 跳过自动初始化演示账号：${error instanceof Error ? error.message : String(error)}`,

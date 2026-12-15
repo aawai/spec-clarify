@@ -21,6 +21,44 @@ import { buildReview, type ParsedReview, type Review } from "./review/model.js";
 export const DEFAULT_CONFIG_FILE = "spec-clarify.config.json";
 export const DOCUMENT_TITLE_MODES = ["filename", "heading"] as const;
 export type DocumentTitleMode = (typeof DOCUMENT_TITLE_MODES)[number];
+export const WEBHOOK_EVENTS = [
+  "clarification",
+  "question",
+  "discussion_ack",
+  "resolution",
+  "assignment",
+] as const;
+export type WebhookEventType = (typeof WEBHOOK_EVENTS)[number];
+
+const WebhookEntry = z
+  .object({
+    url: z
+      .string()
+      .trim()
+      .url("Webhook url must be a valid http:// or https:// URL")
+      .refine((u) => /^https?:\/\//i.test(u), "Webhook url must start with http:// or https://")
+      .describe("HTTP(S) endpoint receiving POST JSON webhook notifications"),
+    events: z
+      .array(z.enum(WEBHOOK_EVENTS))
+      .min(1)
+      .default([...WEBHOOK_EVENTS])
+      .describe("Event types that trigger this webhook (defaults to all events)"),
+    secret: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        'Optional HMAC-SHA256 signing secret; supports "${ENV_VAR}" environment variable interpolation',
+      ),
+    timeoutMs: z
+      .number()
+      .int()
+      .min(500)
+      .max(30000)
+      .default(5000)
+      .describe("Request timeout in milliseconds (500–30000, default 5000)"),
+  })
+  .strict();
 
 const RevisionEntry = z
   .object({
@@ -104,6 +142,11 @@ const SharedConfigFields = {
     .boolean()
     .default(false)
     .describe("Allow source documents to load external images (off by default)"),
+  /** Optional async webhook endpoints notified on clarifications, follow-ups, resolutions, and assignments. */
+  webhooks: z
+    .array(WebhookEntry)
+    .default([])
+    .describe("Optional async webhook endpoints for clarification and collaboration events"),
 };
 
 const ConfigFile = z
@@ -193,6 +236,13 @@ export interface RevisionConfig {
   removed?: string[];
 }
 
+export interface WebhookConfig {
+  url: string;
+  events: WebhookEventType[];
+  secret?: string;
+  timeoutMs: number;
+}
+
 export interface ProjectConfig {
   /** Directory containing the config file; every configured path is relative to it. */
   root: string;
@@ -208,6 +258,7 @@ export interface ProjectConfig {
   documentTitle?: DocumentTitleMode;
   trustDocumentHtml: boolean;
   allowExternalImages: boolean;
+  webhooks?: WebhookConfig[];
 }
 
 export async function loadProjectConfig(configPath: string): Promise<ProjectConfig> {
@@ -309,6 +360,7 @@ export async function loadProjectConfig(configPath: string): Promise<ProjectConf
     documentTitle: config.documentTitle,
     trustDocumentHtml: config.trustDocumentHtml,
     allowExternalImages: config.allowExternalImages,
+    webhooks: config.webhooks,
   };
 }
 
@@ -1114,4 +1166,127 @@ export class WorkspaceCache {
     });
     return checks.every(Boolean);
   }
+}
+
+export interface DocumentSearchMatch {
+  line: number;
+  text: string;
+  contextBefore?: string;
+  contextAfter?: string;
+}
+
+export interface DocumentSearchHit {
+  path: string;
+  title: string;
+  sourcePath: string;
+  revId?: string;
+  isReview: boolean;
+  matches: DocumentSearchMatch[];
+}
+
+export interface DocumentSearchResult {
+  query: string;
+  rev: string;
+  totalMatches: number;
+  truncated?: boolean;
+  documents: DocumentSearchHit[];
+}
+
+/** Resolves the effective text of a document at `baseline` or a configured revision ID. */
+function resolveDocumentSourceForSearch(
+  config: ProjectConfig,
+  doc: SourceDocument,
+  revId: string | undefined,
+): { source: string; sourcePath: string; revId?: string } | undefined {
+  if (revId === undefined || revId === "baseline") {
+    if (doc.addedInRevision) return undefined;
+    return { source: doc.source, sourcePath: doc.path };
+  }
+  const targetIdx = config.revisions.findIndex((r) => r.id === revId);
+  if (targetIdx < 0) return undefined;
+  const addedIdx = doc.addedInRevision
+    ? config.revisions.findIndex((r) => r.id === doc.addedInRevision)
+    : -1;
+  if (addedIdx > targetIdx) return undefined;
+  const revs = doc.revisions ?? [];
+  const exact = revs.find((r) => r.id === revId);
+  if (exact) {
+    return exact.removed ? undefined : { source: exact.source, sourcePath: exact.path, revId };
+  }
+  const prior = revs
+    .filter((r) => {
+      const idx = config.revisions.findIndex((cfg) => cfg.id === r.id);
+      return idx >= 0 && idx < targetIdx;
+    })
+    .at(-1);
+  if (prior) {
+    return prior.removed ? undefined : { source: prior.source, sourcePath: prior.path, revId };
+  }
+  return { source: doc.source, sourcePath: doc.path, revId };
+}
+
+/**
+ * Multi-keyword (space-separated AND) full-text search across workspace documents.
+ * Shared between Web `/docs` and MCP `search_documents`.
+ */
+export function searchWorkspaceDocuments(
+  config: ProjectConfig,
+  workspace: Workspace,
+  options: { q: string; rev?: string; limit?: number; includeReviews?: boolean },
+): DocumentSearchResult {
+  const query = options.q.trim();
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const limit = Math.min(200, Math.max(1, options.limit ?? 50));
+  if (terms.length === 0) {
+    return { query, rev: options.rev ?? "baseline", totalMatches: 0, documents: [] };
+  }
+  const reviewPaths = new Set(config.reviews.map((r) => r.path));
+  let totalMatches = 0;
+  let truncated = false;
+  const documents: DocumentSearchHit[] = [];
+
+  for (const doc of workspace.documents) {
+    const isReview = reviewPaths.has(doc.path);
+    if (isReview && !options.includeReviews) continue;
+    const effectiveRev = isReview ? undefined : (options.rev ?? doc.addedInRevision);
+    const resolved = resolveDocumentSourceForSearch(config, doc, effectiveRev);
+    if (!resolved) continue;
+    const lines = resolved.source.split("\n");
+    const docMatches: DocumentSearchMatch[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      const lineText = lines[i]!;
+      const lower = lineText.toLowerCase();
+      if (!terms.every((t) => lower.includes(t))) continue;
+      totalMatches++;
+      if (totalMatches > limit) {
+        truncated = true;
+        break;
+      }
+      docMatches.push({
+        line: i + 1,
+        text: lineText,
+        ...(i > 0 ? { contextBefore: lines[i - 1] } : {}),
+        ...(i + 1 < lines.length ? { contextAfter: lines[i + 1] } : {}),
+      });
+    }
+    if (docMatches.length > 0) {
+      documents.push({
+        path: doc.path,
+        title: doc.title,
+        sourcePath: resolved.sourcePath,
+        ...(resolved.revId ? { revId: resolved.revId } : {}),
+        isReview,
+        matches: docMatches,
+      });
+    }
+    if (truncated) break;
+  }
+
+  return {
+    query,
+    rev: options.rev ?? "baseline",
+    totalMatches: Math.min(totalMatches, limit),
+    ...(truncated ? { truncated: true } : {}),
+    documents,
+  };
 }

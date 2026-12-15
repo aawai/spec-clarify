@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { z } from "zod";
 import { assetHref } from "../assets.js";
 import { itemState, STATUS_LABELS, type ItemStatus } from "../clarification.js";
 import {
@@ -7,9 +8,12 @@ import {
   matchesItemFilter,
   sortReviewItems,
   type FilterStatus,
+  type InvolvementFilter,
+  type SortOrder,
 } from "../query-filter.js";
 import {
   loadWorkspace,
+  searchWorkspaceDocuments,
   type ProjectConfig,
   type SourceDocument,
   type Workspace,
@@ -20,11 +24,12 @@ import {
   buildExcerpts,
   extractAnchorContext,
   formatAnchoredComment,
+  relocateAnchor,
   type DocRef,
   type Excerpt,
 } from "../render/excerpt.js";
 import { createReviewRenderer, type RefEnv } from "../render/markdown.js";
-import type { ReviewField, ReviewItem } from "../review/model.js";
+import { formatItemSnapshot, type ReviewField, type ReviewItem } from "../review/model.js";
 import {
   commentNeedsReply,
   ENTRY_LABELS,
@@ -37,7 +42,15 @@ import {
   type Resolution,
   type ResolutionAction,
 } from "../store/entries.js";
-import { canComment, ROLE_LABELS, type Role, type User } from "../store/users.js";
+import {
+  canClarify,
+  canComment,
+  ROLE_LABELS,
+  type Role,
+  type User,
+  type UserStore,
+} from "../store/users.js";
+import type { WebhookDispatcher } from "../webhook.js";
 
 export type ListFilterStatus = FilterStatus;
 export const DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024;
@@ -46,7 +59,9 @@ export const MAX_INLINE_IMAGE_BYTES = 1024 * 1024;
 export interface McpContext {
   config: ProjectConfig;
   entries: EntryStore;
+  users?: UserStore;
   workspaceCache?: WorkspaceCache;
+  webhooks?: WebhookDispatcher;
 }
 
 function getWorkspace(ctx: McpContext): Promise<Workspace> {
@@ -81,8 +96,12 @@ export interface ListItemsInput {
   group?: string;
   severity?: string;
   assignee?: string;
+  involvement?: InvolvementFilter;
   currentUsername?: string;
   q?: string;
+  sort?: SortOrder;
+  hasComments?: boolean;
+  updatedAfter?: string;
   includeBody?: boolean;
   limit?: number;
   offset?: number;
@@ -172,6 +191,12 @@ export interface ItemEntryDetail {
     author: string;
     retracted?: boolean;
   };
+  anchor?: {
+    path: string;
+    originalLine: number;
+    status: "exact" | "relocated" | "drifted";
+    currentLine?: number;
+  };
 }
 
 export interface ItemDiscussionAckDetail {
@@ -212,6 +237,7 @@ export interface GetItemResult {
   resolutions?: ItemResolutionDetail[];
   discussionAcks?: ItemDiscussionAckDetail[];
   excerpts?: Array<Excerpt & { title?: string }>;
+  staleDiff?: string;
 }
 
 export interface ListDocumentsInput {
@@ -299,6 +325,7 @@ function formatEntry(
   entry: Entry,
   entryById: Map<number, Entry>,
   currentDigest?: string,
+  workspace?: Workspace,
 ): ItemEntryDetail {
   const target = entry.replyToId !== undefined ? entryById.get(entry.replyToId) : undefined;
   const detail: ItemEntryDetail = {
@@ -327,6 +354,24 @@ function formatEntry(
       author: target.author.displayName,
       ...(target.retracted ? { retracted: true } : {}),
     };
+  }
+  if (entry.anchor) {
+    const doc = workspace?.resolve(entry.anchor.docPath);
+    if (doc) {
+      const relocated = relocateAnchor(entry.anchor, doc.source);
+      detail.anchor = {
+        path: entry.anchor.docPath,
+        originalLine: entry.anchor.lineNumber,
+        status: relocated.status,
+        ...(relocated.status !== "drifted" ? { currentLine: relocated.line } : {}),
+      };
+    } else {
+      detail.anchor = {
+        path: entry.anchor.docPath,
+        originalLine: entry.anchor.lineNumber,
+        status: "drifted",
+      };
+    }
   }
   return detail;
 }
@@ -359,11 +404,24 @@ export async function listItems(
   input: ListItemsInput = {},
 ): Promise<ListItemsResult> {
   const query = input.q?.trim();
+  let updatedAfterMs: number | undefined;
+  if (input.updatedAfter !== undefined) {
+    const parsedTime = Date.parse(input.updatedAfter.trim());
+    if (!Number.isFinite(parsedTime)) {
+      throw new QueryError(`Invalid updatedAfter timestamp: "${input.updatedAfter}"`, {
+        code: "INVALID_INPUT",
+      });
+    }
+    updatedAfterMs = parsedTime;
+  }
+  const needSearchContext = Boolean(
+    query || input.sort === "comments" || input.hasComments !== undefined || input.involvement,
+  );
   const [workspace, activity, recordedIds, allEntries] = await Promise.all([
     getWorkspace(ctx),
     ctx.entries.activity(),
     ctx.entries.allItemIds(),
-    query ? ctx.entries.all() : Promise.resolve(undefined),
+    needSearchContext ? ctx.entries.all() : Promise.resolve(undefined),
   ]);
   const searchContexts = allEntries ? buildSearchContextMap(allEntries) : undefined;
   const { review } = workspace;
@@ -412,10 +470,11 @@ export async function listItems(
 
   const statusFilter = input.status ?? "all";
   const ordered = sortReviewItems(review.items, {
-    sort: "default",
+    sort: input.sort ?? "default",
     status: statusFilter,
     severities: ctx.config.severities,
     activity,
+    searchContexts,
   });
 
   const filtered = ordered.filter((item) => {
@@ -431,6 +490,7 @@ export async function listItems(
           applied: input.applied,
           severity: input.severity,
           assignee: input.assignee,
+          involvement: input.involvement,
           currentUsername: input.currentUsername,
           q: query,
         },
@@ -442,6 +502,16 @@ export async function listItems(
     if (input.afterClarificationId !== undefined) {
       const latestClarificationId = activity.get(item.id)?.latestClarification?.id ?? 0;
       if (latestClarificationId <= input.afterClarificationId) return false;
+    }
+    if (input.hasComments !== undefined) {
+      const commentCount = searchContexts?.get(item.id)?.commentCount ?? 0;
+      if (commentCount > 0 !== input.hasComments) return false;
+    }
+    if (updatedAfterMs !== undefined) {
+      const lastAct = activity.get(item.id)?.lastActivity;
+      if (!lastAct) return false;
+      const lastActMs = Date.parse(lastAct);
+      if (!Number.isFinite(lastActMs) || lastActMs <= updatedAfterMs) return false;
     }
     return true;
   });
@@ -593,6 +663,15 @@ function buildGetItemResult(
     .filter((other) => other.related.includes(item.id))
     .map((other) => ({ id: other.id, title: other.title }));
 
+  let staleDiff: string | undefined;
+  if (state.status === "stale" && latestClarification?.itemSnapshot) {
+    const diffText = formatUnifiedDiff(latestClarification.itemSnapshot, formatItemSnapshot(item), {
+      oldLabel: `clarification #${latestClarification.id}`,
+      newLabel: "current",
+    });
+    if (diffText) staleDiff = diffText;
+  }
+
   return {
     id: item.id,
     title: item.title,
@@ -624,12 +703,13 @@ function buildGetItemResult(
     body: item.body,
     related: item.related,
     backlinks,
-    entries: activeEntries.map((entry) => formatEntry(entry, entryById, item.digest)),
+    entries: activeEntries.map((entry) => formatEntry(entry, entryById, item.digest, workspace)),
     resolutions: itemResolutions.map(formatResolution),
     ...(itemDiscussionAcks.length > 0
       ? { discussionAcks: itemDiscussionAcks.map(formatDiscussionAck) }
       : {}),
     excerpts,
+    ...(staleDiff ? { staleDiff } : {}),
   };
 }
 
@@ -667,35 +747,14 @@ export async function getItems(
   if (normalized.length > 50) {
     throw new QueryError("At most 50 item IDs may be fetched per call", { code: "INVALID_INPUT" });
   }
-  const [workspace, allEntries, allResolutions, allAcks, latestAssignMap] = await Promise.all([
-    getWorkspace(ctx),
-    ctx.entries.all(),
-    ctx.entries.allResolutions(),
-    ctx.entries.allDiscussionAcks(),
-    ctx.entries.latestAssignments(),
-  ]);
-  const want = new Set(normalized);
-  const entriesByItem = new Map<string, Entry[]>();
-  for (const e of allEntries) {
-    if (!want.has(e.itemId)) continue;
-    const list = entriesByItem.get(e.itemId) ?? [];
-    list.push(e);
-    entriesByItem.set(e.itemId, list);
-  }
-  const resolutionsByItem = new Map<string, Resolution[]>();
-  for (const r of allResolutions) {
-    if (!want.has(r.itemId)) continue;
-    const list = resolutionsByItem.get(r.itemId) ?? [];
-    list.push(r);
-    resolutionsByItem.set(r.itemId, list);
-  }
-  const acksByItem = new Map<string, DiscussionAck[]>();
-  for (const a of allAcks) {
-    if (!want.has(a.itemId)) continue;
-    const list = acksByItem.get(a.itemId) ?? [];
-    list.push(a);
-    acksByItem.set(a.itemId, list);
-  }
+  const [workspace, entriesByItem, resolutionsByItem, acksByItem, latestAssignMap] =
+    await Promise.all([
+      getWorkspace(ctx),
+      ctx.entries.entriesForMany(normalized),
+      ctx.entries.resolutionsForMany(normalized),
+      ctx.entries.discussionAcksForMany(normalized),
+      ctx.entries.latestAssignmentsForMany(normalized),
+    ]);
 
   const items: GetItemResult[] = [];
   const missingIds: string[] = [];
@@ -753,7 +812,7 @@ export interface ResolveItemsResult {
 export async function resolveItems(
   ctx: McpContext,
   input: ResolveItemsInput,
-  options?: { boundActor?: string },
+  options?: { boundActor?: string; boundUserId?: number },
 ): Promise<ResolveItemsResult> {
   if (!input.items.length) {
     throw new QueryError("At least one item is required", { code: "INVALID_INPUT" });
@@ -777,6 +836,7 @@ export async function resolveItems(
         itemId: item.id,
         action,
         actor,
+        userId: options?.boundUserId,
         note: item.note ?? input.note,
         clarificationId: item.clarificationId,
         itemDigest: item.digest,
@@ -803,6 +863,19 @@ export async function resolveItems(
       };
     });
     const succeeded = results.filter((r) => r.ok).length;
+    if (batch.committed && ctx.webhooks) {
+      for (const r of results) {
+        if (!r.ok) continue;
+        const reviewItem = itemById.get(r.id);
+        if (!reviewItem) continue;
+        ctx.webhooks.dispatch({
+          event: "resolution",
+          item: { id: reviewItem.id, title: reviewItem.title, group: reviewItem.group.title },
+          actor: { displayName: actor },
+          summary: `${RESOLUTION_LABELS[action]}${r.resolution?.note ? `：${r.resolution.note}` : ""}`,
+        });
+      }
+    }
     return {
       total: results.length,
       succeeded,
@@ -822,6 +895,7 @@ export async function resolveItems(
       itemId: item.id,
       action,
       actor,
+      userId: options?.boundUserId,
       note: item.note ?? input.note,
       clarificationId: item.clarificationId,
       itemDigest: item.digest,
@@ -829,6 +903,15 @@ export async function resolveItems(
     if (outcome.ok) {
       succeeded++;
       results.push({ id: item.id, ok: true, resolution: formatResolution(outcome.resolution) });
+      const reviewItem = itemById.get(item.id);
+      if (reviewItem && ctx.webhooks) {
+        ctx.webhooks.dispatch({
+          event: "resolution",
+          item: { id: reviewItem.id, title: reviewItem.title, group: reviewItem.group.title },
+          actor: { displayName: actor },
+          summary: `${RESOLUTION_LABELS[action]}${outcome.resolution.note ? `：${outcome.resolution.note}` : ""}`,
+        });
+      }
     } else if (outcome.reason === "no_clarification") {
       failed++;
       results.push({ id: item.id, ok: false, reason: "no_clarification" });
@@ -1373,7 +1456,252 @@ export async function addComment(
   }
   const entryById = new Map(existingEntries.map((e) => [e.id, e]));
   entryById.set(added.entry.id, added.entry);
-  return { ok: true, entry: formatEntry(added.entry, entryById, item.digest) };
+  if (ctx.webhooks && commentNeedsReply(added.entry)) {
+    ctx.webhooks.dispatch({
+      event: "question",
+      item: { id: item.id, title: item.title, group: item.group.title },
+      actor: { username: user.username, displayName: user.displayName, role: user.role },
+      summary: body.slice(0, 200),
+    });
+  }
+  return { ok: true, entry: formatEntry(added.entry, entryById, item.digest, workspace) };
+}
+
+export interface AssignItemInput {
+  itemId: string;
+  /** Target username to assign, `null` / `""` to unassign, or omitted/`"mine"` to claim for self. */
+  assignee?: string | null;
+}
+
+export async function assignItem(
+  ctx: McpContext,
+  input: AssignItemInput,
+  user: User,
+): Promise<{
+  ok: true;
+  itemId: string;
+  assignment: {
+    id: number;
+    assignee: { username: string; displayName: string; role: Role } | null;
+    assignedBy: { username: string; displayName: string; role: Role };
+    createdAt: string;
+  };
+}> {
+  if (!canComment(user.role)) {
+    throw new QueryError("Current user role is read-only and cannot assign items", {
+      code: "FORBIDDEN",
+    });
+  }
+  const itemId = input.itemId.trim();
+  if (!itemId) throw new QueryError("itemId must not be empty", { code: "INVALID_INPUT" });
+  const workspace = await getWorkspace(ctx);
+  const item = workspace.review.items.find((candidate) => candidate.id === itemId);
+  if (!item) throw new QueryError(`Item "${itemId}" not found`, { code: "NOT_FOUND" });
+
+  let assigneeUserId: number | null;
+  if (input.assignee === null || input.assignee === "" || input.assignee === "unassigned") {
+    assigneeUserId = null;
+  } else if (input.assignee === undefined || input.assignee.trim() === "mine") {
+    assigneeUserId = user.id;
+  } else {
+    const targetUsername = input.assignee.trim();
+    if (targetUsername.toLowerCase() === user.username.toLowerCase()) {
+      assigneeUserId = user.id;
+    } else {
+      if (!ctx.users) {
+        throw new QueryError("User store is unavailable to resolve other assignees", {
+          code: "INVALID_INPUT",
+        });
+      }
+      const target = await ctx.users.byUsername(targetUsername);
+      if (!target || target.disabled) {
+        throw new QueryError(`Assignee user "${targetUsername}" not found or disabled`, {
+          code: "NOT_FOUND",
+        });
+      }
+      assigneeUserId = target.id;
+    }
+  }
+
+  const assignment = await ctx.entries.assignItem({
+    itemId: item.id,
+    assigneeUserId,
+    assignedByUserId: user.id,
+  });
+  ctx.webhooks?.dispatch({
+    event: "assignment",
+    item: { id: item.id, title: item.title, group: item.group.title },
+    actor: { username: user.username, displayName: user.displayName, role: user.role },
+    summary: assignment.assignee ? `指派给 ${assignment.assignee.displayName}` : "释放认领",
+  });
+  return {
+    ok: true,
+    itemId: item.id,
+    assignment: {
+      id: assignment.id,
+      assignee: assignment.assignee
+        ? {
+            username: assignment.assignee.username,
+            displayName: assignment.assignee.displayName,
+            role: assignment.assignee.role,
+          }
+        : null,
+      assignedBy: {
+        username: assignment.assignedBy.username,
+        displayName: assignment.assignedBy.displayName,
+        role: assignment.assignedBy.role,
+      },
+      createdAt: assignment.createdAt,
+    },
+  };
+}
+
+export interface RetractCommentInput {
+  itemId: string;
+  entryId: number;
+}
+
+export async function retractComment(
+  ctx: McpContext,
+  input: RetractCommentInput,
+  user: User,
+): Promise<{
+  ok: true;
+  itemId: string;
+  entryId: number;
+  retractedAt: string;
+  by: { username: string; displayName: string; role: Role };
+}> {
+  if (!canComment(user.role)) {
+    throw new QueryError("Current user role is read-only and cannot retract comments", {
+      code: "FORBIDDEN",
+    });
+  }
+  const itemId = input.itemId.trim();
+  if (!itemId) throw new QueryError("itemId must not be empty", { code: "INVALID_INPUT" });
+  if (!Number.isInteger(input.entryId) || input.entryId < 1) {
+    throw new QueryError("entryId must be a positive integer", { code: "INVALID_INPUT" });
+  }
+  const workspace = await getWorkspace(ctx);
+  const item = workspace.review.items.find((candidate) => candidate.id === itemId);
+  if (!item) throw new QueryError(`Item "${itemId}" not found`, { code: "NOT_FOUND" });
+
+  const outcome = await ctx.entries.retractComment({
+    itemId: item.id,
+    entryId: input.entryId,
+    userId: user.id,
+    userRole: user.role,
+  });
+  if (!outcome.ok) {
+    if (outcome.reason === "forbidden") {
+      throw new QueryError("Only the comment author or an admin may retract this comment", {
+        code: "FORBIDDEN",
+      });
+    }
+    if (outcome.reason === "not_found") {
+      throw new QueryError(`Comment #${input.entryId} not found on item "${item.id}"`, {
+        code: "NOT_FOUND",
+      });
+    }
+    if (outcome.reason === "not_comment") {
+      throw new QueryError("Only comments may be retracted; clarifications are append-only", {
+        code: "INVALID_INPUT",
+      });
+    }
+    if (outcome.reason === "already_retracted") {
+      throw new QueryError(`Comment #${input.entryId} was already retracted`, {
+        code: "CONFLICT",
+      });
+    }
+    throw new QueryError(
+      `Comment #${input.entryId} has subsequent entries and can only be retracted by an admin`,
+      { code: "CONFLICT" },
+    );
+  }
+  return {
+    ok: true,
+    itemId: item.id,
+    entryId: outcome.entry.id,
+    retractedAt: outcome.entry.retracted?.createdAt ?? new Date().toISOString(),
+    by: {
+      username: user.username,
+      displayName: user.displayName,
+      role: user.role,
+    },
+  };
+}
+
+export interface AckDiscussionInput {
+  itemId: string;
+  afterEntryId?: number;
+  note?: string;
+}
+
+export async function ackDiscussion(
+  ctx: McpContext,
+  input: AckDiscussionInput,
+  user: User,
+): Promise<{ ok: true; itemId: string; ack: ItemDiscussionAckDetail }> {
+  if (!canClarify(user.role)) {
+    throw new QueryError("Only product or admin roles may acknowledge discussions", {
+      code: "FORBIDDEN",
+    });
+  }
+  const itemId = input.itemId.trim();
+  if (!itemId) throw new QueryError("itemId must not be empty", { code: "INVALID_INPUT" });
+  const workspace = await getWorkspace(ctx);
+  const item = workspace.review.items.find((candidate) => candidate.id === itemId);
+  if (!item) throw new QueryError(`Item "${itemId}" not found`, { code: "NOT_FOUND" });
+
+  let afterEntryId = input.afterEntryId;
+  if (afterEntryId === undefined) {
+    const activity = await ctx.entries.activity();
+    const latestQ = activity.get(item.id)?.latestQuestionCommentId ?? 0;
+    if (latestQ < 1) {
+      throw new QueryError(`Item "${item.id}" has no pending follow-up question to acknowledge`, {
+        code: "CONFLICT",
+      });
+    }
+    afterEntryId = latestQ;
+  } else if (!Number.isInteger(afterEntryId) || afterEntryId < 1) {
+    throw new QueryError("afterEntryId must be a positive integer", { code: "INVALID_INPUT" });
+  }
+
+  const note = input.note?.trim();
+  if (note && note.length > 500) {
+    throw new QueryError("note must not exceed 500 characters", { code: "INVALID_INPUT" });
+  }
+
+  const outcome = await ctx.entries.ackDiscussion({
+    itemId: item.id,
+    userId: user.id,
+    afterEntryId,
+    note,
+  });
+  if (!outcome.ok) {
+    if (outcome.reason === "no_question") {
+      throw new QueryError(`Item "${item.id}" has no pending follow-up question to acknowledge`, {
+        code: "CONFLICT",
+      });
+    }
+    throw new QueryError(
+      `Newer follow-up question (#${outcome.latestQuestionId}) arrived after #${afterEntryId}`,
+      { code: "CONFLICT", retryable: true },
+    );
+  }
+  ctx.webhooks?.dispatch({
+    event: "discussion_ack",
+    item: { id: item.id, title: item.title, group: item.group.title },
+    actor: { username: user.username, displayName: user.displayName, role: user.role },
+    summary: note
+      ? `标记已答复（针对 #${afterEntryId}）：${note}`
+      : `标记已答复（针对 #${afterEntryId}）`,
+  });
+  return {
+    ok: true,
+    itemId: item.id,
+    ack: formatDiscussionAck(outcome.ack),
+  };
 }
 
 export async function getProjectInfo(
@@ -1494,89 +1822,231 @@ export async function getAsset(
 }
 
 export interface ActivityFeedEvent {
-  type: "clarification" | "comment" | "retraction" | "discussion_ack" | "resolution";
+  type: "clarification" | "comment" | "retraction" | "discussion_ack" | "resolution" | "assignment";
   id: number;
   itemId: string;
   itemTitle?: string;
   actor: string;
+  username?: string;
   role?: Role;
   summary: string;
   createdAt: string;
 }
 
+interface ActivityCursor {
+  entryId: number;
+  ackId: number;
+  resolutionId: number;
+  assignmentId: number;
+  retractedAt: string;
+  retractedEntryId: number;
+}
+
+const ActivityCursorSchema = z.object({
+  entryId: z.number().int().min(0),
+  ackId: z.number().int().min(0),
+  resolutionId: z.number().int().min(0),
+  assignmentId: z.number().int().min(0),
+  retractedAt: z.string(),
+  retractedEntryId: z.number().int().min(0),
+});
+
+function encodeActivityCursor(cursor: ActivityCursor): string {
+  return `v1:${Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url")}`;
+}
+
+function decodeActivityCursor(raw: string): ActivityCursor {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("v1:")) {
+    throw new QueryError("Invalid activity cursor format", { code: "INVALID_INPUT" });
+  }
+  try {
+    const json = Buffer.from(trimmed.slice(3), "base64url").toString("utf8");
+    const parsed = ActivityCursorSchema.safeParse(JSON.parse(json));
+    if (!parsed.success) {
+      throw new QueryError("Invalid activity cursor payload", { code: "INVALID_INPUT" });
+    }
+    return parsed.data;
+  } catch (error) {
+    if (error instanceof QueryError) throw error;
+    throw new QueryError("Invalid activity cursor encoding", { code: "INVALID_INPUT" });
+  }
+}
+
 export async function listActivity(
   ctx: McpContext,
-  input: { afterEntryId?: number; limit?: number } = {},
+  input: { afterEntryId?: number; cursor?: string; limit?: number } = {},
 ) {
-  const [workspace, allEntries, allResolutions, allAcks] = await Promise.all([
+  const parsedCursor = input.cursor ? decodeActivityCursor(input.cursor) : undefined;
+  const [workspace, allEntries, allResolutions, allAcks, allAssignments] = await Promise.all([
     getWorkspace(ctx),
     ctx.entries.all(),
     ctx.entries.allResolutions(),
     ctx.entries.allDiscussionAcks(),
+    ctx.entries.allAssignments(),
   ]);
   const titleById = new Map(workspace.review.items.map((item) => [item.id, item.title]));
   const events: ActivityFeedEvent[] = [];
 
+  let afterEntryCutoffTime: string | undefined;
+  if (!parsedCursor && input.afterEntryId !== undefined && input.afterEntryId > 0) {
+    const exact = allEntries.find((e) => e.id === input.afterEntryId);
+    if (exact) {
+      afterEntryCutoffTime = exact.createdAt;
+    } else {
+      for (const e of allEntries) {
+        if (
+          e.id <= input.afterEntryId &&
+          (!afterEntryCutoffTime || e.createdAt > afterEntryCutoffTime)
+        ) {
+          afterEntryCutoffTime = e.createdAt;
+        }
+      }
+    }
+  }
+
+  let latestEntryId = 0;
+  let latestRetractedAt = "";
+  let latestRetractedEntryId = 0;
   for (const entry of allEntries) {
-    if (input.afterEntryId !== undefined && entry.id <= input.afterEntryId) continue;
+    if (entry.id > latestEntryId) latestEntryId = entry.id;
     if (entry.retracted) {
+      const rAt = entry.retracted.createdAt;
+      if (
+        rAt > latestRetractedAt ||
+        (rAt === latestRetractedAt && entry.id > latestRetractedEntryId)
+      ) {
+        latestRetractedAt = rAt;
+        latestRetractedEntryId = entry.id;
+      }
+    }
+  }
+  const latestAckId = allAcks.reduce((max, a) => (a.id > max ? a.id : max), 0);
+  const latestResolutionId = allResolutions.reduce((max, r) => (r.id > max ? r.id : max), 0);
+  const latestAssignmentId = allAssignments.reduce((max, a) => (a.id > max ? a.id : max), 0);
+
+  for (const entry of allEntries) {
+    if (entry.retracted) {
+      if (parsedCursor) {
+        const rAt = entry.retracted.createdAt;
+        const isAfter =
+          rAt > parsedCursor.retractedAt ||
+          (rAt === parsedCursor.retractedAt && entry.id > parsedCursor.retractedEntryId);
+        if (!isAfter) continue;
+      } else if (input.afterEntryId !== undefined) {
+        const isNewEntry = entry.id > input.afterEntryId;
+        const isLaterRetraction =
+          afterEntryCutoffTime !== undefined && entry.retracted.createdAt > afterEntryCutoffTime;
+        if (!isNewEntry && !isLaterRetraction) continue;
+      }
       events.push({
         type: "retraction",
         id: entry.id,
         itemId: entry.itemId,
         itemTitle: titleById.get(entry.itemId),
         actor: entry.retracted.by.displayName,
+        username: entry.retracted.by.username,
         role: entry.retracted.by.role,
         summary: `撤回评论 #${entry.id}`,
         createdAt: entry.retracted.createdAt,
       });
     } else {
+      if (parsedCursor) {
+        if (entry.id <= parsedCursor.entryId) continue;
+      } else if (input.afterEntryId !== undefined && entry.id <= input.afterEntryId) {
+        continue;
+      }
       events.push({
         type: entry.kind,
         id: entry.id,
         itemId: entry.itemId,
         itemTitle: titleById.get(entry.itemId),
         actor: entry.author.displayName,
+        username: entry.author.username,
         role: entry.author.role,
         summary: entry.body.slice(0, 200),
         createdAt: entry.createdAt,
       });
     }
   }
-  if (input.afterEntryId === undefined) {
-    for (const ack of allAcks) {
-      events.push({
-        type: "discussion_ack",
-        id: ack.id,
-        itemId: ack.itemId,
-        itemTitle: titleById.get(ack.itemId),
-        actor: ack.by.displayName,
-        role: ack.by.role,
-        summary: ack.note
-          ? `标记已答复（针对 #${ack.afterEntryId}）：${ack.note}`
-          : `标记已答复（针对 #${ack.afterEntryId}）`,
-        createdAt: ack.createdAt,
-      });
+
+  for (const ack of allAcks) {
+    if (parsedCursor) {
+      if (ack.id <= parsedCursor.ackId) continue;
+    } else if (input.afterEntryId !== undefined && input.afterEntryId > 0) {
+      if (afterEntryCutoffTime === undefined || ack.createdAt <= afterEntryCutoffTime) continue;
     }
-    for (const res of allResolutions) {
-      events.push({
-        type: "resolution",
-        id: res.id,
-        itemId: res.itemId,
-        itemTitle: titleById.get(res.itemId),
-        actor: res.actor,
-        summary: `${RESOLUTION_LABELS[res.action]}（澄清 #${res.clarificationId}）${res.note ? `：${res.note}` : ""}`,
-        createdAt: res.createdAt,
-      });
+    events.push({
+      type: "discussion_ack",
+      id: ack.id,
+      itemId: ack.itemId,
+      itemTitle: titleById.get(ack.itemId),
+      actor: ack.by.displayName,
+      username: ack.by.username,
+      role: ack.by.role,
+      summary: ack.note
+        ? `标记已答复（针对 #${ack.afterEntryId}）：${ack.note}`
+        : `标记已答复（针对 #${ack.afterEntryId}）`,
+      createdAt: ack.createdAt,
+    });
+  }
+
+  for (const res of allResolutions) {
+    if (parsedCursor) {
+      if (res.id <= parsedCursor.resolutionId) continue;
+    } else if (input.afterEntryId !== undefined && input.afterEntryId > 0) {
+      if (afterEntryCutoffTime === undefined || res.createdAt <= afterEntryCutoffTime) continue;
     }
+    events.push({
+      type: "resolution",
+      id: res.id,
+      itemId: res.itemId,
+      itemTitle: titleById.get(res.itemId),
+      actor: res.actor,
+      ...(res.by ? { username: res.by.username, role: res.by.role } : {}),
+      summary: `${RESOLUTION_LABELS[res.action]}（澄清 #${res.clarificationId}）${res.note ? `：${res.note}` : ""}`,
+      createdAt: res.createdAt,
+    });
+  }
+
+  for (const assign of allAssignments) {
+    if (parsedCursor) {
+      if (assign.id <= parsedCursor.assignmentId) continue;
+    } else if (input.afterEntryId !== undefined && input.afterEntryId > 0) {
+      if (afterEntryCutoffTime === undefined || assign.createdAt <= afterEntryCutoffTime) continue;
+    }
+    const summary = assign.assignee
+      ? assign.assignee.id === assign.assignedBy.id
+        ? "认领了条目"
+        : `将条目指派给 ${assign.assignee.displayName}`
+      : "释放了条目认领";
+    events.push({
+      type: "assignment",
+      id: assign.id,
+      itemId: assign.itemId,
+      itemTitle: titleById.get(assign.itemId),
+      actor: assign.assignedBy.displayName,
+      username: assign.assignedBy.username,
+      role: assign.assignedBy.role,
+      summary,
+      createdAt: assign.createdAt,
+    });
   }
 
   events.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id);
   const limit = Math.min(200, Math.max(1, input.limit ?? 50));
-  const latestEntryId = allEntries.reduce((max, e) => (e.id > max ? e.id : max), 0);
+  const nextCursor = encodeActivityCursor({
+    entryId: latestEntryId,
+    ackId: latestAckId,
+    resolutionId: latestResolutionId,
+    assignmentId: latestAssignmentId,
+    retractedAt: latestRetractedAt,
+    retractedEntryId: latestRetractedEntryId,
+  });
   return {
     total: events.length,
     latestEntryId,
+    nextCursor,
     events: events.slice(0, limit),
   };
 }
@@ -1590,65 +2060,22 @@ export async function searchDocuments(
     throw new QueryError("Search query q must not be empty", { code: "INVALID_INPUT" });
   const workspace = await getWorkspace(ctx);
   if (input.rev && input.rev !== "baseline") assertRevisionId(ctx.config, input.rev);
-  const limit = Math.min(200, Math.max(1, input.limit ?? 50));
-  const reviewPaths = new Set(ctx.config.reviews.map((r) => r.path));
-
-  let totalMatches = 0;
-  let truncated = false;
-  const documents: Array<{
-    path: string;
-    title: string;
-    sourcePath: string;
-    matches: Array<{ line: number; text: string; contextBefore?: string; contextAfter?: string }>;
-  }> = [];
-
-  for (const doc of workspace.documents) {
-    if (reviewPaths.has(doc.path)) continue;
-    let source: string;
-    let sourcePath: string;
-    try {
-      const effectiveRev = input.rev ?? doc.addedInRevision;
-      const resolved = resolveSourceAtRevision(ctx.config, doc, effectiveRev);
-      if (resolved.removed) continue;
-      source = resolved.source;
-      sourcePath = resolved.sourcePath;
-    } catch {
-      continue;
-    }
-    const lines = source.split("\n");
-    const docMatches: Array<{
-      line: number;
-      text: string;
-      contextBefore?: string;
-      contextAfter?: string;
-    }> = [];
-    for (let i = 0; i < lines.length; i++) {
-      const lineText = lines[i]!;
-      const lower = lineText.toLowerCase();
-      if (!terms.every((t) => lower.includes(t))) continue;
-      totalMatches++;
-      if (totalMatches > limit) {
-        truncated = true;
-        break;
-      }
-      docMatches.push({
-        line: i + 1,
-        text: lineText,
-        ...(i > 0 ? { contextBefore: lines[i - 1] } : {}),
-        ...(i + 1 < lines.length ? { contextAfter: lines[i + 1] } : {}),
-      });
-    }
-    if (docMatches.length > 0) {
-      documents.push({ path: doc.path, title: doc.title, sourcePath, matches: docMatches });
-    }
-    if (truncated) break;
-  }
-
+  const res = searchWorkspaceDocuments(ctx.config, workspace, {
+    q: input.q,
+    rev: input.rev,
+    limit: input.limit,
+    includeReviews: false,
+  });
   return {
-    query: input.q.trim(),
-    rev: input.rev ?? "baseline",
-    totalMatches: Math.min(totalMatches, limit),
-    ...(truncated ? { truncated: true } : {}),
-    documents,
+    query: res.query,
+    rev: res.rev,
+    totalMatches: res.totalMatches,
+    ...(res.truncated ? { truncated: true } : {}),
+    documents: res.documents.map(({ path, title, sourcePath, matches }) => ({
+      path,
+      title,
+      sourcePath,
+      matches,
+    })),
   };
 }

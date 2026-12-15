@@ -1,14 +1,19 @@
 import type { Hono } from "hono";
 import { html } from "hono/html";
 import { z } from "zod";
-import { formatTime } from "../../export.js";
 import { parseAnchoredComment } from "../../render/excerpt.js";
 import { RESOLUTION_LABELS } from "../../store/entries.js";
 import { ROLE_LABELS, ROLES, type Role } from "../../store/users.js";
 import { PAGE_SIZE, pageNumbers, type AppServices, type Env } from "../context.js";
-import { emptyState } from "../view.js";
+import { emptyState, timeTag } from "../view.js";
 
-export type ActivityEventType = "clarification" | "comment" | "retraction" | "ack" | "resolution";
+export type ActivityEventType =
+  | "clarification"
+  | "comment"
+  | "retraction"
+  | "ack"
+  | "resolution"
+  | "assignment";
 
 const EVENT_TYPE_LABELS: Record<ActivityEventType, string> = {
   clarification: "澄清",
@@ -16,6 +21,7 @@ const EVENT_TYPE_LABELS: Record<ActivityEventType, string> = {
   retraction: "撤回",
   ack: "已答复",
   resolution: "落地回执",
+  assignment: "认领",
 };
 
 const EVENT_TYPES = Object.keys(EVENT_TYPE_LABELS) as ActivityEventType[];
@@ -71,11 +77,12 @@ export function registerActivityRoutes(app: Hono<Env>, services: AppServices): v
   const { entries, getWorkspace, page, plain } = services;
 
   app.get("/activity", async (c) => {
-    const [workspace, allEntries, allResolutions, allAcks] = await Promise.all([
+    const [workspace, allEntries, allResolutions, allAcks, allAssignments] = await Promise.all([
       getWorkspace(),
       entries.all(),
       entries.allResolutions(),
       entries.allDiscussionAcks(),
+      entries.allAssignments(),
     ]);
 
     const parsed = ActivityQuery.safeParse(c.req.query());
@@ -147,9 +154,30 @@ export function registerActivityRoutes(app: Hono<Env>, services: AppServices): v
         time: res.createdAt,
         itemId: res.itemId,
         actorName: res.actor,
+        actorUsername: res.by?.username,
+        role: res.by?.role,
         summary: `${RESOLUTION_LABELS[res.action]}（针对澄清 #${res.clarificationId}）`,
         snippet: res.note || undefined,
         hash: "#current-clarification",
+      });
+    }
+
+    for (const assign of allAssignments) {
+      const summary = assign.assignee
+        ? assign.assignee.id === assign.assignedBy.id
+          ? "认领了条目"
+          : `将条目指派给 ${assign.assignee.displayName}`
+        : "释放了条目认领";
+      events.push({
+        type: "assignment",
+        sortId: assign.id,
+        time: assign.createdAt,
+        itemId: assign.itemId,
+        actorName: assign.assignedBy.displayName,
+        actorUsername: assign.assignedBy.username,
+        role: assign.assignedBy.role,
+        summary,
+        hash: "",
       });
     }
 
@@ -207,7 +235,7 @@ export function registerActivityRoutes(app: Hono<Env>, services: AppServices): v
             <div class="sheet-head sheet-head--row">
               <div>
                 <h1>最近动态</h1>
-                <p>全项目澄清、评论、撤回、已答复与落地回执时间线（共 ${totalEvents} 条）</p>
+                <p>全项目澄清、评论、撤回、已答复、落地回执与认领时间线（共 ${totalEvents} 条）</p>
               </div>
               <ui-button>
                 <a data-size="sm" href="/">返回待澄清项</a>
@@ -322,9 +350,7 @@ export function registerActivityRoutes(app: Hono<Env>, services: AppServices): v
                             <span class="activity-item__actor">${ev.actorName}</span>
                             ${ev.role ? html`<span class="tag tag--role">${ROLE_LABELS[ev.role]}</span>` : ""}
                             <span class="activity-item__summary muted">${ev.summary}</span>
-                            <span class="activity-item__time mono muted"
-                              >${formatTime(ev.time)}</span
-                            >
+                            ${timeTag(ev.time, { className: "activity-item__time mono muted" })}
                           </div>
                           <div class="activity-item__target">
                             ${
