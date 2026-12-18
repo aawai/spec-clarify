@@ -592,7 +592,6 @@ export function initPage(
       const nxtSortBtn = nextForm.querySelector<HTMLButtonElement>("[data-sort-trigger]");
       if (curSortBtn && nxtSortBtn) {
         curSortBtn.title = nxtSortBtn.title;
-        curSortBtn.setAttribute("aria-label", nxtSortBtn.getAttribute("aria-label") ?? "");
       }
     }
 

@@ -1,7 +1,9 @@
 import { posix } from "node:path";
-import MarkdownIt from "markdown-it";
-import type StateCore from "markdown-it/lib/rules_core/state_core.mjs";
-import type Token from "markdown-it/lib/token.mjs";
+import MarkdownIt, {
+  type MarkdownIt as MarkdownItInstance,
+  type StateCore,
+  type Token,
+} from "markdown-it";
 import { assetHref, parseLocalAssetRef, type AssetKind } from "../assets.js";
 import type { DocRef } from "./excerpt.js";
 import { splitNumberedField } from "./field-list.js";
@@ -14,6 +16,7 @@ export interface AssetTarget {
 }
 
 export interface AssetEnv {
+  [key: string | symbol]: unknown;
   /** Document currently being rendered, used to resolve relative asset paths. */
   currentDocument?: string;
   /** Secondary document context (e.g. review source file) for relative asset resolution. */
@@ -408,7 +411,8 @@ function linkAssets(state: StateCore) {
 
     for (const child of block.children) {
       if (child.type === "link_open") {
-        const href = child.attrGet("href") ?? "";
+        const rawHref = child.attrGet("href");
+        const href = typeof rawHref === "string" ? rawHref : "";
         const resolved = resolveAssetRef(href, env);
         if (resolved) {
           child.attrSet("href", assetHref(resolved.asset.path, { fragment: resolved.fragment }));
@@ -430,7 +434,8 @@ function linkAssets(state: StateCore) {
         continue;
       }
       if (child.type === "image") {
-        const src = child.attrGet("src") ?? "";
+        const rawSrc = child.attrGet("src");
+        const src = typeof rawSrc === "string" ? rawSrc : "";
         const resolved = resolveAssetRef(src, env);
         if (resolved && resolved.asset.kind === "image") {
           const href = assetHref(resolved.asset.path);
@@ -504,7 +509,7 @@ function linkAssets(state: StateCore) {
   }
 }
 
-function wrapTables(md: MarkdownIt) {
+function wrapTables(md: MarkdownItInstance) {
   md.renderer.rules.table_open = (tokens, index, _options, _env, self) => {
     const token = tokens[index];
     if (!token) {
@@ -525,7 +530,7 @@ function escapeHtmlAttr(value: string): string {
     .replace(/>/g, "&gt;");
 }
 
-function wrapCodeBlocks(md: MarkdownIt) {
+function wrapCodeBlocks(md: MarkdownItInstance) {
   const defaultFence = md.renderer.rules.fence;
   md.renderer.rules.fence = (tokens, index, options, env, self) => {
     const token = tokens[index];
@@ -782,7 +787,8 @@ function annotateLines(state: StateCore) {
           : "";
       if (!text) continue;
       const line = token.map[0] + 1;
-      const existingId = token.attrGet("id");
+      const rawId = token.attrGet("id");
+      const existingId = typeof rawId === "string" ? rawId : "";
       const id = existingId || `sec-${line}`;
       if (!existingId) token.attrSet("id", id);
       headings.push({ level: Number(token.tag.slice(1)), text, id, line });

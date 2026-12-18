@@ -1,6 +1,6 @@
 import { glob, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, posix, relative, resolve, sep } from "node:path";
-import MarkdownIt from "markdown-it";
+import MarkdownIt, { type MarkdownIt as MarkdownItInstance } from "markdown-it";
 import { z } from "zod";
 import {
   classifyAsset,
@@ -448,7 +448,7 @@ function toPosix(path: string): string {
 const EXTERNAL_OR_ABSOLUTE_PATH = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|\/\/|#|\/)/;
 
 function extractMarkdownAssetRefs(
-  md: MarkdownIt,
+  md: MarkdownItInstance,
   source: string,
 ): Array<{ raw: string; kind: "image" | "link" }> {
   const refs: Array<{ raw: string; kind: "image" | "link" }> = [];
@@ -457,10 +457,10 @@ function extractMarkdownAssetRefs(
     for (const child of block.children) {
       if (child.type === "image") {
         const src = child.attrGet("src");
-        if (src) refs.push({ raw: src, kind: "image" });
+        if (typeof src === "string" && src) refs.push({ raw: src, kind: "image" });
       } else if (child.type === "link_open") {
         const href = child.attrGet("href");
-        if (href) refs.push({ raw: href, kind: "link" });
+        if (typeof href === "string" && href) refs.push({ raw: href, kind: "link" });
       }
     }
   }

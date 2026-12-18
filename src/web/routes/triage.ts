@@ -402,7 +402,6 @@ export function registerTriageRoutes(app: Hono<Env>, services: AppServices): voi
             type="button"
             class="filter-icon-btn filter-icon-btn--sort"
             title="${sortTitle}"
-            aria-label="${sortTitle}"
             data-sort-trigger
           >
             <svg
