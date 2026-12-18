@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
-import MarkdownIt from "markdown-it";
+import MarkdownIt, { type MarkdownIt as MarkdownItInstance } from "markdown-it";
 import { readImageDimensions, type ImageDimensions } from "./assets.js";
 import { itemState, STATUS_LABELS, STATUSES, type ItemStatus } from "./clarification.js";
 import type { AssetFile, Workspace } from "./project.js";
@@ -1541,12 +1541,13 @@ function resolveExportImageAsset(
   return asset?.kind === "image" ? asset : undefined;
 }
 
-function collectMarkdownImageSources(md: MarkdownIt, source: string, out: string[]): void {
+function collectMarkdownImageSources(md: MarkdownItInstance, source: string, out: string[]): void {
   for (const block of md.parse(source, {})) {
     if (block.type !== "inline" || !block.children) continue;
     for (const child of block.children) {
       if (child.type !== "image") continue;
-      const src = child.attrGet("src")?.trim();
+      const rawSrc = child.attrGet("src");
+      const src = typeof rawSrc === "string" ? rawSrc.trim() : "";
       if (src) out.push(src);
     }
   }
@@ -1691,7 +1692,8 @@ export function renderExportHtmlWithMeta(input: ExportInput): FormattedExportRes
         if (block.type !== "inline" || !block.children) continue;
         for (const child of block.children) {
           if (child.type !== "image") continue;
-          const src = child.attrGet("src");
+          const rawSrc = child.attrGet("src");
+          const src = typeof rawSrc === "string" ? rawSrc : "";
           if (!src) continue;
           const dataUri = resolveImage(src, env?.imageContext);
           if (dataUri) child.attrSet("src", dataUri);
@@ -1706,7 +1708,8 @@ export function renderExportHtmlWithMeta(input: ExportInput): FormattedExportRes
       const token = tokens[idx];
       const defaultHtml = defaultImageRule(tokens, idx, options, env, self);
       if (!token) return defaultHtml;
-      const src = token.attrGet("src") ?? "";
+      const rawSrc = token.attrGet("src");
+      const src = typeof rawSrc === "string" ? rawSrc : "";
       const match = INLINE_BASE64_IMAGE_RE.exec(src);
       if (!match?.[1] || !match[2]) return defaultHtml;
       let entry = inlineImages.get(src);
@@ -1716,7 +1719,8 @@ export function renderExportHtmlWithMeta(input: ExportInput): FormattedExportRes
       }
       entry.count++;
       const alt = self.renderInlineAsText(token.children ?? [], options, env);
-      const title = token.attrGet("title") ?? undefined;
+      const rawTitle = token.attrGet("title");
+      const title = typeof rawTitle === "string" ? rawTitle : undefined;
       const siteId = imgSites.length;
       imgSites.push({ entryKey: src, alt, title, defaultHtml });
       return `<!--sc-img:${imgNonce}:${siteId}-->`;

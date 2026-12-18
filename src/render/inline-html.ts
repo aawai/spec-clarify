@@ -1,6 +1,4 @@
-import type MarkdownIt from "markdown-it";
-import type StateCore from "markdown-it/lib/rules_core/state_core.mjs";
-import type Token from "markdown-it/lib/token.mjs";
+import type { MarkdownIt, StateCore, Token } from "markdown-it";
 
 const SIMPLE_TAGS = new Set(["u", "sub", "sup", "mark", "del", "s", "b", "strong", "i", "em"]);
 const STYLED_TAGS = new Set(["font", "span"]);

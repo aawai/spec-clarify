@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-18
+
+### Changed
+
+- 升级全部运行时与开发依赖至最新版本（含 `hono` v5、`markdown-it` v15、`@ui-sdk/core` 与 `@ui-sdk/web` `0.1.0-beta.25`、`typescript` 7.1 等），移除已由 `markdown-it` 内置类型替代的 `@types/markdown-it`，并同步适配排序筛选按钮无障碍标签。
+
 ## [0.9.2] - 2026-12-15
 
 ### Changed
